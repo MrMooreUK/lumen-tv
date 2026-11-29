@@ -15,8 +15,35 @@ use eframe::egui::{self, Event, Key, RawInput};
 
 /// Android's default long-press timeout (ViewConfiguration), used for OK and Back.
 pub const LONG_PRESS_S: f64 = 0.5;
-/// Second Back on the menu within this time leaves the app (estimated).
+/// Second Back on Live TV within this time leaves the app.
 pub const BACK_TWICE_S: f64 = 2.5;
+/// Two Back presses this close together leave from any screen (a double tap).
+pub const DOUBLE_TAP_S: f64 = 0.6;
+
+/// What a Back press does once overlays (the player, keyboard, menus) are closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitStep {
+    /// Leave the app.
+    Leave,
+    /// On Live TV, first press: stay and ask for another Back.
+    Ask,
+    /// Somewhere else, and not a double tap: walk one step toward Live TV.
+    /// The returned time is when this press happened, so the next one can be a double tap.
+    Pass,
+}
+
+/// `at_home` is Live TV with nothing open in front of it. `last_back` is the previous Back.
+/// Two presses in the same moment count (a double tap queues both before the clock moves).
+pub fn exit_step(at_home: bool, last_back: f64, now: f64) -> (ExitStep, f64) {
+    let gap = now - last_back;
+    if gap < DOUBLE_TAP_S || (at_home && gap < BACK_TWICE_S) {
+        (ExitStep::Leave, f64::NEG_INFINITY)
+    } else if at_home {
+        (ExitStep::Ask, now)
+    } else {
+        (ExitStep::Pass, now)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Btn {
@@ -462,6 +489,24 @@ impl App {
         self.nav.zone = Zone::Rail;
     }
 
+    /// Live TV with the list, the groups, or the rail in front. Nothing else is open.
+    fn on_tv_home(&self) -> bool {
+        self.screen == Screen::Tv && matches!(self.nav.zone, Zone::Rail | Zone::Groups | Zone::Channels)
+    }
+
+    /// Remember this Back and show the hint. A second press inside the window leaves.
+    fn arm_exit(&mut self, now: f64) {
+        self.nav.last_back = now;
+        let text = "Press Back again to exit";
+        if let Some(t) = self.toasts.iter_mut().find(|t| t.text == text) {
+            t.until = now + BACK_TWICE_S;
+        } else {
+            self.toasts.push(crate::app::Toast { text: text.into(), until: now + BACK_TWICE_S, action: None });
+        }
+    }
+
+
+
     /// Group order on the TV screen (same as drawn).
     pub fn tv_cats(&self) -> Vec<Cat> {
         let mut v = vec![];
@@ -539,11 +584,28 @@ impl App {
             }
             return;
         }
-        // Welcome screen (no playlist yet): one button.
+        // A double tap leaves from any screen. On Live TV a slower second press does too.
+        // Left still moves between the rail, groups and the channel list.
+        if b == Back {
+            match exit_step(self.on_tv_home(), self.nav.last_back, now) {
+                (ExitStep::Leave, last) => {
+                    self.nav.last_back = last;
+                    crate::platform::leave_app();
+                    return;
+                }
+                (ExitStep::Ask, last) => {
+                    self.nav.last_back = last;
+                    self.arm_exit(now);
+                    return;
+                }
+                (ExitStep::Pass, last) => self.nav.last_back = last,
+            }
+        }
+        // Welcome screen (no playlist yet): one button. Back is handled above.
         if self.screen == Screen::Tv && self.s.playlists.is_empty() && matches!(z, Zone::Groups | Zone::Channels) {
             match b {
                 Ok => self.open_add_playlist(),
-                Left | Back => self.to_rail(),
+                Left => self.to_rail(),
                 _ => {}
             }
             return;
@@ -552,17 +614,11 @@ impl App {
             Zone::Rail => match b {
                 Up | Down => self.nav.rail = step(self.nav.rail, NAV.len(), if b == Up { -1 } else { 1 }),
                 Ok | Right => self.go_screen(NAV[self.nav.rail].0),
+                // Any other section: Back returns to Live TV and counts as the first press.
                 Back => {
-                    if self.screen != Screen::Tv {
-                        self.go_screen(Screen::Tv);
-                        self.to_rail();
-                    } else if now - self.nav.last_back < BACK_TWICE_S {
-                        self.nav.last_back = f64::NEG_INFINITY;
-                        crate::platform::leave_app();
-                    } else {
-                        self.nav.last_back = now;
-                        self.toasts.push(crate::app::Toast { text: "Press Back again to exit".into(), until: now + BACK_TWICE_S, action: None });
-                    }
+                    self.go_screen(Screen::Tv);
+                    self.to_rail();
+                    self.arm_exit(now);
                 }
                 _ => {}
             },
@@ -1333,4 +1389,30 @@ pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, pass
     let g = crate::widgets::fit(p, &text, t.font(14.0), col, r.width() - 20.0);
     p.galley(egui::pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, col);
     resp.clicked().then_some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{exit_step, ExitStep, BACK_TWICE_S, DOUBLE_TAP_S};
+
+    #[test]
+    fn double_back_on_live_tv_leaves() {
+        let (step, last) = exit_step(true, f64::NEG_INFINITY, 10.0);
+        assert_eq!((step, last), (ExitStep::Ask, 10.0));
+        // A double tap can land both presses in one frame, so the clock does not move.
+        let (step, last) = exit_step(true, last, 10.0);
+        assert_eq!((step, last), (ExitStep::Leave, f64::NEG_INFINITY));
+        assert_eq!(exit_step(true, 10.0, 10.0 + BACK_TWICE_S - 0.01).0, ExitStep::Leave);
+        assert_eq!(exit_step(true, 10.0, 10.0 + BACK_TWICE_S).0, ExitStep::Ask);
+    }
+
+    #[test]
+    fn double_tap_leaves_from_any_screen() {
+        let (step, last) = exit_step(false, f64::NEG_INFINITY, 10.0);
+        assert_eq!((step, last), (ExitStep::Pass, 10.0));
+        assert_eq!(exit_step(false, last, 10.0 + DOUBLE_TAP_S - 0.01).0, ExitStep::Leave);
+        // A slower second press still walks back a step.
+        let (step, last) = exit_step(false, 10.0, 11.0);
+        assert_eq!((step, last), (ExitStep::Pass, 11.0));
+    }
 }
