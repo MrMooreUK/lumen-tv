@@ -462,7 +462,7 @@ impl App {
             ua,
             channel: None,
             started: now,
-            banner_until: now + crate::player_ui::BANNER_S,
+            banner_until: now + self.banner_s(),
             status: Default::default(),
         });
     }

@@ -552,6 +552,13 @@
    "source": "p077.C3037"
   },
   {
+   "name": "panels timeout choices",
+   "group": "player",
+   "value": "1,2,3,4,5,6,7,8,9,10,15,20,25,30",
+   "unit": "s",
+   "source": "p072.C2862 mo1405: listOf(1..10) + [15, 20, 25, 30], title 0x7f1202a1 'Panels timeout, sec'"
+  },
+  {
    "name": "reminder popup timeout",
    "group": "reminders",
    "value": 0,

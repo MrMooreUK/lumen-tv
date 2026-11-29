@@ -136,6 +136,8 @@ pub struct Settings {
     pub epg_interval_h: i64,
     pub reminder_popup_s: i64,
     pub pin_mode: usize,
+    /// "Panels timeout, sec": how long the info banner stays over the video.
+    pub panel_timeout_s: i64,
 }
 
 // Option lists exactly as the original's pickers build them (classes3.dex, jadx class in brackets).
@@ -147,6 +149,8 @@ pub const RECENT_COUNTS: [i64; 5] = [0, 5, 10, 15, 20];
 pub const REMIND_BEFORE: [i64; 10] = [0, 1, 2, 3, 4, 5, 10, 15, 20, 30];
 /// "Popup timeout, sec", 0 = None (p077.C3037).
 pub const POPUP_TIMEOUTS: [i64; 7] = [0, 5, 10, 15, 20, 30, 60];
+/// "Panels timeout, sec": 1..=10 then 15, 20, 25, 30 (p072.C2862, built as `listOf(1..10) + [15, 20, 25, 30]`).
+pub const PANEL_TIMEOUTS: [i64; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30];
 /// "Start recording before / stop after, min" (p077.C3028).
 pub const REC_OFFSETS: [i64; 10] = [0, 1, 2, 3, 4, 5, 10, 15, 20, 30];
 /// "Update interval, hours", 0 = Manually (`ʾˆ.ᵎ` / p084.C3240).
@@ -189,6 +193,7 @@ impl Default for Settings {
             epg_interval_h: 24,
             reminder_popup_s: 0,
             pin_mode: 2,
+            panel_timeout_s: 5,
         }
     }
 }

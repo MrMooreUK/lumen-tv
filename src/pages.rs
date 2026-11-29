@@ -10,7 +10,7 @@ use crate::widgets::{self, Icon};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
 
 pub const SETTINGS_TABS: [&str; 7] = ["Playlists", "TV guide", "Appearance", "Player", "Recordings & reminders", "Parental controls", "General"];
-use crate::store::{CatchupType, CATCHUP_TYPES, EPG_INTERVALS, PAST_DAYS, PIN_DIGITS, PIN_MODES, POPUP_TIMEOUTS, REC_OFFSETS, RECENT_COUNTS, REMIND_BEFORE, SORTS};
+use crate::store::{CatchupType, CATCHUP_TYPES, EPG_INTERVALS, PAST_DAYS, PIN_DIGITS, PIN_MODES, PANEL_TIMEOUTS, POPUP_TIMEOUTS, REC_OFFSETS, RECENT_COUNTS, REMIND_BEFORE, SORTS};
 
 /// Picker over one of the original's fixed option lists (store.rs), labels via `name`.
 fn pick_i64(ui: &mut egui::Ui, title: &str, v: &mut i64, opts: &[i64], name: impl Fn(i64) -> String) -> bool {
@@ -685,7 +685,7 @@ impl App {
         );
         ui.add_space(10.0);
         let st = &mut self.s.settings;
-        let before = (st.player, st.user_agent.clone());
+        let before = (st.player, st.user_agent.clone(), st.panel_timeout_s);
         egui::Grid::new("pl").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
             ui.label("Player app");
             if let Some(i) = choice(ui, "player", "Player app", st.player, &PLAYERS) {
@@ -695,8 +695,11 @@ impl App {
             ui.label("User-Agent");
             ask = ask.or(field(ui, &mut st.user_agent, "Default", 380.0, false, OskTarget::UserAgent, &t));
             ui.end_row();
+            ui.label("Panels timeout");
+            pick_i64(ui, "Panels timeout", &mut st.panel_timeout_s, &PANEL_TIMEOUTS, |s| format!("{} sec", s));
+            ui.end_row();
         });
-        if before != (st.player, st.user_agent.clone()) {
+        if before != (st.player, st.user_agent.clone(), st.panel_timeout_s) {
             self.dirty = true;
         }
         if let Some(k) = ask {

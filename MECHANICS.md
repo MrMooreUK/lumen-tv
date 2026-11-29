@@ -98,11 +98,13 @@ Four levels: Small, Medium, Large, Very large (strings 0x7f120256/55/54, 0x7f120
 | Remind before start, min | 0, 1, 2, 3, 4, 5, 10, 15, 20, 30 | `p077.C3038` (ReminderTimeOffsetFragment) |
 | Reminder popup timeout, s | None, 5, 10, 15, 20, 30, 60 | `p077.C3037` |
 | Record before / after, min | 0, 1, 2, 3, 4, 5, 10, 15, 20, 30 | `p077.C3028` |
+| Panels timeout, s (info banner over video) | 1 … 10, 15, 20, 25, 30 — built as `listOf(1..10)` + `[15, 20, 25, 30]`; title string 0x7f1202a1 | `p072.C2862` (`ʽᵔ.ﾞﾞ`) |
 | Catch-up type (per playlist) | None, Auto, Xtream Codes, Flussonic | `p081.C3112` (`ʾʽ.ˋ`) |
 | Don't require PIN after unlocking | the 7 modes above | `p056.C2302.m5147` |
 
 Defaults chosen (all **estimated**, since the prefs class is encrypted): past days 1, interval 24 h, recent 10,
-remind 2 min, popup None, record offsets 0/0, sort by playlist order.
+remind 2 min, popup None, record offsets 0/0, sort by playlist order, panels timeout 5 s (Settings → Player;
+the getter `ᵢᵢ.ʾ.ʻʽ()` and key `ʻˎ.ٴ` sit in the DexProtector-encrypted `ar.tvplayer.core.data.prefs`).
 
 ## Playlists and guide links
 

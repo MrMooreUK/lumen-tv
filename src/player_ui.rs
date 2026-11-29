@@ -15,8 +15,8 @@ use crate::video::{self, State};
 use crate::widgets;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Stroke};
 
-/// How long the info banner stays up after starting, zapping or a key press (estimated; the
-/// original's "panel timeout" default is in its encrypted settings code).
+/// Info banner time before the person picks one in Settings → Player → Panels timeout (the
+/// original's default lives in its encrypted settings code; its choices are `store::PANEL_TIMEOUTS`).
 pub const BANNER_S: f64 = 5.0;
 /// Jump for Left / Right on films and recordings.
 pub const SEEK_MS: i32 = 10_000;
@@ -34,6 +34,14 @@ fn toggle(state: State) {
 }
 
 impl App {
+    /// Seconds the info banner stays up after starting, zapping or a key press.
+    pub fn banner_s(&self) -> f64 {
+        match self.s.settings.panel_timeout_s {
+            s if s > 0 => s as f64,
+            _ => BANNER_S,
+        }
+    }
+
     pub fn close_player(&mut self) {
         video::stop();
         self.playing = None;
@@ -55,13 +63,14 @@ impl App {
 
     /// Remote keys while the player is on screen.
     pub fn player_btn(&mut self, b: Btn, now: f64) {
+        let banner = self.banner_s();
         let Some(p) = self.playing.as_mut() else { return };
         let st = p.status;
         // A channel from the TV list zaps with Up / Down even if its stream reports a length
         // (some providers send live TV as long HLS playlists); any seekable stream can pause / jump.
         let live = p.channel.is_some();
         let seekable = st.dur_ms > 0;
-        p.banner_until = now + BANNER_S;
+        p.banner_until = now + banner;
         if st.state == State::Error {
             match b {
                 Btn::Ok => video::restart(),
