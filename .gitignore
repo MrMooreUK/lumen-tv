@@ -1,0 +1,8 @@
+/target/
+/dist/
+/shots/
+android/keystore.pass
+*.apk
+*.idsig
+*.keystore
+.DS_Store

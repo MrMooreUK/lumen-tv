@@ -1,0 +1,925 @@
+//! Application state, background work, navigation rail and window frame.
+
+use crate::loader::{self, Msg};
+use crate::model::{Kind, Library};
+use crate::nav::{Capture, Menu, Nav, Osk, Zone};
+use crate::player::{self, RecHandle};
+use crate::store::{self, RecState, Recording, Reminder, Saved};
+use crate::theme::{self, alpha};
+use crate::widgets::{self, Icon};
+use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, Rect, Sense};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Tv,
+    Guide,
+    Movies,
+    Shows,
+    Search,
+    Recordings,
+    Settings,
+}
+
+pub const NAV: [(Screen, Icon, &str); 7] = [
+    (Screen::Tv, Icon::Tv, "TV"),
+    (Screen::Guide, Icon::Guide, "Guide"),
+    (Screen::Movies, Icon::Movie, "Movies"),
+    (Screen::Shows, Icon::Shows, "Shows"),
+    (Screen::Search, Icon::Search, "Search"),
+    (Screen::Recordings, Icon::Record, "Library"),
+    (Screen::Settings, Icon::Settings, "Settings"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Cat {
+    All,
+    Favorites,
+    History,
+    Group(usize),
+}
+
+pub struct Toast {
+    pub text: String,
+    pub until: f64,
+    pub action: Option<String>,
+}
+
+pub enum PinAction {
+    Play(usize),
+    Unlock,
+}
+
+pub struct Shot {
+    pub path: String,
+    pub frames: u32,
+    pub requested: bool,
+    pub done: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct Forms {
+    pub pl_name: String,
+    pub pl_loc: String,
+    pub pl_kind: usize,
+    pub xt_user: String,
+    pub xt_pass: String,
+    pub pl_epg: String,
+    pub epg_add: String,
+    pub pin_new: String,
+}
+
+pub struct App {
+    pub s: Saved,
+    pub t: theme::Ui,
+    pub lib: Library,
+    pub art: crate::art::Art,
+    pub loading: Option<String>,
+    pub tx: Sender<Msg>,
+    pub rx: Receiver<Msg>,
+    pub screen: Screen,
+    pub cat: Cat,
+    pub sel: Option<usize>,
+    pub query: String,
+    pub toasts: Vec<Toast>,
+    pub now: i64,
+    pub guide_t0: i64,
+    pub guide_cat: Cat,
+    pub guide_sel: Option<(usize, i64)>,
+    pub vod_cat: Option<usize>,
+    pub vod_sel: Option<usize>,
+    pub vod_query: String,
+    pub settings_tab: usize,
+    pub lib_tab: usize,
+    pub forms: Forms,
+    pub recs: HashMap<u64, RecHandle>,
+    pub shot: Option<Shot>,
+    pub dirty: bool,
+    pub last_save: f64,
+    pub pin: Option<(PinAction, String)>,
+    pub pin_fail: u32,
+    pub pin_wait_until: f64,
+    pub unlocked: bool,
+    pub unlock_at: Option<f64>,
+    pub last_epg_update: f64,
+    pub fav: HashSet<String>,
+    pub hidden: HashSet<String>,
+    pub blocked: HashSet<String>,
+    pub version: u64,
+    pub list_cache: Option<(Cat, u64, Vec<usize>)>,
+    pub guide_cache: Option<(Cat, u64, Vec<usize>)>,
+    pub scroll_to_sel: bool,
+    pub applied_style: (usize, usize),
+    pub errors: Vec<String>,
+    pub pending_offset: Option<f32>,
+    pub vod_cache: Option<(u64, Kind, Option<usize>, String, Vec<(String, Vec<usize>)>)>,
+    pub search_cache: Option<(String, u64, Vec<usize>, Vec<(usize, usize)>)>,
+    pub nav: Nav,
+    pub menu: Option<Menu>,
+    pub osk: Option<Osk>,
+    /// Phone link (QR code → small web form on the home network), started on first use.
+    pub phone: Option<crate::phone::PhoneLink>,
+    pub phone_failed: bool,
+    /// Gliding remote focus ring.
+    pub ring: widgets::FocusRing,
+    /// Screen-change fade: which screen is on show and since when.
+    pub shown_screen: Option<Screen>,
+    pub screen_since: f64,
+    pub update: crate::updater::Update,
+}
+
+pub fn hm(t: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(t, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
+}
+
+pub fn day_label(t: i64, now: i64) -> String {
+    use chrono::TimeZone;
+    let d = |x: i64| chrono::Local.timestamp_opt(x, 0).single().map(|d| d.date_naive());
+    match (d(t), d(now)) {
+        (Some(a), Some(b)) if a == b => "Today".into(),
+        (Some(a), Some(b)) if a == b.succ_opt().unwrap_or(b) => "Tomorrow".into(),
+        (Some(a), Some(b)) if a == b.pred_opt().unwrap_or(b) => "Yesterday".into(),
+        (Some(a), _) => a.format("%a %d %b").to_string(),
+        _ => String::new(),
+    }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<String>) -> Self {
+        let screenshot = shot.is_some();
+        let s = if screenshot { Saved::default() } else { store::load() };
+        let t = theme::Ui::new(s.settings.theme, s.settings.font_size);
+        t.apply(&cc.egui_ctx);
+        let (tx, rx) = channel();
+        let now = chrono::Utc::now().timestamp();
+        let mut app = App {
+            t,
+            lib: Library::default(),
+            loading: Some("Starting…".into()),
+            tx,
+            rx,
+            screen: Screen::Tv,
+            cat: Cat::All,
+            sel: None,
+            query: String::new(),
+            toasts: vec![],
+            now,
+            guide_t0: now - now.rem_euclid(1800),
+            guide_cat: Cat::All,
+            guide_sel: None,
+            vod_cat: None,
+            vod_sel: None,
+            vod_query: String::new(),
+            settings_tab: 0,
+            lib_tab: 0,
+            forms: Forms::default(),
+            recs: HashMap::new(),
+            shot: shot.map(|path| Shot { path, frames: 0, requested: false, done: Arc::new(AtomicBool::new(false)) }),
+            dirty: false,
+            last_save: 0.0,
+            pin: None,
+            pin_fail: 0,
+            pin_wait_until: 0.0,
+            unlocked: false,
+            unlock_at: None,
+            last_epg_update: 0.0,
+            fav: HashSet::new(),
+            hidden: HashSet::new(),
+            blocked: HashSet::new(),
+            version: 0,
+            list_cache: None,
+            guide_cache: None,
+            scroll_to_sel: true,
+            art: crate::art::Art::new(&cc.egui_ctx),
+            applied_style: (usize::MAX, usize::MAX),
+            errors: vec![],
+            pending_offset: None,
+            vod_cache: None,
+            search_cache: None,
+            nav: Nav::default(),
+            menu: None,
+            osk: None,
+            phone: None,
+            phone_failed: false,
+            ring: Default::default(),
+            shown_screen: None,
+            screen_since: 0.0,
+            update: crate::updater::Update::default(),
+            s,
+        };
+        if let Ok(v) = std::env::var("LUMEN_SCREEN") {
+            app.screen = match v.as_str() {
+                "guide" => Screen::Guide,
+                "movies" => Screen::Movies,
+                "shows" => Screen::Shows,
+                "search" => Screen::Search,
+                "library" => Screen::Recordings,
+                "settings" => Screen::Settings,
+                _ => Screen::Tv,
+            };
+            if let Ok(q) = std::env::var("LUMEN_QUERY") {
+                app.query = q;
+            }
+            if let Ok(n) = std::env::var("LUMEN_TAB") {
+                app.settings_tab = n.parse().unwrap_or(0);
+            }
+        }
+        // Test hook: screenshot with a playlist (M3U link or file) loaded.
+        if let (true, Ok(loc)) = (screenshot, std::env::var("LUMEN_PLAYLIST")) {
+            app.s.playlists.push(store::PlaylistSource {
+                id: 1,
+                name: "Test".into(),
+                kind: store::SourceKind::M3u,
+                location: loc,
+                username: String::new(),
+                password: String::new(),
+                enabled: true,
+                epg: std::env::var("LUMEN_EPG").map(|e| vec![e]).unwrap_or_default(),
+                catchup: store::CatchupType::Auto,
+            });
+        }
+        // Recordings still marked "Recording" resume (or finish) in tick().
+        app.sync_sets();
+        app.reload(&cc.egui_ctx);
+        app
+    }
+
+    pub fn sync_sets(&mut self) {
+        self.fav = self.s.favorites.iter().cloned().collect();
+        self.hidden = self.s.hidden.iter().cloned().collect();
+        self.blocked = self.s.blocked.iter().cloned().collect();
+        self.version += 1;
+    }
+
+    pub fn reload(&mut self, ctx: &egui::Context) {
+        let real = self.s.playlists.iter().any(|p| p.enabled);
+        self.loading = Some(if real { "Updating playlists…".into() } else { "Loading…".into() });
+        loader::spawn(
+            loader::Job {
+                playlists: self.s.playlists.clone(),
+                user_agent: self.s.settings.user_agent.clone(),
+                epg_shift_min: self.s.settings.epg_offset_min,
+                past_days: self.s.settings.past_days,
+            },
+            self.tx.clone(),
+            ctx.clone(),
+        );
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, now: f64) {
+        self.toasts.push(Toast { text: text.into(), until: now + 4.0, action: None });
+    }
+
+    pub fn mark(&mut self) {
+        self.dirty = true;
+    }
+
+    // ---------- channel lists ----------
+
+    pub fn cat_list(&mut self, cat: Cat) -> Vec<usize> {
+        if let Some((c, v, l)) = &self.list_cache {
+            if *c == cat && *v == self.version {
+                return l.clone();
+            }
+        }
+        let l = self.compute_list(cat);
+        self.list_cache = Some((cat, self.version, l.clone()));
+        l
+    }
+
+    pub fn guide_list(&mut self, cat: Cat) -> Vec<usize> {
+        if let Some((c, v, l)) = &self.guide_cache {
+            if *c == cat && *v == self.version {
+                return l.clone();
+            }
+        }
+        let l = self.compute_list(cat);
+        self.guide_cache = Some((cat, self.version, l.clone()));
+        l
+    }
+
+    fn compute_list(&self, cat: Cat) -> Vec<usize> {
+        let lib = &self.lib;
+        let visible = |i: &usize| !self.hidden.contains(&lib.channels[*i].key);
+        let mut v: Vec<usize> = match cat {
+            Cat::All => lib.live.iter().copied().filter(visible).collect(),
+            Cat::Favorites => lib.live.iter().copied().filter(|i| self.fav.contains(&lib.channels[*i].key)).collect(),
+            Cat::History => {
+                return self.s.history.iter().filter_map(|k| lib.by_key.get(k).copied()).collect();
+            }
+            Cat::Group(g) => lib.groups.get(g).map(|g| g.channels.iter().copied().filter(visible).collect()).unwrap_or_default(),
+        };
+        // store::SORTS: 0 by order in playlist, 1 by name, 2 by watch time.
+        match self.s.settings.sort {
+            1 => v.sort_by_cached_key(|i| lib.channels[*i].name.to_lowercase()),
+            2 => {
+                let w: HashMap<&str, u64> = self.s.watch_seconds.iter().map(|(k, s)| (k.as_str(), *s)).collect();
+                v.sort_by_key(|i| std::cmp::Reverse(w.get(lib.channels[*i].key.as_str()).copied().unwrap_or(0)));
+            }
+            _ => {}
+        }
+        v
+    }
+
+    pub fn cat_name(&self, cat: Cat) -> String {
+        match cat {
+            Cat::All => "All channels".into(),
+            Cat::Favorites => "Favorites".into(),
+            Cat::History => "Recent".into(),
+            Cat::Group(g) => self.lib.groups.get(g).map(|g| g.name.clone()).unwrap_or_default(),
+        }
+    }
+
+    pub fn toggle_fav(&mut self, i: usize, now: f64) {
+        let key = self.lib.channels[i].key.clone();
+        if self.fav.contains(&key) {
+            self.s.favorites.retain(|k| k != &key);
+            self.toast("Removed from Favorites", now);
+        } else {
+            self.s.favorites.push(key);
+            self.toast("Added to Favorites", now);
+        }
+        self.sync_sets();
+        self.mark();
+    }
+
+    pub fn toggle_in(list: &mut Vec<String>, key: &str) -> bool {
+        if let Some(p) = list.iter().position(|k| k == key) {
+            list.remove(p);
+            false
+        } else {
+            list.push(key.to_string());
+            true
+        }
+    }
+
+    pub fn channel_locked(&self, i: usize) -> bool {
+        let c = &self.lib.channels[i];
+        !self.s.settings.pin.is_empty() && (self.blocked.contains(&c.key) || self.s.blocked_groups.contains(&c.group))
+    }
+
+    /// Whether the PIN must be entered again, following the "Don't require PIN after unlocking"
+    /// rule of classes3.dex `ʽʾ.ʻˋ.ˎ` (p056.C2302.m5147): mode 0 always; 1-2 until unlocked;
+    /// 3-6 when more than 10 min / 30 min / 1 h / 2 h passed since unlocking.
+    pub fn pin_required(&self, now: f64) -> bool {
+        let Some(at) = self.unlock_at else { return true };
+        match self.s.settings.pin_mode {
+            0 => true,
+            1 | 2 => false,
+            m => {
+                let limit = [600.0, 1800.0, 3600.0, 7200.0][(m - 3).min(3)];
+                now - at > limit
+            }
+        }
+    }
+
+    pub fn is_blocked(&self, i: usize, now: f64) -> bool {
+        self.channel_locked(i) && self.pin_required(now)
+    }
+
+    // ---------- playback ----------
+
+    pub fn play(&mut self, i: usize, now: f64) {
+        if self.is_blocked(i, now) {
+            self.pin = Some((PinAction::Play(i), String::new()));
+            return;
+        }
+        // Mode 1: unlocking lasts until a channel that isn't blocked is watched.
+        if self.s.settings.pin_mode == 1 && !self.channel_locked(i) {
+            self.unlock_at = None;
+        }
+        self.play_unlocked(i, now);
+    }
+
+    pub fn play_unlocked(&mut self, i: usize, now: f64) {
+        let c = self.lib.channels[i].clone();
+        self.play_url(&c.url.clone(), &c.name, c.user_agent.clone(), now);
+        if c.kind == Kind::Live {
+            self.s.history.retain(|k| k != &c.key);
+            self.s.history.insert(0, c.key.clone());
+            self.s.history.truncate(self.s.settings.recent_count);
+            self.s.last_channel = Some(c.key.clone());
+            match self.s.watch_seconds.iter_mut().find(|(k, _)| k == &c.key) {
+                Some(e) => e.1 += 1,
+                None => self.s.watch_seconds.push((c.key.clone(), 1)),
+            }
+            self.version += 1;
+            self.mark();
+        }
+    }
+
+    pub fn play_url(&mut self, url: &str, title: &str, ua: Option<String>, now: f64) {
+        if self.shot.is_some() {
+            return;
+        }
+        let ua = ua.or_else(|| (!self.s.settings.user_agent.is_empty()).then(|| self.s.settings.user_agent.clone()));
+        let url = url.split("#vod").next().unwrap_or(url).to_string();
+        match player::play(&url, title, ua.as_deref(), self.s.settings.player) {
+            Ok(p) => self.toast(format!("Opening {} in {}", title, p), now),
+            Err(e) => self.toasts.push(Toast { text: e, until: now + 8.0, action: None }),
+        }
+    }
+
+    pub fn remind(&mut self, ch: usize, start: i64, stop: i64, title: &str, now: f64) {
+        let key = self.lib.channels[ch].key.clone();
+        if let Some(p) = self.s.reminders.iter().position(|r| r.channel_key == key && r.start == start) {
+            self.s.reminders.remove(p);
+            self.toast("Reminder is deleted", now);
+        } else {
+            self.s.reminders.push(Reminder {
+                channel_key: key,
+                channel_name: self.lib.channels[ch].name.clone(),
+                title: title.to_string(),
+                start,
+                stop,
+                fired: false,
+            });
+            self.toast("Reminder is added", now);
+        }
+        self.mark();
+    }
+
+    pub fn has_reminder(&self, ch: usize, start: i64) -> bool {
+        let key = &self.lib.channels[ch].key;
+        self.s.reminders.iter().any(|r| &r.channel_key == key && r.start == start)
+    }
+
+    /// Scheduled or running recording on channel `ch` that covers time `at`.
+    pub fn recording_at(&self, ch: usize, at: i64) -> Option<u64> {
+        let key = &self.lib.channels.get(ch)?.key;
+        self.s
+            .recordings
+            .iter()
+            .find(|r| &r.channel_key == key && matches!(r.state, RecState::Scheduled | RecState::Recording) && at >= r.start && at < r.stop)
+            .map(|r| r.id)
+    }
+
+    /// Stop a running recording (the file is kept) or cancel a scheduled one.
+    pub fn stop_recording(&mut self, id: u64, now: f64) {
+        let Some(state) = self.s.recordings.iter().find(|r| r.id == id).map(|r| r.state.clone()) else { return };
+        if state == RecState::Recording {
+            if let Some(h) = self.recs.get(&id) {
+                h.stop.store(true, Ordering::Relaxed);
+            }
+            self.toast("Recording is stopped", now);
+        } else {
+            self.s.recordings.retain(|r| r.id != id);
+            self.toast("Recording is cancelled", now);
+        }
+        self.mark();
+    }
+
+    /// Record button: starts/schedules a recording, or stops the one already covering `start`.
+    pub fn schedule_recording(&mut self, ch: usize, start: i64, stop: i64, title: &str, now: f64) {
+        if let Some(id) = self.recording_at(ch, start) {
+            return self.stop_recording(id, now);
+        }
+        let c = &self.lib.channels[ch];
+        let id = self.s.next_id.max(1);
+        self.s.next_id = id + 1;
+        let safe: String = format!("{} - {}", c.name, title).chars().map(|x| if x.is_alphanumeric() || x == ' ' || x == '-' { x } else { '_' }).collect();
+        use chrono::TimeZone;
+        let stamp = chrono::Local.timestamp_opt(start, 0).single().map(|d| d.format("%Y-%m-%d %H.%M").to_string()).unwrap_or_default();
+        let file = std::path::Path::new(&self.s.settings.recordings_dir).join(format!("{} {}.ts", stamp, safe)).to_string_lossy().into_owned();
+        let url = c.url.clone();
+        self.s.recordings.push(Recording {
+            id,
+            channel_key: c.key.clone(),
+            channel_name: c.name.clone(),
+            title: title.to_string(),
+            url,
+            start: start - self.s.settings.rec_before_min * 60,
+            stop: stop + self.s.settings.rec_after_min * 60,
+            file,
+            state: RecState::Scheduled,
+            bytes: 0,
+        });
+        let msg = if start <= self.now { "Recording is started till the program end" } else { "Recording is scheduled" };
+        self.toast(msg, now);
+        self.mark();
+    }
+
+    // ---------- per-frame background work ----------
+
+    fn tick(&mut self, ctx: &egui::Context) {
+        let t = ctx.input(|i| i.time);
+        self.now = chrono::Utc::now().timestamp();
+        self.update.poll(ctx);
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Status(s) => self.loading = Some(s),
+                Msg::Done(lib, errors) => {
+                    self.lib = *lib;
+                    self.loading = None;
+                    self.version += 1;
+                    let n = self.lib.live.len();
+                    if !errors.is_empty() {
+                        for e in &errors {
+                            self.toasts.push(Toast { text: e.clone(), until: t + 8.0, action: None });
+                        }
+                    } else if !self.s.playlists.is_empty() && self.shot.is_none() {
+                        self.toast(format!("{} channels ready", n), t);
+                    }
+                    self.errors = errors;
+                    self.sel = self
+                        .s
+                        .last_channel
+                        .as_ref()
+                        .and_then(|k| self.lib.by_key.get(k).copied())
+                        .or_else(|| self.lib.live.first().copied());
+                    self.scroll_to_sel = true;
+                }
+            }
+        }
+        // Automatic playlist + guide update every "Update interval, hours" (0 = manually).
+        if self.last_epg_update == 0.0 {
+            self.last_epg_update = t;
+        }
+        let every = self.s.settings.epg_interval_h;
+        if every > 0 && self.loading.is_none() && self.shot.is_none() && t - self.last_epg_update > every as f64 * 3600.0 {
+            self.last_epg_update = t;
+            self.reload(ctx);
+        }
+        // Reminders.
+        let before = self.s.settings.remind_before_min * 60;
+        let mut fired = vec![];
+        for r in self.s.reminders.iter_mut() {
+            if !r.fired && self.now >= r.start - before && self.now < r.stop {
+                r.fired = true;
+                fired.push((format!("{} · {} starts {}", r.channel_name, r.title, if self.now >= r.start { "now".to_string() } else { format!("in {} min", (r.start - self.now + 59) / 60) }), r.channel_key.clone()));
+            }
+        }
+        // "Popup timeout, sec": 0 (None) keeps the reminder until it is dismissed.
+        // Shown as a pop-up the remote can answer (Watch now / Dismiss); a toast if one is already open.
+        let popup = self.s.settings.reminder_popup_s;
+        let until = if popup == 0 { f64::INFINITY } else { t + popup as f64 };
+        for (text, key) in fired {
+            match self.lib.by_key.get(&key).copied() {
+                Some(i) if self.menu.is_none() && self.osk.is_none() && self.pin.is_none() => {
+                    self.open_menu(&text, vec![("Watch now".into(), crate::nav::MenuAct::Play(i)), ("Dismiss".into(), crate::nav::MenuAct::Close)]);
+                    if let Some(m) = self.menu.as_mut() {
+                        m.until = until;
+                    }
+                }
+                _ => self.toasts.push(Toast { text, until, action: Some(key) }),
+            }
+            self.mark();
+        }
+        if self.menu.as_ref().is_some_and(|m| t > m.until) {
+            self.menu = None;
+        }
+        self.s.reminders.retain(|r| r.stop > self.now - 3600);
+        // Recordings.
+        let ua = self.s.settings.user_agent.clone();
+        for r in self.s.recordings.iter_mut() {
+            match r.state {
+                RecState::Scheduled if self.now >= r.start && self.shot.is_none() => {
+                    if self.now >= r.stop {
+                        r.state = RecState::Failed("Missed".into());
+                        continue;
+                    }
+                    let h = player::record(r.url.clone(), r.file.clone(), r.stop, ua.clone());
+                    self.recs.insert(r.id, h);
+                    r.state = RecState::Recording;
+                    self.dirty = true;
+                }
+                // Still marked as recording after the app was closed: carry on into the same file
+                // until the program ends.
+                RecState::Recording if !self.recs.contains_key(&r.id) && self.shot.is_none() => {
+                    if self.now < r.stop {
+                        let h = player::record(r.url.clone(), r.file.clone(), r.stop, ua.clone());
+                        self.recs.insert(r.id, h);
+                    } else {
+                        r.state = if r.bytes > 0 { RecState::Done } else { RecState::Failed("Interrupted".into()) };
+                        self.dirty = true;
+                    }
+                }
+                RecState::Recording => {
+                    if let Some(h) = self.recs.get(&r.id) {
+                        r.bytes = h.bytes.load(Ordering::Relaxed);
+                        if h.done.load(Ordering::Relaxed) {
+                            let err = h.error.lock().unwrap().clone();
+                            r.state = match err {
+                                Some(e) if r.bytes == 0 => RecState::Failed(e),
+                                None if r.bytes == 0 => RecState::Failed("The channel sent no video".into()),
+                                _ => RecState::Done,
+                            };
+                            self.recs.remove(&r.id);
+                            self.dirty = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.toasts.retain(|x| x.until > t);
+        if self.dirty && t - self.last_save > 1.5 && self.shot.is_none() {
+            store::save(&self.s);
+            self.dirty = false;
+            self.last_save = t;
+        }
+        let want = (self.s.settings.theme, self.s.settings.font_size);
+        if want != self.applied_style {
+            self.t = theme::Ui::new(want.0, want.1);
+            self.t.apply(ctx);
+            self.applied_style = want;
+        }
+    }
+
+
+    // ---------- frame ----------
+
+    fn rail(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let full = ui.max_rect();
+        let p = ui.painter().clone();
+        p.rect_filled(full, CornerRadius::ZERO, t.panel);
+        p.line_segment([full.right_top(), full.right_bottom()], egui::Stroke::new(1.0, t.line));
+        // Brand mark.
+        let logo = Rect::from_center_size(egui::pos2(full.center().x, full.top() + 36.0), vec2(38.0, 38.0));
+        widgets::gradient_rounded(&p, logo, 11.0, t.p.accent_light, t.p.accent, t.p.accent, theme::mix(t.p.accent, Color32::BLACK, 0.35));
+        widgets::icon(&p, logo.center() + vec2(2.0, 0.0), 16.0, Icon::Play, Color32::WHITE);
+        // Fit all seven items (and the clock, when there is room) on short TV screens.
+        let clock_h = if self.s.settings.show_clock && full.height() >= 640.0 { 60.0 } else { 0.0 };
+        let step = ((full.height() - 76.0 - clock_h) / NAV.len() as f32).clamp(50.0, 64.0);
+        let item_h = step - 6.0;
+        let mut y = full.top() + 76.0;
+        for (scr, ic, label) in NAV {
+            let r = Rect::from_min_size(egui::pos2(full.left() + 8.0, y), vec2(full.width() - 16.0, item_h));
+            let resp = ui.interact(r, ui.scope_id().with(label), Sense::CLICK);
+            let active = self.screen == scr;
+            let k = NAV.iter().position(|n| n.0 == scr).unwrap_or(0);
+            if self.nav.zone == Zone::Rail && self.nav.rail == k && self.nav.show_focus() {
+                widgets::focus_ring(&p, r, 12.0, &t);
+            }
+            if active {
+                p.rect_filled(r, CornerRadius::same(12), t.sel_strong);
+            } else if resp.hovered() {
+                p.rect_filled(r, CornerRadius::same(12), t.hover);
+            }
+            let col = if active { Color32::WHITE } else if resp.hovered() { t.text } else { t.dim };
+            widgets::icon(&p, egui::pos2(r.center().x, r.top() + item_h * 0.38), 20.0, ic, col);
+            p.text(egui::pos2(r.center().x, r.bottom() - 12.0), Align2::CENTER_CENTER, label, t.font(10.5), col);
+            if resp.clicked() {
+                self.go_screen(scr);
+            }
+            y += step;
+        }
+        if clock_h > 0.0 {
+            p.text(egui::pos2(full.center().x, full.bottom() - 40.0), Align2::CENTER_CENTER, hm(self.now), t.font(15.0), t.text);
+            use chrono::TimeZone;
+            let d = chrono::Local.timestamp_opt(self.now, 0).single().map(|d| d.format("%a %d").to_string()).unwrap_or_default();
+            p.text(egui::pos2(full.center().x, full.bottom() - 20.0), Align2::CENTER_CENTER, d, t.font(10.5), t.faint);
+        }
+    }
+
+    fn overlays(&mut self, ctx: &egui::Context) {
+        let t = self.t;
+        let now = ctx.input(|i| i.time);
+        // Toasts, top-right in the header strip (newest first) so they never cover the
+        // buttons being pressed; each slides in and fades out.
+        let screen = ctx.content_rect();
+        let mut y = screen.top() + 14.0;
+        let mut act: Option<String> = None;
+        let mut close: Option<usize> = None;
+        let mut moving = false;
+        for (k, toast) in self.toasts.iter().enumerate().rev().take(3) {
+            let w = 360.0;
+            let h = if toast.action.is_some() { 76.0 } else { 46.0 };
+            let id = egui::Id::unique(("toast_born", &toast.text, toast.until.to_bits()));
+            let born = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
+            let shot = self.shot.is_some();
+            let enter = if shot { 1.0 } else { ((now - born) / 0.22).clamp(0.0, 1.0) as f32 };
+            let leave = if shot { 1.0 } else { ((toast.until - now) / 0.25).clamp(0.0, 1.0) as f32 };
+            moving |= enter < 1.0 || leave < 1.0;
+            let ease = 1.0 - (1.0 - enter).powi(3);
+            let r = Rect::from_min_size(egui::pos2(screen.right() - w - 20.0 + (1.0 - ease) * 40.0, y), vec2(w, h));
+            egui::Area::new(egui::Id::unique(("toast", k))).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
+                ui.multiply_opacity(ease.min(leave));
+                let p = ui.painter();
+                p.rect_filled(r.translate(vec2(0.0, 4.0)), CornerRadius::same(12), alpha(Color32::BLACK, 90));
+                p.rect_filled(r, CornerRadius::same(12), theme::mix(t.panel, t.p.bg, 0.4));
+                p.rect_stroke(r, CornerRadius::same(12), egui::Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+                p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 10.0), vec2(3.0, h - 20.0)), CornerRadius::same(2), t.p.accent);
+                let g = widgets::fit_rows(p, &toast.text, t.font(13.0), t.text, w - 32.0, 2);
+                p.galley(r.min + vec2(16.0, 13.0), g, t.text);
+                if let Some(key) = &toast.action {
+                    let br = Rect::from_min_size(egui::pos2(r.left() + 14.0, r.bottom() - 36.0), vec2(90.0, 26.0));
+                    if ui.put(br, egui::Button::new("Watch").fill(t.p.accent)).clicked() {
+                        act = Some(key.clone());
+                        close = Some(k);
+                    }
+                    let br2 = Rect::from_min_size(egui::pos2(r.left() + 112.0, r.bottom() - 36.0), vec2(90.0, 26.0));
+                    if ui.put(br2, egui::Button::new("Dismiss")).clicked() {
+                        close = Some(k);
+                    }
+                }
+            });
+            y += h + 10.0;
+        }
+        if moving {
+            ctx.request_repaint();
+        } else if let Some(next) = self.toasts.iter().map(|x| x.until).fold(None, |a: Option<f64>, u| Some(a.map_or(u, |a| a.min(u)))) {
+            if next.is_finite() {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((next - now - 0.25).max(0.0)));
+            }
+        }
+        if let Some(k) = close {
+            self.toasts.remove(k);
+        }
+        if let Some(key) = act {
+            if let Some(i) = self.lib.by_key.get(&key).copied() {
+                self.play(i, now);
+            }
+        }
+        // PIN pad, options menu and on-screen keyboard (overlays.rs).
+        self.pin_overlay(ctx, now);
+        self.menu_overlay(ctx, now);
+        self.osk_overlay(ctx);
+    }
+
+    /// Check the typed PIN (also called automatically once 4 digits are in).
+    pub fn pin_submit(&mut self, now: f64) {
+        let Some((action, code)) = self.pin.take() else { return };
+        if now < self.pin_wait_until {
+            self.pin = Some((action, String::new()));
+            return;
+        }
+        if code == self.s.settings.pin {
+            self.unlocked = true;
+            self.unlock_at = Some(now);
+            self.pin_fail = 0;
+            if let PinAction::Play(i) = action {
+                self.play_unlocked(i, now);
+            } else {
+                self.toast(format!("Unlocked · {}", store::PIN_MODES[self.s.settings.pin_mode.min(6)]), now);
+            }
+        } else {
+            self.pin_fail += 1;
+            if self.pin_fail >= store::PIN_TRIES {
+                self.pin_fail = 0;
+                self.pin_wait_until = now + store::PIN_LOCKOUT_S;
+            }
+            self.toast("PIN is wrong. Try again.", now);
+            self.pin = Some((action, String::new()));
+        }
+    }
+}
+
+impl App {
+    fn paint_store_art(&mut self, ui: &mut egui::Ui, kind: &str) {
+        let win = ui.ctx().content_rect();
+        let p = ui.painter().clone();
+        let banner = kind == "banner";
+        // Banner art lives in the centred 16:9 area that make-art crops to.
+        let full = if banner { Rect::from_center_size(win.center(), vec2(win.width(), win.width() * 9.0 / 16.0)) } else { win };
+        p.rect_filled(win, CornerRadius::ZERO, Color32::from_rgb(8, 15, 26));
+        let top = Color32::from_rgb(23, 48, 74);
+        let bottom = Color32::from_rgb(8, 15, 26);
+        widgets::gradient(&p, full, top, theme::mix(top, bottom, 0.5), theme::mix(top, bottom, 0.5), bottom);
+        let h = full.height();
+        let s = if banner { h * 0.40 } else { full.height() * 0.56 };
+        let mark = if banner {
+            Rect::from_min_size(egui::pos2(full.left() + h * 0.16, full.center().y - s / 2.0), vec2(s, s))
+        } else {
+            Rect::from_center_size(full.center(), vec2(s, s))
+        };
+        let a = Color32::from_rgb(144, 202, 249);
+        let b = Color32::from_rgb(33, 150, 243);
+        widgets::gradient_rounded(&p, mark, s * 0.28, a, b, b, theme::mix(b, Color32::BLACK, 0.3));
+        widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, Color32::WHITE);
+        if banner {
+            p.text(egui::pos2(mark.right() + h * 0.10, full.center().y), Align2::LEFT_CENTER, "Lumen TV", egui::FontId::proportional(h * 0.19), Color32::WHITE);
+        }
+        self.loading = None;
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // Build helper: `LUMEN_ART=banner|icon` paints the Google TV banner / launcher icon artwork
+        // full-window for --screenshot (android/make-art.sh shrinks it to 320×180 / 96×96).
+        if let Ok(kind) = std::env::var("LUMEN_ART") {
+            self.paint_store_art(ui, &kind);
+        } else {
+        self.tick(&ctx);
+        self.art.pump();
+        self.pick_poll(&ctx);
+        self.nav_step(&ctx);
+        self.page_wrap(&ctx);
+        self.phone_poll(&ctx);
+        let t = self.t;
+        egui::Panel::left("rail")
+            .exact_size(84.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(t.panel))
+            .show(ui, |ui| self.rail(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            let r = ui.max_rect();
+            widgets::gradient(ui.painter(), r, theme::mix(t.p.dark, t.base, 0.2), t.base, t.base, theme::mix(t.base, Color32::BLACK, 0.3));
+            // Screen change: the new screen fades in and settles up into place (220 ms, ease-out).
+            let now = ui.input(|i| i.time);
+            if self.shown_screen != Some(self.screen) {
+                self.shown_screen = Some(self.screen);
+                self.screen_since = now;
+            }
+            let k = ((now - self.screen_since) / 0.22).clamp(0.0, 1.0) as f32;
+            let ease = 1.0 - (1.0 - k).powi(3);
+            if k < 1.0 && self.shot.is_none() {
+                ui.ctx().request_repaint();
+            }
+            let ease = if self.shot.is_some() { 1.0 } else { ease };
+            let inner = r.shrink2(vec2(24.0, 18.0)).translate(vec2(0.0, (1.0 - ease) * 14.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                ui.multiply_opacity(ease);
+                match self.screen {
+                    Screen::Tv => self.tv(ui),
+                    Screen::Guide => self.guide(ui),
+                    Screen::Movies => self.vod(ui, Kind::Movie),
+                    Screen::Shows => self.vod(ui, Kind::Series),
+                    Screen::Search => self.search(ui),
+                    Screen::Recordings => self.library(ui),
+                    Screen::Settings => self.settings(ui),
+                }
+            });
+        });
+        self.overlays(&ctx);
+        self.page_ring(&ctx);
+        let t = self.t;
+        self.ring.paint(&ctx, &t);
+        self.nav.fire = None;
+        }
+
+        // Keep the clock and progress bars moving without burning CPU.
+        ctx.request_repaint_after(std::time::Duration::from_millis(if self.loading.is_some() { 100 } else { 1000 }));
+
+        if let Some(sh) = self.shot.as_mut() {
+            ctx.request_repaint();
+            sh.frames += 1;
+            if sh.done.load(Ordering::Relaxed) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if sh.frames >= 120 && !sh.requested && self.loading.is_none() && (!self.art.busy() || sh.frames >= 1200) {
+                sh.requested = true;
+                let path = sh.path.clone();
+                let done = sh.done.clone();
+                let c2 = ctx.clone();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                    let [w, h] = img.size;
+                    let mut buf = Vec::with_capacity(w * h * 4);
+                    for px in &img.pixels {
+                        buf.extend_from_slice(&[px.r(), px.g(), px.b(), 255]);
+                    }
+                    if let Some(parent) = std::path::Path::new(&path).parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Err(e) = image::save_buffer(&path, &buf, w as u32, h as u32, image::ColorType::Rgba8) {
+                        eprintln!("screenshot failed: {e}");
+                    }
+                    done.store(true, Ordering::Relaxed);
+                    c2.request_repaint();
+                })));
+            }
+        }
+    }
+
+    /// The remote's keys are taken here, before egui sees them (see nav.rs).
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shot.is_some() && std::env::var("LUMEN_KEYS").is_err() {
+            return;
+        }
+        if self.osk.is_some() {
+            self.osk_type(raw);
+        }
+        let mode = if self.osk.is_some() || self.menu.is_some() || self.pin.is_some() {
+            Capture::All
+        } else if ctx.text_edit_focused() {
+            Capture::Typing
+        } else if self.nav.zone == Zone::Page {
+            Capture::BackOnly
+        } else {
+            Capture::All
+        };
+        let popup = egui::Popup::is_any_open(ctx);
+        let focused = ctx.memory(|m| m.focused());
+        self.nav.capture(raw, mode, popup, focused.is_none());
+        if self.nav.page_step.is_some_and(|(_, _, f)| f == u8::MAX) {
+            // A page arrow was just passed to egui: remember where focus was (see page_wrap).
+            self.nav.page_step = self.nav.page_step.map(|(b, _, _)| (b, focused, 0));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.shot.is_none() {
+            store::save(&self.s);
+        }
+        for h in self.recs.values() {
+            h.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}

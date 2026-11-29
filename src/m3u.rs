@@ -1,0 +1,244 @@
+//! M3U / M3U8 playlist reader (see MECHANICS.md "Playlists").
+
+use crate::model::{hue_of, Catchup, Channel, Kind};
+
+pub struct Parsed {
+    pub channels: Vec<Channel>,
+    pub epg_urls: Vec<String>,
+}
+
+fn attr(line: &str, key: &str) -> Option<String> {
+    // Finds key="value" (or key=value) case-insensitively.
+    let lower = line.to_ascii_lowercase();
+    let pat = format!("{}=", key);
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find(&pat) {
+        let at = from + pos;
+        let ok_before = at == 0 || matches!(lower.as_bytes()[at - 1], b' ' | b'\t' | b',' | b':');
+        let vstart = at + pat.len();
+        if ok_before {
+            let rest = &line[vstart..];
+            if let Some(r) = rest.strip_prefix('"') {
+                let end = r.find('"').unwrap_or(r.len());
+                return Some(r[..end].trim().to_string());
+            }
+            let end = rest.find(|c: char| c.is_whitespace() || c == ',').unwrap_or(rest.len());
+            return Some(rest[..end].trim().to_string());
+        }
+        from = vstart;
+    }
+    None
+}
+
+/// Title after the last comma that is outside quotes.
+fn title(line: &str) -> String {
+    let mut in_q = false;
+    let mut last = None;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => in_q = !in_q,
+            ',' if !in_q => last = Some(i),
+            _ => {}
+        }
+    }
+    last.map(|i| line[i + 1..].trim().to_string()).unwrap_or_default()
+}
+
+pub fn kind_of(url: &str, group: &str) -> Kind {
+    let u = url.to_ascii_lowercase();
+    if u.contains("/series/") {
+        Kind::Series
+    } else if u.contains("/movie/") || u.contains("/movies/") {
+        Kind::Movie
+    } else {
+        let g = group.to_ascii_lowercase();
+        if g.starts_with("vod") || g.contains("movies") && (u.ends_with(".mp4") || u.ends_with(".mkv")) {
+            Kind::Movie
+        } else {
+            Kind::Live
+        }
+    }
+}
+
+pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
+    let mut out = Parsed { channels: Vec::with_capacity(text.len() / 200), epg_urls: vec![] };
+    let mut pending: Option<Channel> = None;
+    let mut grp: Option<String> = None;
+    let mut ua: Option<String> = None;
+    let mut n = start_number;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXTM3U") {
+            for k in ["url-tvg", "x-tvg-url", "tvg-url"] {
+                if let Some(v) = attr(rest, k) {
+                    out.epg_urls.extend(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let name = title(rest);
+            let tvg_name = attr(rest, "tvg-name").unwrap_or_default();
+            let display = if name.is_empty() { tvg_name.clone() } else { name };
+            let catchup = attr(rest, "catchup").or_else(|| attr(rest, "catchup-type")).map(|m| Catchup {
+                mode: m,
+                days: attr(rest, "catchup-days").or_else(|| attr(rest, "timeshift")).and_then(|d| d.parse().ok()).unwrap_or(1),
+                source: attr(rest, "catchup-source").unwrap_or_default(),
+            });
+            let number = attr(rest, "tvg-chno").and_then(|v| v.parse().ok());
+            pending = Some(Channel {
+                key: String::new(),
+                hue: hue_of(&display),
+                name: display,
+                number: number.unwrap_or(0),
+                logo: attr(rest, "tvg-logo").filter(|s| !s.is_empty()),
+                group: attr(rest, "group-title").unwrap_or_default(),
+                url: String::new(),
+                tvg_id: attr(rest, "tvg-id").unwrap_or_default(),
+                tvg_name,
+                catchup,
+                user_agent: attr(rest, "user-agent"),
+                playlist,
+                kind: Kind::Live,
+                sched: None,
+            });
+        } else if let Some(g) = line.strip_prefix("#EXTGRP:") {
+            grp = Some(g.trim().to_string());
+        } else if let Some(o) = line.strip_prefix("#EXTVLCOPT:") {
+            if let Some(v) = o.strip_prefix("http-user-agent=") {
+                ua = Some(v.trim().to_string());
+            }
+        } else if line.starts_with('#') {
+            continue;
+        } else if let Some(mut c) = pending.take() {
+            c.url = line.to_string();
+            if c.group.is_empty() {
+                if let Some(g) = grp.take() {
+                    c.group = g;
+                }
+            }
+            if c.user_agent.is_none() {
+                c.user_agent = ua.take();
+            }
+            c.kind = kind_of(&c.url, &c.group);
+            if c.kind == Kind::Live {
+                if c.number == 0 {
+                    n += 1;
+                    c.number = n;
+                } else {
+                    n = n.max(c.number);
+                }
+            }
+            // The stream link identifies a channel; a link listed twice (same feed under two
+            // names or groups) gets the name added, so favorites and history stay per channel.
+            c.key = format!("{}|{}", playlist, c.url);
+            if !seen.insert(c.key.clone()) {
+                c.key = format!("{}|{}|{}", playlist, c.url, c.name);
+                let base = c.key.clone();
+                let mut k = 2;
+                while !seen.insert(c.key.clone()) {
+                    c.key = format!("{base}|{k}");
+                    k += 1;
+                }
+            }
+            grp = None;
+            ua = None;
+            out.channels.push(c);
+        }
+    }
+    out
+}
+
+/// Catch-up URL for a past programme (MECHANICS.md: estimated rules, standard IPTV templates).
+pub fn catchup_url(c: &Channel, start: i64, stop: i64, now: i64) -> Option<String> {
+    let cu = c.catchup.as_ref()?;
+    let dur = ((stop - start) / 60).max(1);
+    let fill = |tpl: &str| -> String {
+        let st = chrono::DateTime::from_timestamp(start, 0).unwrap_or_default();
+        let mut s = tpl
+            .replace("${start}", &start.to_string())
+            .replace("{utc}", &start.to_string())
+            .replace("${end}", &stop.to_string())
+            .replace("{utcend}", &stop.to_string())
+            .replace("${now}", &now.to_string())
+            .replace("{lutc}", &now.to_string())
+            .replace("${timestamp}", &now.to_string())
+            .replace("${duration}", &(stop - start).to_string())
+            .replace("{duration}", &(stop - start).to_string())
+            .replace("${offset}", &(now - start).to_string())
+            .replace("{offset:1}", &(now - start).to_string());
+        for (k, f) in [("{Y}", "%Y"), ("{m}", "%m"), ("{d}", "%d"), ("{H}", "%H"), ("{M}", "%M"), ("{S}", "%S")] {
+            s = s.replace(k, &st.format(f).to_string());
+        }
+        s
+    };
+    let mode = cu.mode.to_ascii_lowercase();
+    if !cu.source.is_empty() {
+        let src = fill(&cu.source);
+        return Some(if mode == "append" { format!("{}{}", c.url, src) } else { src });
+    }
+    if mode == "flussonic" || mode == "fs" {
+        // Flussonic archive links (estimated, public Flussonic URL scheme):
+        // .../index.m3u8 -> .../index-START-DURATION.m3u8, .../mpegts -> .../timeshift_abs-START.ts
+        let secs = stop - start;
+        if let Some(i) = c.url.rfind("/mpegts") {
+            return Some(format!("{}/timeshift_abs-{}.ts", &c.url[..i], start));
+        }
+        if let Some(i) = c.url.rfind('/') {
+            let file = &c.url[i + 1..];
+            let stem = file.split(".m3u8").next().unwrap_or(file);
+            let stem = if stem.is_empty() || !file.contains(".m3u8") { "index" } else { stem };
+            let q = file.find('?').map(|k| &file[k..]).unwrap_or("");
+            return Some(format!("{}/{}-{}-{}.m3u8{}", &c.url[..i], stem, start, secs, q));
+        }
+    }
+    if mode == "xc" {
+        // server/live/user/pass/id.ext -> server/timeshift/user/pass/min/YYYY-MM-DD:HH-MM/id.ext
+        let parts: Vec<&str> = c.url.split('/').collect();
+        if parts.len() >= 7 {
+            let n = parts.len();
+            let st = chrono::DateTime::from_timestamp(start, 0).unwrap_or_default();
+            let base = parts[..n - 4].join("/");
+            return Some(format!(
+                "{}/timeshift/{}/{}/{}/{}/{}",
+                base,
+                parts[n - 3],
+                parts[n - 2],
+                dur,
+                st.format("%Y-%m-%d:%H-%M"),
+                parts[n - 1]
+            ));
+        }
+    }
+    let sep = if c.url.contains('?') { '&' } else { '?' };
+    Some(format!("{}{}utc={}&lutc={}", c.url, sep, start, now))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_attributes_and_groups() {
+        let txt = "#EXTM3U url-tvg=\"http://e/epg.xml.gz\"\n#EXTINF:-1 tvg-id=\"a.uk\" tvg-name=\"A HD\" tvg-logo=\"http://l/a.png\" group-title=\"News, World\" catchup=\"shift\" catchup-days=\"5\",A HD\nhttp://s/a.ts\n#EXTINF:-1,B\n#EXTGRP:Sport\n#EXTVLCOPT:http-user-agent=UA1\nhttp://s/b.ts\n#EXTINF:-1 group-title=\"Films\",Film\nhttp://s/movie/u/p/1.mp4\n";
+        let p = super::parse(txt, 7, 0);
+        assert_eq!(p.epg_urls, vec!["http://e/epg.xml.gz"]);
+        assert_eq!(p.channels.len(), 3);
+        let a = &p.channels[0];
+        assert_eq!((a.name.as_str(), a.tvg_id.as_str(), a.group.as_str(), a.number), ("A HD", "a.uk", "News, World", 1));
+        assert_eq!(a.catchup.as_ref().unwrap().days, 5);
+        assert_eq!(p.channels[1].group, "Sport");
+        assert_eq!(p.channels[1].user_agent.as_deref(), Some("UA1"));
+        assert_eq!(p.channels[2].kind, crate::model::Kind::Movie);
+    }
+
+    #[test]
+    fn catchup_links() {
+        let mut c = super::parse("#EXTINF:-1,X\nhttp://s:80/live/u/p/42.ts\n", 1, 0).channels.remove(0);
+        c.catchup = Some(crate::model::Catchup { mode: "xc".into(), days: 3, source: String::new() });
+        let u = super::catchup_url(&c, 1_700_000_000, 1_700_003_600, 1_700_010_000).unwrap();
+        assert_eq!(u, "http://s:80/timeshift/u/p/60/2023-11-14:22-13/42.ts");
+        c.catchup.as_mut().unwrap().mode = "default".into();
+        assert!(super::catchup_url(&c, 1, 2, 3).unwrap().ends_with("?utc=1&lutc=3"));
+    }
+}

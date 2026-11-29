@@ -1,0 +1,938 @@
+//! Library (recordings, reminders, my list) and Settings.
+
+use crate::app::{day_label, hm, App, Toast};
+use crate::player::PLAYERS;
+use crate::screens::{accent_button, card, section_label, soft_button};
+use crate::store::{PlaylistSource, RecState, SourceKind};
+use crate::theme::{self, alpha, THEMES};
+use crate::nav::{choice, field, OskTarget, Zone};
+use crate::widgets::{self, Icon};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
+
+pub const SETTINGS_TABS: [&str; 7] = ["Playlists", "TV guide", "Appearance", "Player", "Recordings & reminders", "Parental controls", "General"];
+use crate::store::{CatchupType, CATCHUP_TYPES, EPG_INTERVALS, PAST_DAYS, PIN_DIGITS, PIN_MODES, POPUP_TIMEOUTS, REC_OFFSETS, RECENT_COUNTS, REMIND_BEFORE, SORTS};
+
+/// Picker over one of the original's fixed option lists (store.rs), labels via `name`.
+fn pick_i64(ui: &mut egui::Ui, id: &str, v: &mut i64, opts: &[i64], name: impl Fn(i64) -> String) -> bool {
+    let labels: Vec<String> = opts.iter().map(|o| name(*o)).collect();
+    let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let cur = opts.iter().position(|o| o == v).unwrap_or(0);
+    match choice(ui, id, "Choose", cur, &refs) {
+        Some(i) => {
+            *v = opts[i];
+            true
+        }
+        None => false,
+    }
+}
+
+fn tabs(ui: &mut egui::Ui, t: &theme::Ui, sel: &mut usize, names: &[&str], ring: bool) {
+    ui.horizontal(|ui| {
+        for (i, n) in names.iter().enumerate() {
+            let on = *sel == i;
+            let b = egui::Button::new(RichText::new(*n).color(if on { Color32::WHITE } else { t.dim }))
+                .fill(if on { t.sel_strong } else { alpha(Color32::WHITE, 10) })
+                .corner_radius(CornerRadius::same(15))
+                .min_size(vec2(0.0, 32.0));
+            let r = ui.add(b);
+            if ring && on {
+                widgets::focus_ring(ui.painter(), r.rect, 15.0, t);
+            }
+            if r.clicked() {
+                *sel = i;
+            }
+        }
+    });
+}
+
+fn mb(b: u64) -> String {
+    if b >= 1 << 30 {
+        format!("{:.1} GB", b as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{:.1} MB", b as f64 / (1u64 << 20) as f64)
+    }
+}
+
+impl App {
+    pub fn library(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        let area = ui.max_rect();
+        let body = self.header(ui, area, "Library", "Recordings, reminders and your list");
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), 36.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            let names = [
+                format!("Recordings ({})", self.s.recordings.len()),
+                format!("Reminders ({})", self.s.reminders.len()),
+                format!("My list ({})", self.s.my_list.len()),
+            ];
+            let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            let ring = self.nav.zone == Zone::Tabs && self.nav.show_focus();
+            tabs(ui, &t, &mut self.lib_tab, &refs, ring);
+        });
+        let r = Rect::from_min_max(pos2(body.left(), bar.bottom() + 14.0), body.max);
+        let p = ui.painter().clone();
+        card(&p, r, &t);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(16.0)), |ui| {
+            egui::ScrollArea::vertical().id_salt(("lib", self.lib_tab)).auto_shrink([false, false]).show(ui, |ui| {
+                self.page_seed(ui);
+                match self.lib_tab {
+                    0 => self.recordings_list(ui, now),
+                    1 => self.reminders_list(ui, now),
+                    _ => self.my_list(ui, now),
+                }
+                self.page_follow(ui);
+            });
+        });
+    }
+
+    fn empty(&self, ui: &mut egui::Ui, title: &str, hint: &str) {
+        let t = self.t;
+        ui.add_space(50.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(title).size(17.0).color(t.dim));
+            ui.label(RichText::new(hint).color(t.faint));
+        });
+    }
+
+    fn recordings_list(&mut self, ui: &mut egui::Ui, now: f64) {
+        let t = self.t;
+        if self.s.recordings.is_empty() {
+            self.empty(ui, "No recordings", "Use Record on a channel or in the TV guide.");
+            return;
+        }
+        let mut remove: Option<u64> = None;
+        let mut stop: Option<u64> = None;
+        let mut play: Option<(String, String)> = None;
+        let recs = self.s.recordings.clone();
+        for rec in recs.iter().rev() {
+            let (_, r) = widgets::row(ui, 64.0, false, &t);
+            let p = ui.painter();
+            let col = match &rec.state {
+                RecState::Recording => Color32::from_rgb(229, 57, 53),
+                RecState::Done => t.p.accent,
+                RecState::Scheduled => t.p.accent_light,
+                _ => t.faint,
+            };
+            widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 18.0, Icon::Record, col);
+            let g = widgets::fit(p, &rec.title, t.font(15.0), t.text, r.width() - 420.0);
+            p.galley(r.min + vec2(48.0, 12.0), g, t.text);
+            let sub = format!("{}  ·  {} {} – {}", rec.channel_name, day_label(rec.start, self.now), hm(rec.start), hm(rec.stop));
+            p.text(r.min + vec2(48.0, 36.0), Align2::LEFT_TOP, sub, t.font(12.0), t.dim);
+            let (label, chip) = match &rec.state {
+                RecState::Scheduled => ("Scheduled".to_string(), t.sel_strong),
+                RecState::Recording => (format!("Recording · {}", mb(rec.bytes)), Color32::from_rgb(160, 40, 38)),
+                RecState::Done => (format!("Done · {}", mb(rec.bytes)), t.sel),
+                RecState::Failed(e) => (format!("Failed: {}", e.chars().take(40).collect::<String>()), alpha(Color32::WHITE, 20)),
+                RecState::Cancelled => ("Cancelled".to_string(), alpha(Color32::WHITE, 20)),
+            };
+            widgets::chip(p, pos2(r.right() - 400.0, r.center().y - 10.0), &label, chip, Color32::WHITE, &t);
+            let br = Rect::from_min_max(pos2(r.right() - 230.0, r.top() + 14.0), pos2(r.right() - 8.0, r.bottom() - 14.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                match rec.state {
+                    RecState::Recording => {
+                        if ui.button("Stop").clicked() {
+                            stop = Some(rec.id);
+                        }
+                    }
+                    RecState::Scheduled => {
+                        if ui.button("Cancel").clicked() {
+                            remove = Some(rec.id);
+                        }
+                    }
+                    _ => {
+                        if ui.button("Delete").clicked() {
+                            remove = Some(rec.id);
+                        }
+                        if rec.state == RecState::Done {
+                            if ui.button("Play").clicked() {
+                                play = Some((rec.file.clone(), rec.title.clone()));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(id) = stop {
+            self.stop_recording(id, now);
+        }
+        if let Some(id) = remove {
+            if let Some(r) = self.s.recordings.iter().find(|r| r.id == id) {
+                let _ = std::fs::remove_file(&r.file);
+            }
+            self.s.recordings.retain(|r| r.id != id);
+            self.dirty = true;
+        }
+        if let Some((f, ti)) = play {
+            if self.phone.is_none() {
+                self.phone = crate::phone::PhoneLink::start(ui.ctx());
+            }
+            match self.phone.as_ref().map(|l| l.file_url(&f)) {
+                Some(u) => self.play_url(&u, &ti, None, now),
+                None => self.toast("Could not open the recording", now),
+            }
+        }
+    }
+
+    fn reminders_list(&mut self, ui: &mut egui::Ui, now: f64) {
+        let t = self.t;
+        if self.s.reminders.is_empty() {
+            self.empty(ui, "No reminders", "Click the bell next to an upcoming program to be reminded when it starts.");
+            return;
+        }
+        let mut del: Option<usize> = None;
+        let mut watch: Option<String> = None;
+        let mut list: Vec<(usize, _)> = self.s.reminders.iter().cloned().enumerate().collect();
+        list.sort_by_key(|(_, r)| r.start);
+        for (k, rem) in list {
+            let (_, r) = widgets::row(ui, 58.0, false, &t);
+            let p = ui.painter();
+            widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Bell, t.p.accent_light);
+            p.text(r.min + vec2(48.0, 10.0), Align2::LEFT_TOP, &rem.title, t.font(15.0), t.text);
+            p.text(r.min + vec2(48.0, 33.0), Align2::LEFT_TOP, format!("{}  ·  {} {}", rem.channel_name, day_label(rem.start, self.now), hm(rem.start)), t.font(12.0), t.dim);
+            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 12.0), pos2(r.right() - 8.0, r.bottom() - 12.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                if ui.button("Delete").clicked() {
+                    del = Some(k);
+                }
+                if rem.start <= self.now && ui.button("Watch").clicked() {
+                    watch = Some(rem.channel_key.clone());
+                }
+            });
+        }
+        if let Some(k) = del {
+            self.s.reminders.remove(k);
+            self.dirty = true;
+            self.toast("Reminder is deleted", now);
+        }
+        if let Some(key) = watch {
+            if let Some(i) = self.lib.by_key.get(&key).copied() {
+                self.play(i, now);
+            }
+        }
+    }
+
+    fn my_list(&mut self, ui: &mut egui::Ui, now: f64) {
+        let t = self.t;
+        let items: Vec<usize> = self.s.my_list.iter().filter_map(|k| self.lib.by_key.get(k).copied()).collect();
+        if items.is_empty() {
+            self.empty(ui, "Your list is empty", "Add movies and shows with “+ My list”.");
+            return;
+        }
+        let mut play = None;
+        let mut rm = None;
+        for ci in items {
+            let c = &self.lib.channels[ci];
+            let (resp, r) = widgets::row(ui, 64.0, false, &t);
+            let p = ui.painter();
+            widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
+            p.text(r.min + vec2(58.0, 14.0), Align2::LEFT_TOP, &c.name, t.font(15.0), t.text);
+            p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
+            let key = c.key.clone();
+            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 14.0), pos2(r.right() - 8.0, r.bottom() - 14.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                if ui.button("Remove").clicked() {
+                    rm = Some(key.clone());
+                }
+                if ui.button("Play").clicked() {
+                    play = Some(ci);
+                }
+            });
+            if resp.double_clicked() {
+                play = Some(ci);
+            }
+        }
+        if let Some(i) = play {
+            self.play(i, now);
+        }
+        if let Some(k) = rm {
+            self.s.my_list.retain(|x| x != &k);
+            self.dirty = true;
+        }
+    }
+
+    // ------------------------------------------------------------------ Settings
+
+    pub fn settings(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let area = ui.max_rect();
+        let body = self.header(ui, area, "Settings", "");
+        let compact = body.width() < 1000.0;
+        let nav = Rect::from_min_size(body.min, vec2(if compact { 200.0 } else { 240.0 }, body.height()));
+        let content = Rect::from_min_max(pos2(nav.right() + 16.0, body.top()), body.max);
+        let p = ui.painter().clone();
+        card(&p, nav, &t);
+        card(&p, content, &t);
+        let ring = self.nav.zone == Zone::Tabs && self.nav.show_focus();
+        let row_h = if body.height() < 480.0 { 36.0 } else { 40.0 };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(nav.shrink(10.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, n) in SETTINGS_TABS.iter().enumerate() {
+                let (resp, r) = widgets::row(ui, row_h, self.settings_tab == i, &t);
+                let g = widgets::fit(ui.painter(), n, t.font(13.5), t.text, r.width() - 20.0);
+                ui.painter().galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, t.text);
+                if ring && self.settings_tab == i {
+                    widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                }
+                if resp.clicked() {
+                    self.settings_tab = i;
+                    self.nav.zone = Zone::Tabs;
+                }
+            }
+            if ui.available_height() > 90.0 {
+                ui.add_space(16.0);
+                ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.faint).size(11.0));
+                ui.label(RichText::new("No TV channels are included — add the playlist from your IPTV provider.").color(t.faint).size(11.0));
+            }
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(if compact { 16.0 } else { 24.0 }, 18.0))), |ui| {
+            egui::ScrollArea::vertical().id_salt(("set", self.settings_tab)).auto_shrink([false, false]).show(ui, |ui| {
+                ui.heading(SETTINGS_TABS[self.settings_tab]);
+                ui.add_space(10.0);
+                self.page_seed(ui);
+                {
+                    let hint = if self.nav.zone == Zone::Page { "Press Back to return to the list" } else { "Press OK or Right to change these settings" };
+                    ui.label(RichText::new(hint).color(t.faint).size(12.0));
+                    ui.add_space(6.0);
+                }
+                match self.settings_tab {
+                    0 => self.set_playlists(ui),
+                    1 => self.set_guide(ui),
+                    2 => self.set_appearance(ui),
+                    3 => self.set_player(ui),
+                    4 => self.set_recordings(ui),
+                    5 => self.set_parental(ui),
+                    _ => self.set_general(ui),
+                }
+                self.page_follow(ui);
+            });
+        });
+    }
+
+    /// "Add from your phone": QR code for the phone link (phone.rs), started the first time it shows.
+    pub fn phone_card(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        if self.phone.is_none() && !self.phone_failed {
+            self.phone = crate::phone::PhoneLink::start(ui.ctx());
+            self.phone_failed = self.phone.is_none();
+        }
+        egui::Frame::NONE.fill(alpha(t.p.accent, 26)).stroke(Stroke::new(1.0, alpha(t.p.accent_light, 60))).corner_radius(CornerRadius::same(14)).inner_margin(14.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let Some((link, url)) = self.phone.as_ref().and_then(|l| Some((l, l.url.clone()?))) else {
+                ui.label(RichText::new("Add from your phone").size(16.0).strong());
+                ui.label(RichText::new("Connect the TV to your home Wi-Fi to add playlists from your phone.").color(t.dim));
+                return;
+            };
+            ui.horizontal(|ui| {
+                let n = link.qr.len() as f32 + 8.0; // 4-module quiet zone each side
+                let side = 150.0;
+                let m = side / n;
+                let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(8), Color32::WHITE);
+                for (y, row) in link.qr.iter().enumerate() {
+                    for (x, on) in row.iter().enumerate() {
+                        if *on {
+                            let mr = Rect::from_min_size(pos2(r.left() + (x as f32 + 4.0) * m, r.top() + (y as f32 + 4.0) * m), vec2(m + 0.3, m + 0.3));
+                            p.rect_filled(mr, CornerRadius::ZERO, Color32::BLACK);
+                        }
+                    }
+                }
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Add from your phone").size(17.0).strong());
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("Scan with your phone's camera, type the playlist details there and tap “Add to TV”. No remote typing needed.").color(t.dim));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("Or open {url} on a phone or computer on the same Wi-Fi.")).color(t.faint).size(12.5));
+                });
+            });
+        });
+    }
+
+    fn set_playlists(&mut self, ui: &mut egui::Ui) {
+        let mut ask = None;
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        let ctx = ui.ctx().clone();
+        let mut reload = false;
+        let mut del: Option<u64> = None;
+        if self.s.playlists.is_empty() {
+            ui.label(RichText::new("No playlists yet. Add one below, or from your phone.").color(t.dim));
+            ui.add_space(8.0);
+        }
+        self.phone_card(ui);
+        ui.add_space(10.0);
+        for pl in self.s.playlists.iter_mut() {
+            egui::Frame::NONE.fill(alpha(Color32::WHITE, 8)).corner_radius(CornerRadius::same(12)).inner_margin(14.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&pl.name).size(16.0).strong());
+                    ui.label(RichText::new(if pl.kind == SourceKind::Xtream { "Xtream Codes" } else { "M3U playlist" }).color(t.faint));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Delete").clicked() {
+                            del = Some(pl.id);
+                        }
+                        if ui.checkbox(&mut pl.enabled, "Enabled").changed() {
+                            reload = true;
+                        }
+                    });
+                });
+                ui.label(RichText::new(&pl.location).color(t.dim).size(12.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("TV guide:").color(t.faint).size(12.0));
+                    let n = pl.epg_urls().len();
+                    ui.label(RichText::new(if n == 0 { "from playlist header (if any)".to_string() } else { format!("{} source(s)", n) }).color(t.faint).size(12.0));
+                    ui.add_space(16.0);
+                    ui.label(RichText::new("Catch-up type:").color(t.faint).size(12.0));
+                    let cur = CATCHUP_TYPES.iter().position(|x| x.0 == pl.catchup).unwrap_or(0);
+                    let names: Vec<&str> = CATCHUP_TYPES.iter().map(|x| x.1).collect();
+                    if let Some(i) = choice(ui, ("cu", pl.id), "Catch-up type", cur, &names) {
+                        pl.catchup = CATCHUP_TYPES[i].0;
+                        reload = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+        if let Some(id) = del {
+            self.s.playlists.retain(|p| p.id != id);
+            reload = true;
+        }
+        ui.horizontal(|ui| {
+            if !self.s.playlists.is_empty() && accent_button(ui, &t, "Update all playlists").clicked() {
+                reload = true;
+            }
+        });
+        ui.add_space(14.0);
+        section_label(ui, &t, "Add playlist");
+        egui::Frame::NONE.fill(alpha(Color32::WHITE, 8)).corner_radius(CornerRadius::same(12)).inner_margin(16.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let f = &mut self.forms;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut f.pl_kind, 0, "M3U playlist");
+                ui.selectable_value(&mut f.pl_kind, 1, "Xtream Codes");
+            });
+            ui.add_space(6.0);
+            egui::Grid::new("addpl").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+                ui.label("Playlist name");
+                ask = ask.or(field(ui, &mut f.pl_name, "My provider", 420.0, false, OskTarget::PlName, &t));
+                ui.end_row();
+                if f.pl_kind == 0 {
+                    ui.label("Playlist URL or file");
+                    ask = ask.or(field(ui, &mut f.pl_loc, "https://…/playlist.m3u", 420.0, false, OskTarget::PlLoc, &t));
+                    ui.end_row();
+                } else {
+                    ui.label("Server address");
+                    ask = ask.or(field(ui, &mut f.pl_loc, "http://server:port", 420.0, false, OskTarget::PlLoc, &t));
+                    ui.end_row();
+                    ui.label("Username");
+                    ask = ask.or(field(ui, &mut f.xt_user, "", 420.0, false, OskTarget::XtUser, &t));
+                    ui.end_row();
+                    ui.label("Password");
+                    ask = ask.or(field(ui, &mut f.xt_pass, "", 420.0, true, OskTarget::XtPass, &t));
+                    ui.end_row();
+                }
+                ui.label("EPG URL (optional)");
+                ask = ask.or(field(ui, &mut f.pl_epg, "XMLTV, .xml or .xml.gz", 420.0, false, OskTarget::PlEpg, &t));
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if accent_button(ui, &t, "Add playlist").clicked() {
+                    let f = &mut self.forms;
+                    if f.pl_loc.trim().is_empty() {
+                        self.toasts.push(Toast { text: "Enter the playlist URL or file first".into(), until: now + 4.0, action: None });
+                    } else {
+                        let id = self.s.next_id.max(1);
+                        self.s.next_id = id + 1;
+                        let kind = if f.pl_kind == 1 { SourceKind::Xtream } else { SourceKind::M3u };
+                        let name = if f.pl_name.trim().is_empty() { format!("Playlist {}", self.s.playlists.len() + 1) } else { f.pl_name.trim().to_string() };
+                        self.s.playlists.push(PlaylistSource {
+                            id,
+                            name,
+                            kind,
+                            location: f.pl_loc.trim().to_string(),
+                            username: f.xt_user.trim().to_string(),
+                            password: f.xt_pass.trim().to_string(),
+                            enabled: true,
+                            epg: f.pl_epg.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+                            catchup: CatchupType::Auto,
+                        });
+                        *f = Default::default();
+                        reload = true;
+                        self.toasts.push(Toast { text: "Playlist added — processing…".into(), until: now + 4.0, action: None });
+                    }
+                }
+            });
+        });
+        if reload {
+            self.dirty = true;
+            self.reload(&ctx);
+        }
+        if let Some(k) = ask {
+            self.open_osk(k);
+        }
+    }
+
+    fn set_guide(&mut self, ui: &mut egui::Ui) {
+        let mut ask = None;
+        let t = self.t;
+        let ctx = ui.ctx().clone();
+        let mut reload = false;
+        ui.label(RichText::new("XMLTV format is only supported. Gzip (.gz) files are fine.").color(t.dim));
+        ui.add_space(8.0);
+        if self.s.playlists.is_empty() {
+            ui.label(RichText::new("Add a playlist first — EPG sources are assigned per playlist.").color(t.faint));
+        }
+        let mut rm: Option<(usize, usize)> = None;
+        for (pi, pl) in self.s.playlists.iter().enumerate() {
+            section_label(ui, &t, &pl.name);
+            for (ei, u) in pl.epg.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(u).color(t.dim).size(12.5));
+                    if ui.small_button("Remove").clicked() {
+                        rm = Some((pi, ei));
+                    }
+                });
+            }
+            if pl.kind == SourceKind::Xtream {
+                ui.label(RichText::new("+ provider guide (xmltv.php)").color(t.faint).size(12.0));
+            }
+            ui.add_space(6.0);
+        }
+        if let Some((pi, ei)) = rm {
+            self.s.playlists[pi].epg.remove(ei);
+            reload = true;
+        }
+        if !self.s.playlists.is_empty() {
+            ui.horizontal(|ui| {
+                ask = ask.or(field(ui, &mut self.forms.epg_add, "Add EPG URL to first enabled playlist", 420.0, false, OskTarget::EpgAdd, &t));
+                if ui.button("Add source").clicked() && !self.forms.epg_add.trim().is_empty() {
+                    let u = self.forms.epg_add.trim().to_string();
+                    if let Some(pl) = self.s.playlists.iter_mut().find(|p| p.enabled) {
+                        if !pl.epg.contains(&u) {
+                            pl.epg.push(u);
+                        }
+                    }
+                    self.forms.epg_add.clear();
+                    reload = true;
+                }
+            });
+        }
+        ui.add_space(14.0);
+        let st = &mut self.s.settings;
+        let before = (st.epg_offset_min, st.past_days, st.epg_interval_h, st.dim_past);
+        egui::Grid::new("epgset").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("EPG time offset, h:min");
+            let h = st.epg_offset_min;
+            ui.horizontal(|ui| {
+                if ui.button("-").clicked() {
+                    st.epg_offset_min -= 30;
+                }
+                ui.label(RichText::new(format!("{}{}:{:02}", if h < 0 { "−" } else { "+" }, h.abs() / 60, h.abs() % 60)).monospace());
+                if ui.button("+").clicked() {
+                    st.epg_offset_min += 30;
+                }
+            });
+            ui.end_row();
+            ui.label("Past days to keep EPG");
+            let pd: Vec<i64> = PAST_DAYS.collect();
+            st.past_days = st.past_days.clamp(*PAST_DAYS.start(), *PAST_DAYS.end());
+            pick_i64(ui, "pastdays", &mut st.past_days, &pd, |d| d.to_string());
+            ui.end_row();
+            ui.label("Update interval");
+            pick_i64(ui, "epgint", &mut st.epg_interval_h, &EPG_INTERVALS, |h| if h == 0 { "Manually".into() } else { format!("{} h", h) });
+            ui.end_row();
+            ui.label("Dim past programs");
+            ui.checkbox(&mut st.dim_past, "");
+            ui.end_row();
+        });
+        if before != (st.epg_offset_min, st.past_days, st.epg_interval_h, st.dim_past) {
+            self.dirty = true;
+        }
+        ui.add_space(12.0);
+        if accent_button(ui, &t, "Update EPG").clicked() {
+            reload = true;
+        }
+        if reload {
+            self.dirty = true;
+            self.reload(&ctx);
+        }
+        if let Some(k) = ask {
+            self.open_osk(k);
+        }
+    }
+
+    fn set_appearance(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        section_label(ui, &t, "Color");
+        let cols = 6;
+        let sw = 108.0;
+        let mut pick: Option<usize> = None;
+        for row in THEMES.chunks(cols).enumerate() {
+            ui.horizontal(|ui| {
+                for (k, th) in row.1.iter().enumerate() {
+                    let i = row.0 * cols + k;
+                    let (r, resp) = ui.allocate_exact_size(vec2(sw, 64.0), Sense::click());
+                    let p = ui.painter();
+                    widgets::gradient_rounded(p, r, 12.0, th.light, th.bg, th.bg, th.dark);
+                    p.circle_filled(r.right_top() + vec2(-18.0, 18.0), 8.0, th.accent);
+                    p.text(r.left_bottom() + vec2(10.0, -10.0), Align2::LEFT_BOTTOM, th.name, t.font(12.0), Color32::WHITE);
+                    let on = self.s.settings.theme == i;
+                    if on {
+                        p.rect_stroke(r, CornerRadius::same(12), Stroke::new(2.5, th.accent_light), StrokeKind::Outside);
+                    } else if resp.hovered() {
+                        p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, alpha(Color32::WHITE, 120)), StrokeKind::Outside);
+                    }
+                    if resp.clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        if let Some(i) = pick {
+            self.s.settings.theme = i;
+            self.dirty = true;
+        }
+        ui.add_space(14.0);
+        let st = &mut self.s.settings;
+        let before = (st.font_size, st.show_numbers, st.show_clock, st.show_progress, st.show_all_cat, st.show_favorites_cat, st.sort);
+        egui::Grid::new("app").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("Font size");
+            ui.horizontal(|ui| {
+                for (i, n) in theme::FONT_NAMES.iter().enumerate() {
+                    ui.selectable_value(&mut st.font_size, i, *n);
+                }
+            });
+            ui.end_row();
+            ui.label("Channels sorting");
+            st.sort = st.sort.min(SORTS.len() - 1);
+            if let Some(i) = choice(ui, "sort", "Channels sorting", st.sort, &SORTS) {
+                st.sort = i;
+            }
+            ui.end_row();
+            ui.label("Show channel numbers");
+            ui.checkbox(&mut st.show_numbers, "");
+            ui.end_row();
+            ui.label("Show clock");
+            ui.checkbox(&mut st.show_clock, "");
+            ui.end_row();
+            ui.label("Show program progress");
+            ui.checkbox(&mut st.show_progress, "");
+            ui.end_row();
+            ui.label("Show \"All channels\" category");
+            ui.checkbox(&mut st.show_all_cat, "");
+            ui.end_row();
+            ui.label("Show \"Favorites\" category");
+            ui.checkbox(&mut st.show_favorites_cat, "");
+            ui.end_row();
+        });
+        let after = (st.font_size, st.show_numbers, st.show_clock, st.show_progress, st.show_all_cat, st.show_favorites_cat, st.sort);
+        if before != after {
+            self.dirty = true;
+            self.version += 1;
+        }
+    }
+
+    fn set_player(&mut self, ui: &mut egui::Ui) {
+        let mut ask = None;
+        let t = self.t;
+        ui.label(
+            RichText::new("Channels play in a video player app on your TV, which uses the TV's hardware decoder. Just Player starts live streams fastest; MX Player and VLC also work. All are free on the Google Play Store.")
+                .color(t.dim),
+        );
+        ui.add_space(10.0);
+        let st = &mut self.s.settings;
+        let before = (st.player, st.user_agent.clone());
+        egui::Grid::new("pl").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("Player app");
+            if let Some(i) = choice(ui, "player", "Player app", st.player, &PLAYERS) {
+                st.player = i;
+            }
+            ui.end_row();
+            ui.label("User-Agent");
+            ask = ask.or(field(ui, &mut st.user_agent, "Default", 380.0, false, OskTarget::UserAgent, &t));
+            ui.end_row();
+        });
+        if before != (st.player, st.user_agent.clone()) {
+            self.dirty = true;
+        }
+        if let Some(k) = ask {
+            self.open_osk(k);
+        }
+    }
+
+    fn set_recordings(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let mut ask = None;
+        let st = &mut self.s.settings;
+        let before = serde_json::to_string(st).unwrap_or_default();
+        egui::Grid::new("rec").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("Recordings folder");
+            ask = ask.or(field(ui, &mut st.recordings_dir, "", 380.0, false, OskTarget::RecDir, &t));
+            ui.end_row();
+            let min = |m: i64| format!("{} min", m);
+            ui.label("Start recording before program start");
+            pick_i64(ui, "recb", &mut st.rec_before_min, &REC_OFFSETS, min);
+            ui.end_row();
+            ui.label("Stop recording after program end");
+            pick_i64(ui, "reca", &mut st.rec_after_min, &REC_OFFSETS, min);
+            ui.end_row();
+            ui.label("Remind before program start");
+            pick_i64(ui, "remb", &mut st.remind_before_min, &REMIND_BEFORE, min);
+            ui.end_row();
+            ui.label("Reminder popup timeout");
+            pick_i64(ui, "popup", &mut st.reminder_popup_s, &POPUP_TIMEOUTS, |s| if s == 0 { "None".into() } else { format!("{} sec", s) });
+            ui.end_row();
+        });
+        if before != serde_json::to_string(st).unwrap_or_default() {
+            self.dirty = true;
+        }
+        if let Some(k) = ask {
+            self.open_osk(k);
+        }
+    }
+
+    fn set_parental(&mut self, ui: &mut egui::Ui) {
+        let mut ask = None;
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        if self.s.settings.pin.is_empty() {
+            ui.label(RichText::new("To set parental controls, create PIN").color(t.dim));
+        } else {
+            ui.label(RichText::new(if self.unlocked { "PIN is set · unlocked for this session" } else { "PIN is set · blocked channels need the PIN" }).color(t.dim));
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ask = ask.or(field(ui, &mut self.forms.pin_new, "New PIN (4 digits)", 180.0, true, OskTarget::PinNew, &t));
+            if ui.button(if self.s.settings.pin.is_empty() { "Create PIN" } else { "Change PIN" }).clicked() {
+                let p = self.forms.pin_new.trim().to_string();
+                if p.len() == PIN_DIGITS && p.chars().all(|c| c.is_ascii_digit()) {
+                    self.s.settings.pin = p;
+                    self.unlocked = false;
+                    self.forms.pin_new.clear();
+                    self.dirty = true;
+                    self.toast("PIN saved", now);
+                } else {
+                    self.toast("PIN should be 4 digits", now);
+                }
+            }
+            if !self.s.settings.pin.is_empty() {
+                if self.unlocked {
+                    if ui.button("Lock now").clicked() {
+                        self.unlocked = false;
+                        self.unlock_at = None;
+                    }
+                } else if ui.button("Unlock").clicked() {
+                    self.pin = Some((crate::app::PinAction::Unlock, String::new()));
+                }
+            }
+        });
+        if !self.s.settings.pin.is_empty() {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label("Don't require PIN after unlocking");
+                let st = &mut self.s.settings;
+                st.pin_mode = st.pin_mode.min(PIN_MODES.len() - 1);
+                if let Some(i) = choice(ui, "pinmode", "Don't require PIN after unlocking", st.pin_mode, &PIN_MODES) {
+                    st.pin_mode = i;
+                    self.dirty = true;
+                }
+            });
+        }
+        ui.add_space(12.0);
+        section_label(ui, &t, "Blocked groups");
+        if self.s.blocked_groups.is_empty() {
+            ui.label(RichText::new("None — hold OK on a group on the TV screen to block it.").color(t.faint));
+        }
+        let mut ug = None;
+        for g in &self.s.blocked_groups {
+            ui.horizontal(|ui| {
+                ui.label(g);
+                if ui.small_button("Unblock").clicked() {
+                    ug = Some(g.clone());
+                }
+            });
+        }
+        if let Some(g) = ug {
+            self.s.blocked_groups.retain(|x| x != &g);
+            self.dirty = true;
+        }
+        ui.add_space(8.0);
+        section_label(ui, &t, "Blocked channels");
+        if self.s.blocked.is_empty() {
+            ui.label(RichText::new("None — hold OK on a channel to block it.").color(t.faint));
+        }
+        let mut uc = None;
+        for k in &self.s.blocked {
+            let name = self.lib.by_key.get(k).map(|i| self.lib.channels[*i].name.clone()).unwrap_or_else(|| k.clone());
+            ui.horizontal(|ui| {
+                ui.label(name);
+                if ui.small_button("Unblock").clicked() {
+                    uc = Some(k.clone());
+                }
+            });
+        }
+        if let Some(k) = uc {
+            self.s.blocked.retain(|x| x != &k);
+            self.sync_sets();
+            self.dirty = true;
+        }
+        ui.add_space(8.0);
+        section_label(ui, &t, "Hidden channels");
+        let mut uh = None;
+        if self.s.hidden.is_empty() {
+            ui.label(RichText::new("None").color(t.faint));
+        }
+        for k in &self.s.hidden {
+            let name = self.lib.by_key.get(k).map(|i| self.lib.channels[*i].name.clone()).unwrap_or_else(|| k.clone());
+            ui.horizontal(|ui| {
+                ui.label(name);
+                if ui.small_button("Show").clicked() {
+                    uh = Some(k.clone());
+                }
+            });
+        }
+        if let Some(k) = uh {
+            self.s.hidden.retain(|x| x != &k);
+            self.sync_sets();
+            self.dirty = true;
+        }
+        if let Some(k) = ask {
+            self.open_osk(k);
+        }
+    }
+
+    fn set_general(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        self.update_section(ui);
+        ui.add_space(16.0);
+        let st = &mut self.s.settings;
+        egui::Grid::new("gen").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("Recent channel count");
+            let mut rc = st.recent_count as i64;
+            if pick_i64(ui, "recent", &mut rc, &RECENT_COUNTS, |n| n.to_string()) {
+                st.recent_count = rc as usize;
+                self.dirty = true;
+            }
+            ui.end_row();
+        });
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if soft_button(ui, "Clear recent channels").clicked() {
+                self.s.history.clear();
+                self.version += 1;
+                self.dirty = true;
+                self.toast("History cleared", now);
+            }
+            if soft_button(ui, "Reset watch time").clicked() {
+                self.s.watch_seconds.clear();
+                self.version += 1;
+                self.dirty = true;
+                self.toast("Watch time reset", now);
+            }
+        });
+        ui.add_space(16.0);
+        section_label(ui, &t, "Backup");
+        ui.label(RichText::new(format!("Your data is stored in {}", crate::store::dir().display())).color(t.faint).size(12.0));
+        ui.horizontal(|ui| {
+            if soft_button(ui, "Backup data").clicked() {
+                let dest = crate::platform::backup_file();
+                match serde_json::to_vec_pretty(&self.s).map(|b| std::fs::write(&dest, b)) {
+                    Ok(Ok(())) => self.toast(format!("Backup created: {}", dest.display()), now),
+                    _ => self.toast("Failed to create backup", now),
+                }
+            }
+            if soft_button(ui, "Restore data").clicked() {
+                let src = crate::platform::backup_file();
+                match std::fs::read(&src).ok().and_then(|b| serde_json::from_slice::<crate::store::Saved>(&b).ok()) {
+                    Some(s) => {
+                        self.s = s;
+                        self.sync_sets();
+                        self.dirty = true;
+                        let ctx = ui.ctx().clone();
+                        self.reload(&ctx);
+                        self.toast("Data restored successfully", now);
+                    }
+                    None => self.toast("Put “Lumen TV backup.json” in the app's folder on the TV to restore", now),
+                }
+            }
+        });
+        ui.add_space(16.0);
+        section_label(ui, &t, "Remote control");
+        for (k, d) in [
+            ("Arrows", "Move around"),
+            ("OK", "Watch / choose"),
+            ("Hold OK", "Options: favorite, record, remind, block…"),
+            ("Back", "Go back one step"),
+            ("Hold Back", "Leave the app"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(k).monospace().color(t.p.accent_light));
+                ui.label(RichText::new(d).color(t.dim));
+            });
+        }
+        let _ = Rect::NOTHING;
+    }
+
+    /// Settings → General. Checks the public GitHub releases and, on the TV, installs the APK.
+    fn update_section(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        section_label(ui, &t, "Updates");
+        ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.text));
+        ui.label(RichText::new("Downloads the latest version from this project's GitHub releases.").color(t.faint).size(12.0));
+        ui.add_space(8.0);
+        let status = self.update.status.clone();
+        match status {
+            crate::updater::Status::Checking => {
+                ui.label(RichText::new("Checking GitHub…").color(t.dim));
+                ui.ctx().request_repaint();
+            }
+            crate::updater::Status::Current => {
+                ui.label(RichText::new("You're on the latest version.").color(t.dim));
+                if soft_button(ui, "Check again").clicked() {
+                    self.update.check(ui.ctx());
+                }
+            }
+            crate::updater::Status::Available { version, bytes, .. } => {
+                let size = if bytes == 0 { String::new() } else { format!(" ({:.1} MB)", bytes as f64 / 1_048_576.0) };
+                ui.label(RichText::new(format!("Version {version} is available{size}.")).color(t.p.accent_light));
+                if crate::platform::installs_here() {
+                    if accent_button(ui, &t, "Download and install").clicked() {
+                        self.update.download(ui.ctx());
+                    }
+                } else {
+                    ui.label(RichText::new("On the TV, Download and install saves it and Android asks you to confirm.").color(t.dim).size(12.0));
+                }
+            }
+            crate::updater::Status::Downloading { got, total, .. } => {
+                let frac = if total == 0 { 0.0 } else { (got as f32 / total as f32).clamp(0.0, 1.0) };
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(360.0), 6.0), Sense::hover());
+                widgets::progress(ui.painter(), bar, frac, &t);
+                ui.label(RichText::new(format!("Downloading {:.1} MB / {:.1} MB", got as f64 / 1_048_576.0, total as f64 / 1_048_576.0)).color(t.dim).size(12.0));
+                ui.ctx().request_repaint();
+            }
+            crate::updater::Status::Installing => {
+                ui.label(RichText::new("Confirm the install on the TV to finish.").color(t.p.accent_light));
+            }
+            crate::updater::Status::Installed => {
+                ui.label(RichText::new("Update installed. Open Lumen TV again if the TV does not reopen it.").color(t.p.accent_light));
+            }
+            crate::updater::Status::Failed(msg) => {
+                ui.label(RichText::new(msg).color(Color32::from_rgb(255, 179, 171)));
+                if soft_button(ui, "Try again").clicked() {
+                    self.update.check(ui.ctx());
+                }
+            }
+            crate::updater::Status::Idle => {
+                if accent_button(ui, &t, "Check for updates").clicked() {
+                    self.update.check(ui.ctx());
+                }
+            }
+        }
+    }
+}

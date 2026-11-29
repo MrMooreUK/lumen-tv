@@ -1,0 +1,721 @@
+{
+ "version": 1,
+ "values": [
+  {
+   "name": "guide group text (small)",
+   "group": "tv guide",
+   "value": 15,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide group row height (small)",
+   "group": "tv guide",
+   "value": 34,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel row height (small)",
+   "group": "tv guide",
+   "value": 34,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel name text (small)",
+   "group": "tv guide",
+   "value": 13,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program title text (small)",
+   "group": "tv guide",
+   "value": 15,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program text (small)",
+   "group": "tv guide",
+   "value": 13,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program description text (small)",
+   "group": "tv guide",
+   "value": 12,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program icons (small)",
+   "group": "tv guide",
+   "value": 14,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line height (small)",
+   "group": "tv guide",
+   "value": 28,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line text (small)",
+   "group": "tv guide",
+   "value": 14,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo width (small)",
+   "group": "tv guide",
+   "value": 41,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo height (small)",
+   "group": "tv guide",
+   "value": 27,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide group text (medium)",
+   "group": "tv guide",
+   "value": 16,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide group row height (medium)",
+   "group": "tv guide",
+   "value": 36,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel row height (medium)",
+   "group": "tv guide",
+   "value": 41,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel name text (medium)",
+   "group": "tv guide",
+   "value": 14,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program title text (medium)",
+   "group": "tv guide",
+   "value": 16,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program text (medium)",
+   "group": "tv guide",
+   "value": 15,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program description text (medium)",
+   "group": "tv guide",
+   "value": 13,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program icons (medium)",
+   "group": "tv guide",
+   "value": 14,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line height (medium)",
+   "group": "tv guide",
+   "value": 28,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line text (medium)",
+   "group": "tv guide",
+   "value": 14,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo width (medium)",
+   "group": "tv guide",
+   "value": 47,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo height (medium)",
+   "group": "tv guide",
+   "value": 31,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide group text (large)",
+   "group": "tv guide",
+   "value": 18,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide group row height (large)",
+   "group": "tv guide",
+   "value": 40,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel row height (large)",
+   "group": "tv guide",
+   "value": 50,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel name text (large)",
+   "group": "tv guide",
+   "value": 16,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program title text (large)",
+   "group": "tv guide",
+   "value": 18,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program text (large)",
+   "group": "tv guide",
+   "value": 17,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program description text (large)",
+   "group": "tv guide",
+   "value": 14,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program icons (large)",
+   "group": "tv guide",
+   "value": 16,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line height (large)",
+   "group": "tv guide",
+   "value": 30,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line text (large)",
+   "group": "tv guide",
+   "value": 16,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo width (large)",
+   "group": "tv guide",
+   "value": 51,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo height (large)",
+   "group": "tv guide",
+   "value": 34,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide group text (very large)",
+   "group": "tv guide",
+   "value": 20,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide group row height (very large)",
+   "group": "tv guide",
+   "value": 44,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel row height (very large)",
+   "group": "tv guide",
+   "value": 64,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide channel name text (very large)",
+   "group": "tv guide",
+   "value": 18,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program title text (very large)",
+   "group": "tv guide",
+   "value": 20,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program text (very large)",
+   "group": "tv guide",
+   "value": 20,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program description text (very large)",
+   "group": "tv guide",
+   "value": 16,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide program icons (very large)",
+   "group": "tv guide",
+   "value": 17,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line height (very large)",
+   "group": "tv guide",
+   "value": 33,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide time-line text (very large)",
+   "group": "tv guide",
+   "value": 16,
+   "unit": "sp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo width (very large)",
+   "group": "tv guide",
+   "value": 54,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "guide logo height (very large)",
+   "group": "tv guide",
+   "value": 36,
+   "unit": "dp",
+   "source": "p056.C2310.m5150 (ʽʾ.ʻᴵ.ʻ) TvGuideAppearance"
+  },
+  {
+   "name": "info channel text",
+   "group": "info panel",
+   "value": "14,15,17,19",
+   "unit": "sp",
+   "source": "p056.C2355.m5240 (ʽʾ.ʾˎ.ʻ) PlayerAppearance"
+  },
+  {
+   "name": "info title text",
+   "group": "info panel",
+   "value": "17,18,20,22",
+   "unit": "sp",
+   "source": "p056.C2355.m5240 (ʽʾ.ʾˎ.ʻ) PlayerAppearance"
+  },
+  {
+   "name": "info description text",
+   "group": "info panel",
+   "value": "13,14,16,18",
+   "unit": "sp",
+   "source": "p056.C2355.m5240 (ʽʾ.ʾˎ.ʻ) PlayerAppearance"
+  },
+  {
+   "name": "guide channel column width",
+   "group": "tv guide",
+   "value": 270,
+   "unit": "dp",
+   "source": "dimen 0x7f070057 (ev_a6c65591)"
+  },
+  {
+   "name": "channel number text size",
+   "group": "tv guide",
+   "value": 24,
+   "unit": "sp",
+   "source": "layout res/2egdl6ep.xml TextView 0x7f0b03a7"
+  },
+  {
+   "name": "channel number min width",
+   "group": "tv guide",
+   "value": 30,
+   "unit": "dp",
+   "source": "layout res/2egdl6ep.xml TextView 0x7f0b03a7"
+  },
+  {
+   "name": "column divider width",
+   "group": "tv guide",
+   "value": 1,
+   "unit": "dp",
+   "source": "dimen 0x7f070099"
+  },
+  {
+   "name": "width of 30 minutes",
+   "group": "tv guide",
+   "value": 230,
+   "unit": "dp",
+   "estimated": true
+  },
+  {
+   "name": "font size levels",
+   "group": "appearance",
+   "value": "Small,Medium,Large,Very large",
+   "source": "p072.SharedPreferencesOnSharedPreferenceChangeListenerC2831 fontSize summary"
+  },
+  {
+   "name": "default font size",
+   "group": "appearance",
+   "value": "Medium",
+   "estimated": true
+  },
+  {
+   "name": "theme count",
+   "group": "appearance",
+   "value": 17,
+   "source": "string table colour names (ev_47873f57)"
+  },
+  {
+   "name": "default theme",
+   "group": "appearance",
+   "value": "Blue",
+   "estimated": true
+  },
+  {
+   "name": "blue theme background",
+   "group": "appearance",
+   "value": "#1f415c",
+   "source": "colour 0x7f06003d (ev_c4e27f09)"
+  },
+  {
+   "name": "blue theme accent",
+   "group": "appearance",
+   "value": "#2196f3",
+   "source": "colour 0x7f060040 (ev_c4e27f09)"
+  },
+  {
+   "name": "pin length",
+   "group": "parental",
+   "value": 4,
+   "source": "p056.C2345.m5231 length()==4 auto-check"
+  },
+  {
+   "name": "wrong pin attempts before wait",
+   "group": "parental",
+   "value": 5,
+   "source": "p056.C2345.m5234 i2 < 5"
+  },
+  {
+   "name": "pin lockout",
+   "group": "parental",
+   "value": 60,
+   "unit": "s",
+   "source": "p056.C2345.m5234 currentTimeMillis()+60000"
+  },
+  {
+   "name": "pin unlock modes",
+   "group": "parental",
+   "value": "always,until non-blocked channel,until restart,10 min,30 min,1 h,2 h",
+   "source": "p056.C2302.m5147 (ʽʾ.ʻˋ.ˎ)"
+  },
+  {
+   "name": "default pin unlock mode",
+   "group": "parental",
+   "value": 2,
+   "estimated": true
+  },
+  {
+   "name": "channel sort choices",
+   "group": "channels",
+   "value": "By order in playlist,By name,By watch time",
+   "source": "p056.C2302.m5139"
+  },
+  {
+   "name": "past days to keep epg choices",
+   "group": "epg",
+   "value": "1..21",
+   "unit": "days",
+   "source": "p084.C3210 (ʾˈ.ˆ)"
+  },
+  {
+   "name": "past days to keep epg",
+   "group": "epg",
+   "value": 1,
+   "unit": "days",
+   "estimated": true
+  },
+  {
+   "name": "epg update interval choices",
+   "group": "epg",
+   "value": "0(manually),2,4,8,16,24,48,72",
+   "unit": "h",
+   "source": "p084.C3240 (ʾˆ.ᵎ)"
+  },
+  {
+   "name": "epg update interval",
+   "group": "epg",
+   "value": 24,
+   "unit": "h",
+   "estimated": true
+  },
+  {
+   "name": "epg format",
+   "group": "epg",
+   "value": "XMLTV",
+   "source": "string 'XMLTV format is only supported.'"
+  },
+  {
+   "name": "xtream guide link rule",
+   "group": "playlists",
+   "value": "cut at '&type=', get.php? -> xmltv.php?",
+   "source": "p079.C3048 (ʾˋ.ʻ) case 7 lines 389-403"
+  },
+  {
+   "name": "catch-up types",
+   "group": "playlists",
+   "value": "None,Auto,Xtream Codes,Flussonic",
+   "source": "p081.C3112 (ʾʽ.ˋ)"
+  },
+  {
+   "name": "catch-up url formats",
+   "group": "playlists",
+   "value": "xc timeshift path / flussonic archive / ?utc=&lutc=",
+   "estimated": true
+  },
+  {
+   "name": "recent channel count choices",
+   "group": "history",
+   "value": "0,5,10,15,20",
+   "source": "p072.C2849 (ʽᐧ.ˋ)"
+  },
+  {
+   "name": "recent channel count",
+   "group": "history",
+   "value": 10,
+   "estimated": true
+  },
+  {
+   "name": "remind before choices",
+   "group": "reminders",
+   "value": "0,1,2,3,4,5,10,15,20,30",
+   "unit": "min",
+   "source": "p077.C3038 ReminderTimeOffsetFragment"
+  },
+  {
+   "name": "remind before start",
+   "group": "reminders",
+   "value": 2,
+   "unit": "min",
+   "estimated": true
+  },
+  {
+   "name": "reminder popup timeout choices",
+   "group": "reminders",
+   "value": "0(none),5,10,15,20,30,60",
+   "unit": "s",
+   "source": "p077.C3037"
+  },
+  {
+   "name": "reminder popup timeout",
+   "group": "reminders",
+   "value": 0,
+   "unit": "s",
+   "estimated": true
+  },
+  {
+   "name": "recording offset choices",
+   "group": "recordings",
+   "value": "0,1,2,3,4,5,10,15,20,30",
+   "unit": "min",
+   "source": "p077.C3028"
+  },
+  {
+   "name": "recording padding before",
+   "group": "recordings",
+   "value": 0,
+   "unit": "min",
+   "estimated": true
+  },
+  {
+   "name": "recording padding after",
+   "group": "recordings",
+   "value": 0,
+   "unit": "min",
+   "estimated": true
+  },
+  {
+   "name": "playback speeds",
+   "group": "player",
+   "value": "0.25x,0.5x,0.75x,1x,1.25x,1.5x,2x",
+   "source": "array 0x7f030000 (ev_a7d2f4e3)"
+  },
+  {
+   "name": "native audio decoder",
+   "group": "player",
+   "value": "ffmpeg audio decode (external player used instead)",
+   "source": "libffmpegJNI.so 0x29e6c ffmpegDecode (ev_e8db2cb1), 0x29d8c ffmpegInitialize (ev_02855248)"
+  },
+  {
+   "name": "channel row logo scale",
+   "group": "channel list",
+   "value": 1.1,
+   "source": "p087.C3342 row binder: f8339*1.1d, f8340*1.1d"
+  },
+  {
+   "name": "channel row name text",
+   "group": "channel list",
+   "value": "guide channel text (f8332)",
+   "source": "p087.C3342 textView4.setTextSize(f8332)"
+  },
+  {
+   "name": "channel row programme text",
+   "group": "channel list",
+   "value": "guide program title text (f8333)",
+   "source": "p087.C3342 f8609.setTextSize(f8333)"
+  },
+  {
+   "name": "channel row time text",
+   "group": "channel list",
+   "value": "guide description text (f8335)",
+   "source": "p087.C3342 f8607/f8608.setTextSize(f8335)"
+  },
+  {
+   "name": "logo placeholder tint",
+   "group": "artwork",
+   "value": "#33FFFFFF",
+   "source": "p056.C2310.C2311 setTint(872415231), drawable 0x7f080124"
+  },
+  {
+   "name": "logo placeholder rule",
+   "group": "artwork",
+   "value": "no logo or loading -> placeholder",
+   "source": "p051.C2210.m5010"
+  },
+  {
+   "name": "logo fade-in",
+   "group": "artwork",
+   "value": 150,
+   "unit": "ms",
+   "source": "p051.C2210.m5000 default duration"
+  },
+  {
+   "name": "detail picture cross-fade",
+   "group": "artwork",
+   "value": 500,
+   "unit": "ms",
+   "source": "p089.C3385.m5757 -> C2210.m5000/m5002(view, 500L)"
+  },
+  {
+   "name": "detail picture fallback",
+   "group": "artwork",
+   "value": "first image, else second",
+   "source": "p089.C3385.m5770"
+  },
+  {
+   "name": "artwork link sources",
+   "group": "artwork",
+   "value": "tvg-logo, guide channel icon, guide programme icon",
+   "estimated": true
+  },
+  {
+   "name": "artwork parallel downloads",
+   "group": "artwork",
+   "value": 8,
+   "estimated": true
+  },
+  {
+   "name": "artwork max picture side",
+   "group": "artwork",
+   "value": 560,
+   "unit": "px",
+   "estimated": true
+  },
+  {
+   "name": "OK keycodes",
+   "group": "remote",
+   "value": "23 (DPAD_CENTER), 66 (ENTER)",
+   "source": "classes3.dex C2210.m5011"
+  },
+  {
+   "name": "D-pad keycodes",
+   "group": "remote",
+   "value": "19-22",
+   "source": "classes3.dex C2210.m5012"
+  },
+  {
+   "name": "OK acts on key release",
+   "group": "remote",
+   "value": true,
+   "source": "classes3.dex C2210.m5019 (getAction() == 1)"
+  },
+  {
+   "name": "long press timeout (OK opens options, Back leaves app)",
+   "group": "remote",
+   "value": 500,
+   "unit": "ms",
+   "source": "AbstractActivityC2281.onKeyLongPress + Android ViewConfiguration default"
+  },
+  {
+   "name": "held Up/Down keep moving",
+   "group": "remote",
+   "value": true,
+   "source": "classes3.dex AbstractC2928.m5554 (getRepeatCount)"
+  },
+  {
+   "name": "press Back twice to exit window",
+   "group": "remote",
+   "value": 2.5,
+   "unit": "s",
+   "estimated": true
+  },
+  {
+   "name": "phone link ports tried",
+   "group": "phone link",
+   "value": "8090-8099",
+   "estimated": true
+  },
+  {
+   "name": "phone link QR size",
+   "group": "phone link",
+   "value": 150,
+   "unit": "pt",
+   "estimated": true
+  }
+ ]
+}

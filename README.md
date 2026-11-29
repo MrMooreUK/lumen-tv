@@ -1,0 +1,40 @@
+# Lumen TV
+
+IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes playlist. No channels are included.
+
+Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Streams open in Just Player, MX Player, or VLC on the TV. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
+
+The desktop binary is a 960×540 preview of the same screens (`cargo run`). Video plays on the TV.
+
+## Build the TV app
+
+Needs the Android SDK (build-tools 35, platform 35), NDK 27, a JDK, and Rust targets `aarch64-linux-android` and `armv7-linux-androideabi`.
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi
+# One line, not committed. Same password every time you sign.
+echo 'your-password' > android/keystore.pass
+chmod 600 android/keystore.pass
+android/build-apk.sh
+```
+
+The keystore is created at `~/.android/lumen-tv.keystore` the first time and then reused. An update installs over the existing app only when it is signed with that same key, and only when `android:versionCode` in `android/AndroidManifest.xml` is higher.
+
+## Updates
+
+Settings → General → **Check for updates**. On the TV, **Download and install** fetches the latest GitHub release and Android asks you to confirm. The first time, the TV asks you to allow Lumen TV to install unknown apps.
+
+A release has to be a public GitHub release of this repo:
+
+- Tag higher than the current `android:versionName`, for example `v1.2` when the app is `1.1`.
+- `android:versionCode` higher than the installed app.
+- Assets named `LumenTV.apk` and `LumenTV.apk.sha256` (the SHA-256 hex of that APK).
+
+```sh
+shasum -a 256 dist/LumenTV.apk | awk '{print $1}' > dist/LumenTV.apk.sha256
+gh release create v1.2 dist/LumenTV.apk dist/LumenTV.apk.sha256 --title "1.2" --notes "Update."
+```
+
+The app accepts the file only from `https://github.com/MrMooreUK/lumen-tv/releases/download/…` and checks the checksum before installing.
+
+The copy already on a TV does not grow an update button by itself. Install 1.1 once. Later versions can be installed from the app.

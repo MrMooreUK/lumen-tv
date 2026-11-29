@@ -1,0 +1,58 @@
+#!/bin/sh
+# Builds the Google TV / Android TV app: dist/LumenTV.apk (64-bit and 32-bit ARM TVs).
+# Needs the Android SDK (build-tools 35, platform 35), NDK 27 in ~/Library/Android/sdk, and a JDK.
+# The signing password stays off git: android/keystore.pass (one line) or $LUMEN_KS_PASS.
+# Reuse the same keystore for every release, or an update will not install over the old one.
+set -e
+cd "$(dirname "$0")/.."
+
+SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+NDK="${ANDROID_NDK_HOME:-$SDK/ndk/27.2.12479018}"
+BT="$SDK/build-tools/35.0.0"
+JAR="$SDK/platforms/android-35/android.jar"
+TC="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+PASS_FILE="android/keystore.pass"
+if [ -n "${LUMEN_KS_PASS:-}" ]; then
+  KS_PASS="$LUMEN_KS_PASS"
+elif [ -f "$PASS_FILE" ]; then
+  KS_PASS=$(tr -d '\n' < "$PASS_FILE")
+else
+  echo "Missing signing password. Put it in android/keystore.pass or set LUMEN_KS_PASS." >&2
+  exit 1
+fi
+
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TC/aarch64-linux-android24-clang"
+export CC_aarch64_linux_android="$TC/aarch64-linux-android24-clang"
+export AR_aarch64_linux_android="$TC/llvm-ar"
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$TC/armv7a-linux-androideabi24-clang"
+export CC_armv7_linux_androideabi="$TC/armv7a-linux-androideabi24-clang"
+export AR_armv7_linux_androideabi="$TC/llvm-ar"
+
+OUT=target/apk
+mkdir -p "$OUT/javac" "$OUT/lib/arm64-v8a" "$OUT/lib/armeabi-v7a" dist
+javac --release 8 -classpath "$JAR" -d "$OUT/javac" android/java/tv/lumen/player/InstallResult.java
+"$BT/d8" --lib "$JAR" --output "$OUT" "$OUT/javac/tv/lumen/player/InstallResult.class"
+
+cargo build --release --lib --target aarch64-linux-android
+cargo build --release --lib --target armv7-linux-androideabi
+
+"$TC/llvm-strip" -o "$OUT/lib/arm64-v8a/liblumen_tv.so" target/aarch64-linux-android/release/liblumen_tv.so
+"$TC/llvm-strip" -o "$OUT/lib/armeabi-v7a/liblumen_tv.so" target/armv7-linux-androideabi/release/liblumen_tv.so
+
+"$BT/aapt" package -f -M android/AndroidManifest.xml -S android/res -I "$JAR" -F "$OUT/unsigned.apk"
+(cd "$OUT" && "$BT/aapt" add unsigned.apk classes.dex lib/arm64-v8a/liblumen_tv.so lib/armeabi-v7a/liblumen_tv.so >/dev/null)
+"$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
+
+# Sideloading only needs a self-made signing key; it is created once and reused so updates install over the top.
+KS="$HOME/.android/lumen-tv.keystore"
+if [ ! -f "$KS" ]; then
+  mkdir -p "$HOME/.android"
+  keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" -alias lumentv \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Lumen TV" >/dev/null 2>&1
+fi
+"$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --ks-key-alias lumentv \
+  --out dist/LumenTV.apk "$OUT/aligned.apk"
+"$BT/apksigner" verify dist/LumenTV.apk
+ls -l dist/LumenTV.apk

@@ -1,0 +1,1228 @@
+//! Remote control. The TV remote (D-pad, OK, Back) moves an explicit focus through "zones"
+//! (navigation rail, groups, channel list, guide grid, poster grid, …).
+//!
+//! Key rules read from the original (classes3.dex, see MECHANICS.md "Remote control"):
+//! * OK = keycodes 23 (DPAD_CENTER) / 66 (ENTER), D-pad = 19-22 (`C2210.m5011` / `m5012`).
+//! * OK acts when the key is *released* (`C2210.m5019`: `getAction() == 1`), so holding OK can
+//!   open the options menu instead (Android long-press timeout, 500 ms).
+//! * Holding Back leaves the app (`AbstractActivityC2281.onKeyLongPress`, keycode 4).
+//! * Held Up/Down keep moving through lists (`AbstractC2928.m5554`, `getRepeatCount() > 0`).
+//! * Menu (82) / Settings (176) open options on key release (`ViewOnKeyListenerC2341`).
+
+use crate::app::{App, Cat, Screen, NAV};
+use crate::model::Kind;
+use eframe::egui::{self, Event, Key, RawInput};
+
+/// Android's default long-press timeout (ViewConfiguration), used for OK and Back.
+pub const LONG_PRESS_S: f64 = 0.5;
+/// Second Back on the menu within this time leaves the app (estimated).
+pub const BACK_TWICE_S: f64 = 2.5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Btn {
+    Up,
+    Down,
+    Left,
+    Right,
+    Ok,
+    LongOk,
+    Back,
+    LongBack,
+    PlayPause,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Zone {
+    Rail,
+    Groups,
+    Channels,
+    Actions,
+    UpNext,
+    GuideCats,
+    GuideGrid,
+    VodCats,
+    VodGrid,
+    VodDetail,
+    SearchBox,
+    SearchChannels,
+    SearchPrograms,
+    Tabs,
+    /// Library / Settings content: egui's own focus moves between buttons, lists and switches.
+    Page,
+}
+
+/// Which string the on-screen keyboard is editing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OskTarget {
+    Query,
+    VodQuery,
+    PlName,
+    PlLoc,
+    XtUser,
+    XtPass,
+    PlEpg,
+    EpgAdd,
+    PinNew,
+    UserAgent,
+    RecDir,
+}
+
+pub struct Osk {
+    pub target: OskTarget,
+    pub title: String,
+    pub text: String,
+    pub password: bool,
+    pub row: usize,
+    pub key: usize,
+    pub upper: bool,
+}
+
+/// On-screen keyboard rows: (label, width in tenths of a row).
+pub fn osk_rows(upper: bool) -> Vec<Vec<(&'static str, u8)>> {
+    let one = |s: &'static str| (s, 1u8);
+    vec![
+        if upper { ["!", "@", "#", "$", "%", "^", "*", "(", ")", "+"] } else { ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] }.map(one).to_vec(),
+        if upper { ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"] } else { ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"] }.map(one).to_vec(),
+        if upper { ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";"] } else { ["a", "s", "d", "f", "g", "h", "j", "k", "l", ":"] }.map(one).to_vec(),
+        if upper { ["Z", "X", "C", "V", "B", "N", "M", ",", "|", "~"] } else { ["z", "x", "c", "v", "b", "n", "m", ".", "/", "-"] }.map(one).to_vec(),
+        vec![("http://", 2), ("https://", 2), (".m3u", 2), ("?", 1), ("=", 1), ("&", 1), ("_", 1)],
+        vec![("ABC", 2), ("Space", 3), ("Delete", 2), ("Done", 3)],
+    ]
+}
+
+#[derive(Clone, Debug)]
+pub enum MenuAct {
+    Play(usize),
+    Fav(usize),
+    Hide(usize),
+    Block(usize),
+    BlockGroup(String),
+    RecordNow(usize),
+    Record(usize, i64, i64, String),
+    Remind(usize, i64, i64, String),
+    FromStart(usize, i64, i64),
+    CatchUp(usize, i64),
+    OpenGuide(usize),
+    MyList(usize),
+    /// A settings picker (see `choice`): option `usize` for picker `Id`.
+    Pick(egui::Id, usize),
+    /// Just close the pop-up (reminder "Dismiss").
+    Close,
+}
+
+#[derive(Clone)]
+struct PickReq {
+    id: egui::Id,
+    title: String,
+    labels: Vec<String>,
+    cur: usize,
+}
+
+fn pick_req_id() -> egui::Id {
+    egui::Id::unique("pick_request")
+}
+
+/// A settings value picker for the remote: a button showing the current value; OK opens the
+/// options list (the same pop-up as long-press OK) with the current value in focus.
+/// Returns the newly chosen index.
+pub fn choice(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, title: &str, cur: usize, labels: &[&str]) -> Option<usize> {
+    let id = ui.scope_id().with(("choice", salt));
+    let cur = cur.min(labels.len().saturating_sub(1));
+    let text = format!("{}        ", labels.get(cur).copied().unwrap_or(""));
+    let r = ui.add(egui::Button::new(text).min_size(egui::vec2(150.0, 30.0)));
+    // Down-pointing chevron on the right.
+    let c = egui::pos2(r.rect.right() - 16.0, r.rect.center().y);
+    let col = ui.visuals().text_color();
+    ui.painter().line_segment([c + egui::vec2(-4.5, -2.0), c + egui::vec2(0.0, 2.5)], egui::Stroke::new(1.6, col));
+    ui.painter().line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(4.5, -2.0)], egui::Stroke::new(1.6, col));
+    if r.clicked() {
+        let req = PickReq { id, title: title.to_string(), labels: labels.iter().map(|s| s.to_string()).collect(), cur };
+        ui.ctx().data_mut(|d| d.insert_temp(pick_req_id(), Some(req)));
+    }
+    ui.ctx().data_mut(|d| d.remove_temp::<usize>(id.with("picked"))).filter(|i| *i != cur && *i < labels.len())
+}
+
+pub struct Menu {
+    pub title: String,
+    pub items: Vec<(String, MenuAct)>,
+    pub idx: usize,
+    /// Closes by itself at this time (reminder pop-ups; "Popup timeout, sec").
+    pub until: f64,
+}
+
+pub struct Nav {
+    pub zone: Zone,
+    pub rail: usize,
+    /// Position inside small zones (detail buttons, up next, search results…).
+    pub idx: usize,
+    pub vod_focus: usize,
+    pub vod_cols: usize,
+    pub vod_vis: std::ops::Range<usize>,
+    pub guide_span: i64,
+    pub guide_vis: std::ops::Range<usize>,
+    pub guide_scroll: bool,
+    pub list_scroll: bool,
+    pub list_vis: std::ops::Range<usize>,
+    /// Remote in use (always true: focus rings are always shown).
+    pub active: bool,
+    pub pending: Vec<Btn>,
+    /// OK pressed on a drawn button: (zone, index) for the screen code to act on.
+    pub fire: Option<(Zone, usize)>,
+    pub seed_page: bool,
+    pub page_last: Option<egui::Id>,
+    /// Arrow just given to egui on a page: (button, focus before it, frames waited).
+    pub page_step: Option<(Btn, Option<egui::Id>, u8)>,
+    pub had_overlay: bool,
+    /// A settings picker's chosen option, handed to the picker next frame.
+    pub picked: Option<(egui::Id, usize)>,
+    pub pin_key: usize,
+    pub counts: [usize; 4],
+    ok_down: Option<f64>,
+    ok_long: bool,
+    back_down: Option<f64>,
+    back_long: bool,
+    pub last_back: f64,
+    time: f64,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Nav {
+            zone: Zone::Channels,
+            rail: 0,
+            idx: 0,
+            vod_focus: 0,
+            vod_cols: 1,
+            vod_vis: 0..0,
+            guide_span: 3 * 3600,
+            guide_vis: 0..0,
+            guide_scroll: false,
+            list_scroll: false,
+            list_vis: 0..0,
+            active: true,
+            pending: vec![],
+            fire: None,
+            seed_page: false,
+            page_last: None,
+            page_step: None,
+            had_overlay: false,
+            picked: None,
+            pin_key: 0,
+            counts: [0; 4],
+            ok_down: None,
+            ok_long: false,
+            back_down: None,
+            back_long: false,
+            last_back: f64::NEG_INFINITY,
+            time: 0.0,
+        }
+    }
+}
+
+/// How much of the remote's input the app takes before egui sees it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    /// Everything (our zones, menus, keyboard, PIN pad).
+    All,
+    /// Library / Settings content: egui moves focus and clicks; only Back is ours.
+    BackOnly,
+    /// A text box is being typed in: hands off, except Back closes the keyboard.
+    Typing,
+}
+
+impl Nav {
+    /// The focus ring is always shown: the remote is the only way to move around.
+    pub fn show_focus(&self) -> bool {
+        true
+    }
+
+    /// Take the remote's keys out of egui's input and queue them as buttons.
+    pub fn capture(&mut self, raw: &mut RawInput, mode: Capture, popup_open: bool, nothing_focused: bool) {
+        if let Some(t) = raw.time {
+            self.time = t;
+        }
+        let now = self.time;
+        let mut out = Vec::with_capacity(raw.events.len());
+        for ev in raw.events.drain(..) {
+            match &ev {
+                Event::Key { key, pressed, repeat, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt => {
+                    let back_key = matches!(key, Key::BrowserBack | Key::Escape) || (*key == Key::Backspace && mode != Capture::Typing);
+                    if back_key {
+                        if mode == Capture::Typing || (mode == Capture::BackOnly && popup_open) {
+                            // Let egui close the text box / popup.
+                            out.push(Event::Key { key: Key::Escape, physical_key: None, pressed: *pressed, repeat: *repeat, modifiers: *modifiers });
+                            continue;
+                        }
+                        self.active = true;
+                        if *pressed && !*repeat && self.back_down.is_none() {
+                            self.back_down = Some(now);
+                            self.back_long = false;
+                        } else if *pressed {
+                            // Held key: Android sends repeats (with FLAG_LONG_PRESS) while it is down.
+                            if self.back_down.is_some() && !self.back_long {
+                                self.back_long = true;
+                                self.pending.push(Btn::LongBack);
+                            }
+                        } else if !*pressed {
+                            if self.back_down.take().is_some() && !self.back_long {
+                                self.pending.push(Btn::Back);
+                            }
+                        }
+                        continue;
+                    }
+                    if mode == Capture::Typing {
+                        out.push(ev);
+                        continue;
+                    }
+                    let dir = match key {
+                        Key::ArrowUp => Some(Btn::Up),
+                        Key::ArrowDown => Some(Btn::Down),
+                        Key::ArrowLeft => Some(Btn::Left),
+                        Key::ArrowRight => Some(Btn::Right),
+                        _ => None,
+                    };
+                    if mode == Capture::BackOnly {
+                        // egui moves focus itself; if nothing has focus, the first arrow seeds it.
+                        if dir.is_some() && nothing_focused && *pressed {
+                            self.active = true;
+                            self.seed_page = true;
+                            continue;
+                        }
+                        if dir.is_some() || *key == Key::Enter {
+                            self.active = true;
+                        }
+                        // Up/Down step through the page in reading order (egui's spatial move
+                        // skips wide text boxes sitting to the right of their labels).
+                        if matches!(key, Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft) && !popup_open && *pressed {
+                            self.page_step = dir.map(|b| (b, None, u8::MAX));
+                        }
+                        if matches!(key, Key::ArrowDown | Key::ArrowUp) && !popup_open {
+                            let mut m = *modifiers;
+                            m.shift = *key == Key::ArrowUp;
+                            out.push(Event::Key { key: Key::Tab, physical_key: None, pressed: *pressed, repeat: *repeat, modifiers: m });
+                            continue;
+                        }
+                        out.push(ev);
+                        continue;
+                    }
+                    if let Some(b) = dir {
+                        self.active = true;
+                        if *pressed {
+                            self.pending.push(b);
+                        }
+                        continue;
+                    }
+                    match key {
+                        Key::Enter | Key::Space => {
+                            self.active = true;
+                            if *pressed && !*repeat && self.ok_down.is_none() {
+                                self.ok_down = Some(now);
+                                self.ok_long = false;
+                            } else if *pressed {
+                                if self.ok_down.is_some() && !self.ok_long {
+                                    self.ok_long = true;
+                                    self.pending.push(Btn::LongOk);
+                                }
+                            } else if !*pressed {
+                                if self.ok_down.take().is_some() && !self.ok_long {
+                                    self.pending.push(Btn::Ok);
+                                }
+                            }
+                        }
+                        Key::MediaPlayPause => {
+                            if *pressed {
+                                self.pending.push(Btn::PlayPause);
+                            }
+                        }
+                        _ => out.push(ev),
+                    }
+                }
+                _ => out.push(ev),
+            }
+        }
+        raw.events = out;
+    }
+
+    /// Long presses: fire once the key has been held for `LONG_PRESS_S`.
+    pub fn poll(&mut self, now: f64, ctx: &egui::Context) {
+        // A release that never arrived (app switched away while held): forget the press.
+        if self.ok_down.is_some_and(|t| now - t > 8.0) {
+            self.ok_down = None;
+        }
+        if self.back_down.is_some_and(|t| now - t > 8.0) {
+            self.back_down = None;
+        }
+        if let Some(t) = self.ok_down {
+            if !self.ok_long && now - t >= LONG_PRESS_S {
+                self.ok_long = true;
+                self.pending.push(Btn::LongOk);
+            }
+            ctx.request_repaint();
+        }
+        if let Some(t) = self.back_down {
+            if !self.back_long && now - t >= LONG_PRESS_S {
+                self.back_long = true;
+                self.pending.push(Btn::LongBack);
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Scroll offset that brings row `pos` into view, given the rows drawn last frame.
+pub fn follow_offset(pos: usize, step: f32, vis: &std::ops::Range<usize>, view_h: f32) -> Option<f32> {
+    if vis.is_empty() || pos + 2 < vis.start || pos > vis.end + 1 {
+        return Some((pos as f32 * step - view_h / 2.0 + step / 2.0).max(0.0));
+    }
+    if pos <= vis.start {
+        Some((pos as f32 * step).max(0.0))
+    } else if pos + 1 >= vis.end {
+        Some(((pos + 1) as f32 * step - view_h).max(0.0))
+    } else {
+        None
+    }
+}
+
+fn step(i: usize, n: usize, d: i32) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    (i as i64 + d as i64).clamp(0, n as i64 - 1) as usize
+}
+
+impl App {
+    /// The zone a screen starts in when entered from the rail.
+    pub fn entry_zone(&self, s: Screen) -> Zone {
+        match s {
+            Screen::Tv => Zone::Channels,
+            Screen::Guide => Zone::GuideGrid,
+            Screen::Movies | Screen::Shows => Zone::VodGrid,
+            Screen::Search => Zone::SearchBox,
+            Screen::Recordings | Screen::Settings => Zone::Tabs,
+        }
+    }
+
+    pub fn go_screen(&mut self, s: Screen) {
+        self.screen = s;
+        self.nav.rail = NAV.iter().position(|n| n.0 == s).unwrap_or(0);
+        self.nav.zone = self.entry_zone(s);
+        self.nav.idx = 0;
+        if s == Screen::Tv {
+            let list = self.cat_list(self.cat);
+            if self.sel.map_or(true, |x| !list.contains(&x)) {
+                self.sel = list.first().copied();
+            }
+            if list.is_empty() {
+                self.nav.zone = Zone::Groups;
+            }
+            self.scroll_to_sel = true;
+        }
+    }
+
+    fn to_rail(&mut self) {
+        self.nav.rail = NAV.iter().position(|n| n.0 == self.screen).unwrap_or(0);
+        self.nav.zone = Zone::Rail;
+    }
+
+    /// Group order on the TV screen (same as drawn).
+    pub fn tv_cats(&self) -> Vec<Cat> {
+        let mut v = vec![];
+        if self.s.settings.show_all_cat {
+            v.push(Cat::All);
+        }
+        if self.s.settings.show_favorites_cat {
+            v.push(Cat::Favorites);
+        }
+        v.push(Cat::History);
+        v.extend((0..self.lib.groups.len()).map(Cat::Group));
+        v
+    }
+
+    pub fn guide_cats(&self) -> Vec<Cat> {
+        let mut v = vec![Cat::All, Cat::Favorites, Cat::History];
+        v.extend((0..self.lib.groups.len()).map(Cat::Group));
+        v
+    }
+
+    /// Handle queued remote buttons. Runs once per frame before drawing.
+    /// Settings pickers: open the options list a picker asked for, and hand back the choice.
+    pub fn pick_poll(&mut self, ctx: &egui::Context) {
+        if let Some((id, i)) = self.nav.picked.take() {
+            ctx.data_mut(|d| d.insert_temp(id.with("picked"), i));
+            self.dirty = true;
+        }
+        if let Some(req) = ctx.data_mut(|d| d.remove_temp::<Option<PickReq>>(pick_req_id())).flatten() {
+            let items = req.labels.iter().enumerate().map(|(i, l)| (if i == req.cur { format!("{l}   ✔") } else { l.clone() }, MenuAct::Pick(req.id, i))).collect();
+            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY });
+        }
+    }
+
+    pub fn nav_step(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        self.nav.poll(now, ctx);
+        let btns: Vec<Btn> = self.nav.pending.drain(..).collect();
+        for b in btns {
+            if b == Btn::LongBack {
+                crate::platform::leave_app();
+                continue;
+            }
+            if self.osk.is_some() {
+                self.osk_btn(b);
+                continue;
+            }
+            if self.menu.is_some() {
+                self.menu_btn(b, now);
+                continue;
+            }
+            if self.pin.is_some() {
+                self.pin_btn(b, now);
+                continue;
+            }
+            self.zone_btn(b, now, ctx);
+        }
+    }
+
+    fn zone_btn(&mut self, b: Btn, now: f64, ctx: &egui::Context) {
+        use Btn::*;
+        let z = self.nav.zone;
+        // Play/Pause plays whatever channel is in focus.
+        if b == PlayPause {
+            let target = match z {
+                Zone::GuideGrid => self.guide_sel.map(|g| g.0),
+                Zone::VodGrid | Zone::VodDetail => self.vod_sel,
+                _ => self.sel,
+            };
+            if let Some(i) = target {
+                self.play(i, now);
+            }
+            return;
+        }
+        // Welcome screen (no playlist yet): one button.
+        if self.screen == Screen::Tv && self.s.playlists.is_empty() && matches!(z, Zone::Groups | Zone::Channels) {
+            match b {
+                Ok => self.open_add_playlist(),
+                Left | Back => self.to_rail(),
+                _ => {}
+            }
+            return;
+        }
+        match z {
+            Zone::Rail => match b {
+                Up | Down => self.nav.rail = step(self.nav.rail, NAV.len(), if b == Up { -1 } else { 1 }),
+                Ok | Right => self.go_screen(NAV[self.nav.rail].0),
+                Back => {
+                    if self.screen != Screen::Tv {
+                        self.go_screen(Screen::Tv);
+                        self.to_rail();
+                    } else if now - self.nav.last_back < BACK_TWICE_S {
+                        self.nav.last_back = f64::NEG_INFINITY;
+                        crate::platform::leave_app();
+                    } else {
+                        self.nav.last_back = now;
+                        self.toasts.push(crate::app::Toast { text: "Press Back again to exit".into(), until: now + BACK_TWICE_S, action: None });
+                    }
+                }
+                _ => {}
+            },
+            // ---------------- TV
+            Zone::Groups => {
+                let cats = self.tv_cats();
+                let pos = cats.iter().position(|c| *c == self.cat).unwrap_or(0);
+                match b {
+                    Up | Down => {
+                        if let Some(c) = cats.get(step(pos, cats.len(), if b == Up { -1 } else { 1 })) {
+                            self.cat = *c;
+                            self.scroll_to_sel = true;
+                        }
+                    }
+                    Ok | Right => {
+                        let list = self.cat_list(self.cat);
+                        if !list.is_empty() {
+                            if self.sel.map_or(true, |s| !list.contains(&s)) {
+                                self.sel = Some(list[0]);
+                            }
+                            self.scroll_to_sel = true;
+                            self.nav.zone = Zone::Channels;
+                        }
+                    }
+                    LongOk => {
+                        if let Cat::Group(g) = self.cat {
+                            let name = self.lib.groups[g].name.clone();
+                            let bl = self.s.blocked_groups.contains(&name);
+                            self.open_menu(&name.clone(), vec![(if bl { "Unblock group" } else { "Block group" }.into(), crate::nav::MenuAct::BlockGroup(name))]);
+                        }
+                    }
+                    Left | Back => self.to_rail(),
+                    _ => {}
+                }
+            }
+            Zone::Channels => {
+                let list = self.cat_list(self.cat);
+                let pos = self.sel.and_then(|s| list.iter().position(|x| *x == s));
+                match b {
+                    Up | Down => {
+                        if !list.is_empty() {
+                            let np = match pos {
+                                None => 0,
+                                Some(p) => step(p, list.len(), if b == Up { -1 } else { 1 }),
+                            };
+                            self.sel = Some(list[np]);
+                            self.scroll_to_sel = true;
+                        }
+                    }
+                    Ok => {
+                        if let Some(s) = self.sel {
+                            self.play(s, now);
+                        }
+                    }
+                    LongOk => {
+                        if let Some(s) = self.sel {
+                            self.channel_menu(s);
+                        }
+                    }
+                    Left | Back => self.nav.zone = Zone::Groups,
+                    Right => {
+                        if self.sel.is_some() {
+                            self.nav.zone = Zone::Actions;
+                            self.nav.idx = 0;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Zone::Actions => {
+                let n = self.nav.counts[0].max(1);
+                match b {
+                    Left if self.nav.idx == 0 => self.nav.zone = Zone::Channels,
+                    Left | Right => self.nav.idx = step(self.nav.idx, n, if b == Left { -1 } else { 1 }),
+                    Down if self.nav.counts[1] > 0 => {
+                        self.nav.zone = Zone::UpNext;
+                        self.nav.idx = 0;
+                    }
+                    Ok => self.nav.fire = Some((Zone::Actions, self.nav.idx)),
+                    LongOk => {
+                        if let Some(ci) = self.sel {
+                            self.channel_menu(ci);
+                        }
+                    }
+                    Back | Up => self.nav.zone = Zone::Channels,
+                    _ => {}
+                }
+            }
+            Zone::UpNext => match b {
+                Up if self.nav.idx == 0 => self.nav.zone = Zone::Actions,
+                Up | Down => self.nav.idx = step(self.nav.idx, self.nav.counts[1], if b == Up { -1 } else { 1 }),
+                Ok => self.nav.fire = Some((Zone::UpNext, self.nav.idx)),
+                LongOk => {
+                    if let Some(ci) = self.sel {
+                        let st = self.lib.upcoming(ci, self.now, 6).into_iter().nth(self.nav.idx + 1).map(|p| p.start);
+                        if let Some(st) = st {
+                            self.programme_menu(ci, st);
+                        }
+                    }
+                }
+                Left | Back => {
+                    self.nav.zone = Zone::Actions;
+                    self.nav.idx = 0;
+                }
+                _ => {}
+            },
+            // ---------------- Guide
+            Zone::GuideCats => {
+                let cats = self.guide_cats();
+                let pos = cats.iter().position(|c| *c == self.guide_cat).unwrap_or(0);
+                // idx 0 = category chips; 1..=4 = Tomorrow, Earlier, Now, Later buttons.
+                let on_btn = self.nav.idx > 0;
+                match b {
+                    Right if !on_btn && pos + 1 == cats.len() => self.nav.idx = 1,
+                    Right if on_btn => self.nav.idx = (self.nav.idx + 1).min(4),
+                    Left if on_btn => self.nav.idx -= 1,
+                    Left | Right => {
+                        self.guide_cat = cats[step(pos, cats.len(), if b == Left { -1 } else { 1 })];
+                        self.guide_sel = None;
+                    }
+                    Ok if on_btn => self.nav.fire = Some((Zone::GuideCats, self.nav.idx)),
+                    Down | Ok => {
+                        self.nav.idx = 0;
+                        self.nav.zone = Zone::GuideGrid;
+                        self.guide_focus_first();
+                    }
+                    Back | Up => self.to_rail(),
+                    _ => {}
+                }
+            }
+            Zone::GuideGrid => match b {
+                Up => {
+                    let list = self.guide_list(self.guide_cat);
+                    let at_top = self.guide_sel.map_or(true, |(ci, _)| list.first() == Some(&ci));
+                    if at_top {
+                        self.nav.zone = Zone::GuideCats;
+                        self.nav.idx = 0;
+                    } else {
+                        self.guide_move(-1, 0);
+                    }
+                }
+                Down => self.guide_move(1, 0),
+                Left => self.guide_move(0, -1),
+                Right => self.guide_move(0, 1),
+                Ok => {
+                    if let Some((ci, st)) = self.guide_sel {
+                        self.guide_activate(ci, st, now);
+                    }
+                }
+                LongOk => {
+                    if let Some((ci, st)) = self.guide_sel {
+                        self.programme_menu(ci, st);
+                    }
+                }
+                Back => self.to_rail(),
+                _ => {}
+            },
+            // ---------------- Movies & shows
+            Zone::VodCats => {
+                let kind = if self.screen == Screen::Movies { Kind::Movie } else { Kind::Series };
+                let n = if kind == Kind::Movie { self.lib.movie_groups.len() } else { self.lib.series_groups.len() };
+                let pos = self.vod_cat.map_or(0, |g| g + 1);
+                match b {
+                    Up | Down => {
+                        let np = step(pos, n + 1, if b == Up { -1 } else { 1 });
+                        self.vod_cat = if np == 0 { None } else { Some(np - 1) };
+                        self.nav.vod_focus = 0;
+                    }
+                    Ok | Right => {
+                        self.nav.zone = Zone::VodGrid;
+                        self.nav.vod_focus = 0;
+                    }
+                    Left | Back => self.to_rail(),
+                    _ => {}
+                }
+            }
+            Zone::VodGrid => {
+                let n = self.nav.counts[2];
+                let cols = self.nav.vod_cols.max(1);
+                let f = self.nav.vod_focus.min(n.saturating_sub(1));
+                match b {
+                    Left if f % cols == 0 => self.nav.zone = Zone::VodCats,
+                    Left => self.nav.vod_focus = f - 1,
+                    Right => self.nav.vod_focus = step(f, n, 1),
+                    Up if f < cols => {}
+                    Up => self.nav.vod_focus = f - cols,
+                    Down if f + cols < n => self.nav.vod_focus = f + cols,
+                    Down => {}
+                    Ok => self.nav.fire = Some((Zone::VodGrid, f)),
+                    LongOk => self.nav.fire = Some((Zone::VodGrid, usize::MAX - f)),
+                    Back => {
+                        if self.vod_sel.is_some() {
+                            self.vod_sel = None;
+                        } else {
+                            self.nav.zone = Zone::VodCats;
+                        }
+                    }
+                    _ => {}
+                }
+                self.nav.list_scroll = true;
+            }
+            Zone::VodDetail => {
+                let n = self.nav.counts[3].max(1);
+                match b {
+                    Up | Left => self.nav.idx = step(self.nav.idx, n, -1),
+                    Down | Right => self.nav.idx = step(self.nav.idx, n, 1),
+                    Ok => self.nav.fire = Some((Zone::VodDetail, self.nav.idx)),
+                    Back => {
+                        self.vod_sel = None;
+                        self.nav.zone = Zone::VodGrid;
+                    }
+                    _ => {}
+                }
+            }
+            // ---------------- Search
+            Zone::SearchBox => match b {
+                Ok => self.open_osk(OskTarget::Query),
+                Down => {
+                    if self.nav.counts[0] > 0 {
+                        self.nav.zone = Zone::SearchChannels;
+                        self.nav.idx = 0;
+                    } else if self.nav.counts[1] > 0 {
+                        self.nav.zone = Zone::SearchPrograms;
+                        self.nav.idx = 0;
+                    }
+                }
+                Left | Back => self.to_rail(),
+                _ => {}
+            },
+            Zone::SearchChannels | Zone::SearchPrograms => {
+                let k = if z == Zone::SearchChannels { 0 } else { 1 };
+                let n = self.nav.counts[k];
+                match b {
+                    Up if self.nav.idx == 0 => self.nav.zone = Zone::SearchBox,
+                    Up | Down => self.nav.idx = step(self.nav.idx, n, if b == Up { -1 } else { 1 }),
+                    Right if k == 0 && self.nav.counts[1] > 0 => {
+                        self.nav.zone = Zone::SearchPrograms;
+                        self.nav.idx = 0;
+                    }
+                    Left if k == 1 && self.nav.counts[0] > 0 => {
+                        self.nav.zone = Zone::SearchChannels;
+                        self.nav.idx = 0;
+                    }
+                    Left => self.to_rail(),
+                    Ok => self.nav.fire = Some((z, self.nav.idx)),
+                    LongOk => self.nav.fire = Some((z, usize::MAX - self.nav.idx)),
+                    Back => self.nav.zone = Zone::SearchBox,
+                    _ => {}
+                }
+                self.nav.list_scroll = true;
+            }
+            // ---------------- Library / Settings
+            Zone::Tabs => {
+                let (n, vertical) = if self.screen == Screen::Settings { (crate::pages::SETTINGS_TABS.len(), true) } else { (3, false) };
+                let cur = if self.screen == Screen::Settings { &mut self.settings_tab } else { &mut self.lib_tab };
+                let (prev, next, enter) = if vertical { (Up, Down, Right) } else { (Left, Right, Down) };
+                if b == prev || b == next {
+                    *cur = step(*cur, n, if b == prev { -1 } else { 1 });
+                } else if b == Ok || b == enter {
+                    self.nav.zone = Zone::Page;
+                    self.nav.seed_page = true;
+                    self.nav.page_last = None;
+                    ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+                } else if b == Back || (vertical && b == Left) || (!vertical && b == Up) {
+                    self.to_rail();
+                }
+            }
+            Zone::Page => {
+                if b == Back {
+                    self.nav.zone = Zone::Tabs;
+                    if let Some(id) = ctx.memory(|m| m.focused()) {
+                        ctx.memory_mut(|m| m.surrender_focus(id));
+                    }
+                }
+            }
+        }
+    }
+
+    fn guide_focus_first(&mut self) {
+        let list = self.guide_list(self.guide_cat);
+        if let Some(&first) = list.first() {
+            // Keep the focused programme if it is still on screen (the toolbar's Earlier / Later /
+            // Tomorrow move the time window); otherwise land on what is showing in the window.
+            let (t0, t1) = (self.guide_t0, self.guide_t0 + self.nav.guide_span.max(3600));
+            let anchor = if self.now >= t0 && self.now < t1 { self.now } else { t0 + 60 };
+            let ci = self.guide_sel.map(|(c, _)| c).filter(|c| list.contains(c)).unwrap_or(first);
+            let on_screen = self.guide_sel.filter(|(c, _)| *c == ci).is_some_and(|(_, st)| self.lib.schedule(ci).iter().any(|p| p.start == st && p.stop > t0 && p.start < t1));
+            if !on_screen {
+                let st = self.lib.program_at(ci, anchor).map(|p| p.start).unwrap_or(i64::MIN);
+                self.guide_sel = Some((ci, st));
+            }
+        }
+        self.nav.guide_scroll = true;
+    }
+
+    /// Move the guide focus by channels (rows) or programmes (columns), keeping it on screen.
+    pub fn guide_move(&mut self, dch: i32, dpg: i32) {
+        let list = self.guide_list(self.guide_cat);
+        if list.is_empty() {
+            return;
+        }
+        let (ci, start) = self.guide_sel.filter(|(c, _)| list.contains(c)).unwrap_or((list[0], i64::MIN));
+        let anchor = if start == i64::MIN { self.guide_t0.max(self.now.min(self.guide_t0 + 3600)) } else { start.max(self.guide_t0) };
+        if dch != 0 {
+            let pos = list.iter().position(|x| *x == ci).unwrap_or(0);
+            let nci = list[step(pos, list.len(), dch)];
+            let st = self.lib.program_at(nci, anchor).map(|p| p.start).unwrap_or(i64::MIN);
+            self.guide_sel = Some((nci, st));
+            self.nav.guide_scroll = true;
+            return;
+        }
+        let sched = self.lib.schedule(ci);
+        if sched.is_empty() {
+            self.guide_t0 += 1800 * dpg as i64;
+            return;
+        }
+        let k = sched.iter().position(|p| p.start == start).unwrap_or_else(|| sched.partition_point(|p| p.stop <= anchor).min(sched.len() - 1));
+        let nk = step(k, sched.len(), dpg);
+        let pg = &sched[nk];
+        self.guide_sel = Some((ci, pg.start));
+        let span = self.nav.guide_span.max(3600);
+        let floor = |t: i64| t - t.rem_euclid(1800);
+        if pg.start < self.guide_t0 && pg.stop <= self.guide_t0 + 900 {
+            self.guide_t0 = floor(pg.start);
+        } else if pg.start >= self.guide_t0 + span - 1800 {
+            self.guide_t0 = floor(pg.start) - 1800;
+        }
+    }
+
+    // ---------------- options menu (long OK)
+
+    pub fn open_menu(&mut self, title: &str, items: Vec<(String, MenuAct)>) {
+        if !items.is_empty() {
+            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY });
+        }
+    }
+
+    pub fn channel_menu(&mut self, ci: usize) {
+        let c = &self.lib.channels[ci];
+        let fav = self.fav.contains(&c.key);
+        let bl = self.blocked.contains(&c.key);
+        let mut items = vec![
+            ("Watch".to_string(), MenuAct::Play(ci)),
+            (if fav { "Remove from Favorites" } else { "Add to Favorites" }.to_string(), MenuAct::Fav(ci)),
+            ("TV guide for this channel".to_string(), MenuAct::OpenGuide(ci)),
+            (if self.recording_at(ci, self.now).is_some() { "Stop recording" } else { "Record current program" }.to_string(), MenuAct::RecordNow(ci)),
+        ];
+        if c.catchup.is_some() {
+            if let Some(pg) = self.lib.program_at(ci, self.now) {
+                items.insert(1, ("Watch from start".to_string(), MenuAct::FromStart(ci, pg.start, pg.stop)));
+            }
+        }
+        items.push((if bl { "Unblock channel" } else { "Block channel" }.to_string(), MenuAct::Block(ci)));
+        items.push(("Hide channel".to_string(), MenuAct::Hide(ci)));
+        let title = c.name.clone();
+        self.open_menu(&title, items);
+    }
+
+    pub fn programme_menu(&mut self, ci: usize, start: i64) {
+        let c = self.lib.channels[ci].clone();
+        let Some(pg) = self.lib.schedule(ci).iter().find(|p| p.start == start).cloned() else {
+            return self.channel_menu(ci);
+        };
+        let mut items = vec![];
+        if pg.stop <= self.now {
+            if c.catchup.is_some() {
+                items.push(("Watch (catch-up)".to_string(), MenuAct::CatchUp(ci, pg.start)));
+            }
+        } else if pg.start > self.now {
+            let on = self.has_reminder(ci, pg.start);
+            items.push((if on { "Delete reminder" } else { "Remind me" }.to_string(), MenuAct::Remind(ci, pg.start, pg.stop, pg.title.clone())));
+            let rec = self.recording_at(ci, pg.start).is_some();
+            items.push((if rec { "Cancel recording" } else { "Record" }.to_string(), MenuAct::Record(ci, pg.start, pg.stop, pg.title.clone())));
+        } else {
+            items.push(("Watch".to_string(), MenuAct::Play(ci)));
+            if c.catchup.is_some() {
+                items.push(("Watch from start".to_string(), MenuAct::FromStart(ci, pg.start, pg.stop)));
+            }
+            let rec = self.recording_at(ci, self.now).is_some();
+            items.push((if rec { "Stop recording" } else { "Record" }.to_string(), MenuAct::Record(ci, self.now, pg.stop, pg.title.clone())));
+        }
+        let fav = self.fav.contains(&c.key);
+        items.push((if fav { "Remove channel from Favorites" } else { "Add channel to Favorites" }.to_string(), MenuAct::Fav(ci)));
+        self.open_menu(&pg.title, items);
+    }
+
+    fn menu_btn(&mut self, b: Btn, now: f64) {
+        let Some(m) = self.menu.as_mut() else { return };
+        match b {
+            Btn::Up | Btn::Down => m.idx = step(m.idx, m.items.len(), if b == Btn::Up { -1 } else { 1 }),
+            Btn::Ok => {
+                let act = m.items[m.idx].1.clone();
+                self.menu = None;
+                self.run_menu(act, now);
+            }
+            Btn::Back | Btn::LongOk | Btn::Left => self.menu = None,
+            _ => {}
+        }
+    }
+
+    pub fn run_menu(&mut self, act: MenuAct, now: f64) {
+        match act {
+            MenuAct::Play(i) => self.play(i, now),
+            MenuAct::Fav(i) => self.toggle_fav(i, now),
+            MenuAct::Hide(i) => {
+                let k = self.lib.channels[i].key.clone();
+                App::toggle_in(&mut self.s.hidden, &k);
+                self.sync_sets();
+                self.dirty = true;
+                self.toast("Channel hidden · Settings > Parental controls to show it again", now);
+            }
+            MenuAct::Block(i) => {
+                let k = self.lib.channels[i].key.clone();
+                let on = App::toggle_in(&mut self.s.blocked, &k);
+                self.sync_sets();
+                self.dirty = true;
+                self.toast(if on { "Channel blocked" } else { "Channel unblocked" }, now);
+            }
+            MenuAct::BlockGroup(g) => {
+                let on = App::toggle_in(&mut self.s.blocked_groups, &g);
+                self.dirty = true;
+                self.toast(if on { "Group blocked" } else { "Group unblocked" }, now);
+            }
+            MenuAct::RecordNow(i) => {
+                let (stop, title) = self.lib.program_at(i, self.now).map(|p| (p.stop, p.title.clone())).unwrap_or((self.now + 3600, self.lib.channels[i].name.clone()));
+                self.schedule_recording(i, self.now, stop, &title, now);
+            }
+            MenuAct::Record(i, s, e, t) => self.schedule_recording(i, s, e, &t, now),
+            MenuAct::Remind(i, s, e, t) => self.remind(i, s, e, &t, now),
+            MenuAct::FromStart(i, s, e) => {
+                let c = self.lib.channels[i].clone();
+                match crate::m3u::catchup_url(&c, s, e, self.now) {
+                    Some(u) => self.play_url(&u, &c.name, c.user_agent.clone(), now),
+                    None => self.toast("No catch-up available", now),
+                }
+            }
+            MenuAct::CatchUp(i, s) => self.guide_activate(i, s, now),
+            MenuAct::OpenGuide(i) => {
+                self.go_screen(Screen::Guide);
+                self.guide_cat = Cat::All;
+                let st = self.lib.program_at(i, self.now).map(|p| p.start).unwrap_or(i64::MIN);
+                self.guide_sel = Some((i, st));
+                self.guide_t0 = self.now - self.now.rem_euclid(1800);
+                self.nav.guide_scroll = true;
+            }
+            MenuAct::Pick(id, i) => self.nav.picked = Some((id, i)),
+            MenuAct::Close => {}
+            MenuAct::MyList(i) => {
+                let k = self.lib.channels[i].key.clone();
+                let added = App::toggle_in(&mut self.s.my_list, &k);
+                self.dirty = true;
+                self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
+            }
+        }
+    }
+
+    // ---------------- PIN pad (remote has no number keys)
+
+    /// Pad layout: 1 2 3 / 4 5 6 / 7 8 9 / Cancel 0 Delete.
+    pub const PIN_PAD: [&'static str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Cancel", "0", "Delete"];
+
+    fn pin_btn(&mut self, b: Btn, now: f64) {
+        let k = self.nav.pin_key;
+        match b {
+            Btn::Left if k % 3 > 0 => self.nav.pin_key -= 1,
+            Btn::Right if k % 3 < 2 => self.nav.pin_key += 1,
+            Btn::Up if k >= 3 => self.nav.pin_key -= 3,
+            Btn::Down if k < 9 => self.nav.pin_key += 3,
+            Btn::Ok => self.pin_press(App::PIN_PAD[k], now),
+            Btn::Back => self.pin = None,
+            _ => {}
+        }
+    }
+
+    pub fn pin_press(&mut self, key: &str, now: f64) {
+        match key {
+            "Cancel" => self.pin = None,
+            "Delete" => {
+                if let Some((_, code)) = self.pin.as_mut() {
+                    code.pop();
+                }
+            }
+            d => {
+                if let Some((_, code)) = self.pin.as_mut() {
+                    if code.len() < crate::store::PIN_DIGITS {
+                        code.push_str(d);
+                    }
+                }
+                // The original checks the PIN as soon as 4 digits are in (C2345.m5231).
+                if self.pin.as_ref().map_or(false, |(_, c)| c.len() == crate::store::PIN_DIGITS) {
+                    self.pin_submit(now);
+                }
+            }
+        }
+    }
+
+    // ---------------- on-screen keyboard
+
+    pub fn osk_value(&mut self, t: OskTarget) -> &mut String {
+        let f = &mut self.forms;
+        let st = &mut self.s.settings;
+        match t {
+            OskTarget::Query => &mut self.query,
+            OskTarget::VodQuery => &mut self.vod_query,
+            OskTarget::PlName => &mut f.pl_name,
+            OskTarget::PlLoc => &mut f.pl_loc,
+            OskTarget::XtUser => &mut f.xt_user,
+            OskTarget::XtPass => &mut f.xt_pass,
+            OskTarget::PlEpg => &mut f.pl_epg,
+            OskTarget::EpgAdd => &mut f.epg_add,
+            OskTarget::PinNew => &mut f.pin_new,
+            OskTarget::UserAgent => &mut st.user_agent,
+            OskTarget::RecDir => &mut st.recordings_dir,
+        }
+    }
+
+    pub fn open_osk(&mut self, target: OskTarget) {
+        let (title, password) = match target {
+            OskTarget::Query => ("Search channels and programs", false),
+            OskTarget::VodQuery => ("Search titles", false),
+            OskTarget::PlName => ("Playlist name", false),
+            OskTarget::PlLoc => ("Playlist URL", false),
+            OskTarget::XtUser => ("Username", false),
+            OskTarget::XtPass => ("Password", true),
+            OskTarget::PlEpg => ("EPG URL", false),
+            OskTarget::EpgAdd => ("EPG URL", false),
+            OskTarget::PinNew => ("New PIN (4 digits)", true),
+            OskTarget::UserAgent => ("User-Agent", false),
+            OskTarget::RecDir => ("Recordings folder", false),
+        };
+        let text = self.osk_value(target).clone();
+        self.osk = Some(Osk { target, title: title.into(), text, password, row: 1, key: 0, upper: false });
+    }
+
+    fn osk_btn(&mut self, b: Btn) {
+        let Some(o) = self.osk.as_mut() else { return };
+        let rows = osk_rows(o.upper);
+        let centre = |row: &[(&str, u8)], k: usize| -> u32 { row[..k].iter().map(|x| x.1 as u32).sum::<u32>() * 2 + row[k].1 as u32 };
+        match b {
+            Btn::Left => o.key = if o.key == 0 { rows[o.row].len() - 1 } else { o.key - 1 },
+            Btn::Right => o.key = (o.key + 1) % rows[o.row].len(),
+            Btn::Up | Btn::Down => {
+                let c = centre(&rows[o.row], o.key);
+                let nr = if b == Btn::Up { o.row.checked_sub(1) } else { (o.row + 1 < rows.len()).then_some(o.row + 1) };
+                if let Some(nr) = nr {
+                    let r = &rows[nr];
+                    o.key = (0..r.len()).min_by_key(|&k| (centre(r, k) as i32 - c as i32).abs()).unwrap_or(0);
+                    o.row = nr;
+                }
+            }
+            Btn::Ok => {
+                let label = rows[o.row][o.key].0;
+                self.osk_press(label);
+            }
+            Btn::Back => self.osk = None,
+            _ => {}
+        }
+    }
+
+    pub fn osk_press(&mut self, label: &str) {
+        let Some(o) = self.osk.as_mut() else { return };
+        match label {
+            "ABC" => o.upper = !o.upper,
+            "Space" => o.text.push(' '),
+            "Delete" => {
+                o.text.pop();
+            }
+            "Done" => {
+                let (t, text) = (o.target, o.text.clone());
+                self.osk = None;
+                *self.osk_value(t) = text;
+                self.osk_done(t);
+            }
+            s => o.text.push_str(s),
+        }
+    }
+
+    /// After the keyboard's Done: searches update live; nothing else to do.
+    fn osk_done(&mut self, t: OskTarget) {
+        if t == OskTarget::Query && !self.query.is_empty() && self.nav.counts[0] + self.nav.counts[1] > 0 {
+            self.nav.zone = Zone::SearchBox;
+        }
+        self.dirty = true;
+    }
+
+    // ---------------- Library / Settings pages (egui's own focus)
+
+    /// Call just before a page's first widget: puts focus back where it was (or on the first widget).
+    pub fn page_seed(&mut self, ui: &mut egui::Ui) {
+        let ov = self.osk.is_some() || self.menu.is_some() || self.pin.is_some();
+        if self.nav.had_overlay && !ov && self.nav.zone == Zone::Page {
+            self.nav.seed_page = true;
+        }
+        self.nav.had_overlay = ov;
+        if self.nav.zone != Zone::Page || !self.nav.seed_page || ov {
+            return;
+        }
+        self.nav.seed_page = false;
+        match self.nav.page_last {
+            Some(id) => ui.memory_mut(|m| m.request_focus(id)),
+            None => ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next)),
+        }
+    }
+
+    /// Call at the end of a page's scroll area: keeps the focused widget on screen.
+    pub fn page_follow(&mut self, ui: &mut egui::Ui) {
+        // Wait while page_wrap decides whether a move wrapped around (no scroll jump).
+        if self.nav.zone != Zone::Page || self.nav.page_step.is_some() {
+            return;
+        }
+        let Some(id) = ui.memory(|m| m.focused()) else { return };
+        if self.nav.page_last == Some(id) {
+            return;
+        }
+        self.nav.page_last = Some(id);
+        let Some(r) = ui.ctx().read_response(id) else { return };
+        let clip = ui.clip_rect();
+        // Everything above the focused item fits on one screen (e.g. the QR card above the first
+        // button): scroll right back to the top so it is visible again.
+        let content_top = ui.min_rect().top();
+        if r.rect.bottom() - content_top < clip.height() - 16.0 {
+            ui.scroll_to_rect(egui::Rect::from_min_max(egui::pos2(r.rect.left(), content_top), r.rect.max), Some(egui::Align::Min));
+        } else if !clip.shrink2(egui::vec2(0.0, 8.0)).contains_rect(r.rect) {
+            ui.scroll_to_rect(r.rect.expand(24.0), None);
+        }
+    }
+
+    /// Pages use egui's own focus order, which wraps from the last item to the first. On a TV that
+    /// feels broken, so: Down on the last item stays put, Up on the first item goes back up to the
+    /// tabs (Library) or stays (Settings), and Left on the leftmost item goes to the Settings tabs.
+    pub fn page_wrap(&mut self, ctx: &egui::Context) {
+        let Some((b, prev, frames)) = self.nav.page_step else { return };
+        if frames == u8::MAX {
+            return;
+        }
+        if self.nav.zone != Zone::Page || self.osk.is_some() || self.menu.is_some() || self.pin.is_some() || egui::Popup::is_any_open(ctx) {
+            self.nav.page_step = None;
+            return;
+        }
+        let cur = ctx.memory(|m| m.focused());
+        if cur == prev && frames < 8 {
+            // egui moves focus during the frame that sees the key; give it that frame.
+            self.nav.page_step = Some((b, prev, frames + 1));
+            ctx.request_repaint();
+            return;
+        }
+        self.nav.page_step = None;
+        let Some(p) = prev else { return };
+        let Some(pr) = ctx.read_response(p).map(|r| r.rect) else { return };
+        let to = cur.filter(|c| *c != p).and_then(|c| ctx.read_response(c)).map(|r| r.rect);
+        let settings = self.screen == Screen::Settings;
+        let leave = |s: &mut Self| {
+            s.nav.zone = Zone::Tabs;
+            s.nav.page_last = None;
+            ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+        };
+        match b {
+            Btn::Up if cur == Some(p) || to.is_some_and(|r| r.top() > pr.top() + 4.0) => {
+                if settings {
+                    ctx.memory_mut(|m| m.request_focus(p));
+                } else {
+                    leave(self);
+                }
+            }
+            Btn::Down if to.is_some_and(|r| r.top() < pr.top() - 4.0) => ctx.memory_mut(|m| m.request_focus(p)),
+            Btn::Left if settings && cur == Some(p) => leave(self),
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+
+    /// Ring around the widget egui has focused while the remote is on a page.
+    pub fn page_ring(&mut self, ctx: &egui::Context) {
+        if self.nav.zone != Zone::Page || !self.nav.show_focus() || self.osk.is_some() || self.menu.is_some() || self.pin.is_some() {
+            return;
+        }
+        let Some(id) = ctx.memory(|m| m.focused()) else { return };
+        let Some(r) = ctx.read_response(id) else { return };
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("page_ring")));
+        if r.interact_rect.height() > 2.0 {
+            crate::widgets::focus_ring(&p.with_clip_rect(r.interact_rect.expand(8.0)), r.rect, 6.0, &self.t);
+        }
+    }
+}
+
+/// A text box that works with the remote: a button that opens the on-screen keyboard (returns
+/// the target to open).
+pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, password: bool, target: OskTarget, t: &crate::theme::Ui) -> Option<OskTarget> {
+    let width = width.min(ui.available_width());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    let p = ui.painter();
+    let fill = if resp.has_focus() { t.sel_strong } else { crate::theme::mix(t.base, egui::Color32::BLACK, 0.25) };
+    p.rect_filled(r, egui::CornerRadius::same(7), fill);
+    p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+    let (text, col) = if value.is_empty() {
+        (hint.to_string(), t.faint)
+    } else if password {
+        ("•".repeat(value.chars().count()), t.text)
+    } else {
+        (value.clone(), t.text)
+    };
+    let g = crate::widgets::fit(p, &text, t.font(14.0), col, r.width() - 20.0);
+    p.galley(egui::pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, col);
+    resp.clicked().then_some(target)
+}

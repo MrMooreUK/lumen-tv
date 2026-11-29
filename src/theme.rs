@@ -1,0 +1,201 @@
+//! Colour themes (MECHANICS.md "Themes") and the egui style built from them.
+
+use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub name: &'static str,
+    pub bg: Color32,
+    pub dark: Color32,
+    pub light: Color32,
+    pub accent: Color32,
+    pub accent_light: Color32,
+}
+
+const fn rgb(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+const fn p(name: &'static str, bg: u32, dark: u32, light: u32, accent: u32, accent_light: u32) -> Palette {
+    Palette { name, bg: rgb(bg), dark: rgb(dark), light: rgb(light), accent: rgb(accent), accent_light: rgb(accent_light) }
+}
+
+pub const THEMES: [Palette; 17] = [
+    p("Amber", 0x58491d, 0x3a3113, 0x756226, 0xffc107, 0xffe082),
+    p("Black", 0x000000, 0x000000, 0x161616, 0x9e9e9e, 0xe0e0e0),
+    p("Blue", 0x1f415c, 0x142b3d, 0x29577b, 0x2196f3, 0x90caf9),
+    p("Blue grey", 0x2b383e, 0x1c2529, 0x394a53, 0x607d8b, 0xb0bec5),
+    p("Brown", 0x3f312c, 0x2a211d, 0x54413b, 0x795548, 0xbcaaa4),
+    p("Cyan", 0x174247, 0x0f2c2f, 0x1f585f, 0x00bcd4, 0x80deea),
+    p("Dark grey", 0x292929, 0x161616, 0x393939, 0x757575, 0xbdbdbd),
+    p("Green", 0x194c1b, 0x103312, 0x216624, 0x4caf50, 0xa5d6a7),
+    p("Grey", 0x474747, 0x2f2f2f, 0x5e5e5e, 0x9e9e9e, 0xeeeeee),
+    p("Indigo", 0x1f295f, 0x151b3f, 0x2a377f, 0x3f51b5, 0x9fa8da),
+    p("Lime", 0x575c1f, 0x3a3d14, 0x747b29, 0xcddc39, 0xe6ee9c),
+    p("Orange", 0x553e1c, 0x392912, 0x725325, 0xff9800, 0xffcc80),
+    p("Pink", 0x642138, 0x431625, 0x862d4a, 0xe91e63, 0xf48fb1),
+    p("Purple", 0x4e1d57, 0x34133a, 0x692674, 0x9c27b0, 0xce93d8),
+    p("Red", 0x6b2523, 0x471817, 0x8f312f, 0xf44336, 0xef9a9a),
+    p("Teal", 0x12403a, 0x0c2b27, 0x185550, 0x009688, 0x80cbc4),
+    p("Yellow", 0x5c5520, 0x3d3915, 0x7a722a, 0xffeb3b, 0xfff59d),
+];
+
+pub const DEFAULT_THEME: usize = 2;
+/// Font size levels, from the fontSize summary in classes3.dex SharedPreferencesOnSharedPreferenceChangeListenerC2831
+/// (strings 0x7f120256 / 0x7f120255 / 0x7f120254 / 0x7f12035b). Medium (1) matches the guide row layout.
+pub const FONT_NAMES: [&str; 4] = ["Small", "Medium", "Large", "Very large"];
+
+/// TvGuideAppearance, built per font size by classes3.dex `ʽʾ.ʻᴵ.ʻ()` (jadx p056.C2310.m5150).
+/// Index = font size level. dp / sp values exactly as in the code.
+#[derive(Clone, Copy)]
+pub struct GuideLook {
+    pub group_text: f32,
+    pub group_row_h: f32,
+    pub channel_row_h: f32,
+    pub channel_text: f32,
+    pub program_title_text: f32,
+    pub program_text: f32,
+    pub program_desc_text: f32,
+    pub program_icons: f32,
+    pub timeline_h: f32,
+    pub timeline_text: f32,
+    pub logo_w: f32,
+    pub logo_h: f32,
+}
+
+pub const GUIDE_LOOK: [GuideLook; 4] = [
+    GuideLook { group_text: 15.0, group_row_h: 34.0, channel_row_h: 34.0, channel_text: 13.0, program_title_text: 15.0, program_text: 13.0, program_desc_text: 12.0, program_icons: 14.0, timeline_h: 28.0, timeline_text: 14.0, logo_w: 41.0, logo_h: 27.0 },
+    GuideLook { group_text: 16.0, group_row_h: 36.0, channel_row_h: 41.0, channel_text: 14.0, program_title_text: 16.0, program_text: 15.0, program_desc_text: 13.0, program_icons: 14.0, timeline_h: 28.0, timeline_text: 14.0, logo_w: 47.0, logo_h: 31.0 },
+    GuideLook { group_text: 18.0, group_row_h: 40.0, channel_row_h: 50.0, channel_text: 16.0, program_title_text: 18.0, program_text: 17.0, program_desc_text: 14.0, program_icons: 16.0, timeline_h: 30.0, timeline_text: 16.0, logo_w: 51.0, logo_h: 34.0 },
+    GuideLook { group_text: 20.0, group_row_h: 44.0, channel_row_h: 64.0, channel_text: 18.0, program_title_text: 20.0, program_text: 20.0, program_desc_text: 16.0, program_icons: 17.0, timeline_h: 33.0, timeline_text: 16.0, logo_w: 54.0, logo_h: 36.0 },
+];
+
+/// PlayerAppearance (info panel) text sizes by font level, classes3.dex `ʽʾ.ʾˎ.ʻ()` (jadx p056.C2355.m5240).
+pub const INFO_CHANNEL_TEXT: [f32; 4] = [14.0, 15.0, 17.0, 19.0];
+pub const INFO_TITLE_TEXT: [f32; 4] = [17.0, 18.0, 20.0, 22.0];
+pub const INFO_DESC_TEXT: [f32; 4] = [13.0, 14.0, 16.0, 18.0];
+
+/// Overall UI scale: the level's channel text size relative to Medium (14 sp).
+pub fn font_scale(level: usize) -> f32 {
+    GUIDE_LOOK[level.min(3)].channel_text / GUIDE_LOOK[1].channel_text
+}
+
+/// Derived colours used across the UI.
+#[derive(Clone, Copy)]
+pub struct Ui {
+    pub p: Palette,
+    pub base: Color32,
+    pub panel: Color32,
+    pub card: Color32,
+    pub hover: Color32,
+    pub sel: Color32,
+    pub sel_strong: Color32,
+    pub text: Color32,
+    pub dim: Color32,
+    pub faint: Color32,
+    pub line: Color32,
+    pub scale: f32,
+    pub level: usize,
+    pub look: GuideLook,
+}
+
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    // Colours are stored premultiplied, so blending every channel (alpha included) is exact.
+    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+}
+
+pub fn alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+impl Ui {
+    pub fn new(theme: usize, font: usize) -> Self {
+        let p = THEMES[theme.min(THEMES.len() - 1)];
+        let black = Color32::from_rgb(6, 8, 11);
+        let base = mix(p.dark, black, 0.55);
+        Ui {
+            p,
+            base,
+            panel: mix(p.dark, black, 0.25),
+            card: mix(p.bg, black, 0.35),
+            hover: alpha(Color32::WHITE, 14),
+            sel: alpha(p.accent, 0x30),
+            sel_strong: alpha(p.accent, 0x60),
+            text: Color32::from_rgb(236, 240, 244),
+            dim: Color32::from_rgb(168, 178, 190),
+            faint: Color32::from_rgb(110, 120, 132),
+            line: alpha(Color32::WHITE, 18),
+            scale: font_scale(font),
+            level: font.min(3),
+            look: GUIDE_LOOK[font.min(3)],
+        }
+    }
+
+    pub fn font(&self, size: f32) -> FontId {
+        FontId::new(size * self.scale, FontFamily::Proportional)
+    }
+
+    pub fn apply(&self, ctx: &egui::Context) {
+        let s = self.scale;
+        ctx.global_style_mut(|st| {
+            st.text_styles = [
+                (TextStyle::Heading, FontId::new(22.0 * s, FontFamily::Proportional)),
+                (TextStyle::Body, FontId::new(14.0 * s, FontFamily::Proportional)),
+                (TextStyle::Monospace, FontId::new(13.0 * s, FontFamily::Monospace)),
+                (TextStyle::Button, FontId::new(14.0 * s, FontFamily::Proportional)),
+                (TextStyle::Small, FontId::new(11.5 * s, FontFamily::Proportional)),
+            ]
+            .into();
+            st.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            st.spacing.button_padding = egui::vec2(14.0, 7.0);
+            st.spacing.interact_size.y = 30.0;
+            let v = &mut st.visuals;
+            *v = egui::Visuals::dark();
+            v.panel_fill = self.base;
+            v.window_fill = self.panel;
+            v.extreme_bg_color = mix(self.base, Color32::BLACK, 0.3);
+            v.faint_bg_color = self.card;
+            v.override_text_color = Some(self.text);
+            v.hyperlink_color = self.p.accent_light;
+            v.selection.bg_fill = self.sel_strong;
+            v.selection.stroke = Stroke::new(1.0, self.p.accent_light);
+            v.window_corner_radius = CornerRadius::same(14);
+            v.window_stroke = Stroke::new(1.0, self.line);
+            v.popup_shadow.color = alpha(Color32::BLACK, 120);
+            let r = CornerRadius::same(8);
+            for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+                w.corner_radius = r;
+            }
+            v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.line);
+            v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.dim);
+            v.widgets.inactive.bg_fill = alpha(Color32::WHITE, 16);
+            v.widgets.inactive.weak_bg_fill = alpha(Color32::WHITE, 16);
+            v.widgets.inactive.bg_stroke = Stroke::NONE;
+            v.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text);
+            v.widgets.hovered.bg_fill = alpha(Color32::WHITE, 28);
+            v.widgets.hovered.weak_bg_fill = alpha(Color32::WHITE, 28);
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0, alpha(self.p.accent, 140));
+            v.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+            v.widgets.active.bg_fill = self.sel_strong;
+            v.widgets.active.weak_bg_fill = self.sel_strong;
+            v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        });
+    }
+}
+
+/// HSV-ish gradient colours for generated artwork.
+pub fn hue_color(h: f32, s: f32, v: f32) -> Color32 {
+    let h6 = (h.fract() * 6.0) as i32;
+    let f = h.fract() * 6.0 - h6 as f32;
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
+    let (r, g, b) = match h6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}

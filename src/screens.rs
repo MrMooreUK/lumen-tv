@@ -1,0 +1,1297 @@
+//! Live TV, TV guide, movies & shows, search screens.
+
+use crate::app::{day_label, hm, App, Cat, Screen};
+use crate::nav::Zone;
+use crate::m3u;
+use crate::model::{initials, Kind};
+use crate::theme::{self, alpha, INFO_CHANNEL_TEXT, INFO_DESC_TEXT, INFO_TITLE_TEXT};
+use crate::widgets::{self, Icon};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
+
+// MECHANICS.md "TV guide geometry". Row height, logo, text and time-line sizes come from
+// theme::GUIDE_LOOK (TvGuideAppearance per font level, p056.C2310.m5150).
+pub const GUIDE_CHANNEL_W: f32 = 270.0; // dimen 0x7f070057
+pub const GUIDE_NUMBER_SIZE: f32 = 24.0; // layout res/2egdl6ep.xml
+pub const GUIDE_NUMBER_MIN_W: f32 = 30.0; // layout res/2egdl6ep.xml
+pub const GUIDE_DIVIDER: f32 = 1.0; // dimen 0x7f070099
+pub const GUIDE_HALF_HOUR_W: f32 = 230.0; // estimated (guide grid code is encrypted)
+
+pub fn card(p: &egui::Painter, r: Rect, t: &theme::Ui) {
+    p.rect_filled(r, CornerRadius::same(16), alpha(t.card, 200));
+    p.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.0, t.line), StrokeKind::Inside);
+}
+
+pub fn accent_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(t.p.accent).min_size(vec2(96.0, 34.0)))
+}
+
+pub fn soft_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(text).min_size(vec2(0.0, 34.0)))
+}
+
+pub fn section_label(ui: &mut egui::Ui, t: &theme::Ui, text: &str) {
+    ui.label(RichText::new(text.to_uppercase()).size(11.0 * t.scale).color(t.faint).strong());
+}
+
+impl App {
+    /// Screen title + subtitle; returns the body rect below it.
+    pub fn header(&self, ui: &mut egui::Ui, area: Rect, title: &str, sub: &str) -> Rect {
+        let t = self.t;
+        let p = ui.painter();
+        p.text(area.left_top() + vec2(2.0, 4.0), Align2::LEFT_TOP, title, t.font(26.0), t.text);
+        let tw = p.layout_no_wrap(title.to_string(), t.font(26.0), t.text).size().x;
+        p.text(pos2(area.left() + tw + 16.0, area.top() + 16.0), Align2::LEFT_TOP, sub, t.font(13.0), t.faint);
+        if let Some(l) = &self.loading {
+            let g = p.layout_no_wrap(l.clone(), t.font(12.0), t.text);
+            let w = g.size().x + 40.0;
+            let r = Rect::from_min_size(pos2(area.right() - w, area.top() + 6.0), vec2(w, 28.0));
+            p.rect_filled(r, CornerRadius::same(14), t.sel);
+            let tt = ui.input(|i| i.time) as f32;
+            let c = pos2(r.left() + 16.0, r.center().y);
+            for k in 0..3 {
+                let a = tt * 5.0 + k as f32 * 2.1;
+                p.circle_filled(c + vec2(a.cos(), a.sin()) * 5.0, 1.8, t.p.accent_light);
+            }
+            p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, t.text);
+        }
+        Rect::from_min_max(pos2(area.left(), area.top() + 54.0), area.max)
+    }
+
+    // ------------------------------------------------------------------ TV
+
+    pub fn tv(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        let area = ui.max_rect();
+        let list = self.cat_list(self.cat);
+        if self.s.playlists.is_empty() {
+            return self.welcome(ui);
+        }
+        let np = self.s.playlists.iter().filter(|p| p.enabled).count();
+        let sub = format!("{} channel{} · {} playlist{}", self.lib.live.len(), if self.lib.live.len() == 1 { "" } else { "s" }, np, if np == 1 { "" } else { "s" });
+        let body = self.header(ui, area, "Live TV", &sub);
+        let ring = self.nav.show_focus();
+        let z = self.nav.zone;
+        // On a TV-sized screen (960 points wide) three columns are too tight: while choosing a
+        // group the details hide; while choosing a channel the groups hide.
+        let compact = body.width() < 1000.0 && ring;
+        let (show_groups, show_detail) = if compact { (z == Zone::Groups || z == Zone::Rail, z != Zone::Groups && z != Zone::Rail) } else { (true, true) };
+        let gw = if show_groups { 230.0 } else { 0.0 };
+        let dw = if show_detail { (body.width() * 0.34).clamp(if compact { 310.0 } else { 330.0 }, 460.0) } else { 0.0 };
+        let gr = Rect::from_min_size(body.min, vec2(gw, body.height()));
+        let dr = Rect::from_min_max(pos2(body.right() - dw, body.top()), body.max);
+        let lr = Rect::from_min_max(
+            pos2(if show_groups { gr.right() + 16.0 } else { body.left() }, body.top()),
+            pos2(if show_detail { dr.left() - 16.0 } else { body.right() }, body.bottom()),
+        );
+        let p = ui.painter().clone();
+        if show_groups {
+            card(&p, gr, &t);
+        }
+        card(&p, lr, &t);
+        if show_detail {
+            card(&p, dr, &t);
+        }
+
+        // Groups.
+        let mut cats: Vec<(Cat, String, usize, Option<Icon>)> = vec![];
+        if self.s.settings.show_all_cat {
+            cats.push((Cat::All, "All channels".into(), self.lib.live.len(), Some(Icon::Tv)));
+        }
+        if self.s.settings.show_favorites_cat {
+            cats.push((Cat::Favorites, "Favorites".into(), self.lib.live.iter().filter(|i| self.fav.contains(&self.lib.channels[**i].key)).count(), Some(Icon::Star)));
+        }
+        cats.push((Cat::History, "Recent".into(), self.s.history.len(), Some(Icon::History)));
+        for (i, g) in self.lib.groups.iter().enumerate() {
+            cats.push((Cat::Group(i), g.name.clone(), g.channels.len(), None));
+        }
+        if show_groups {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(gr.shrink(10.0)), |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                section_label(ui, &t, "Groups");
+            });
+            egui::ScrollArea::vertical().id_salt("groups").auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (cat, name, n, ic) in &cats {
+                    let sel = self.cat == *cat;
+                    let (resp, r) = widgets::row(ui, t.look.group_row_h + 2.0, sel, &t);
+                    let p = ui.painter();
+                    let mut x = r.left() + 12.0;
+                    if let Some(ic) = ic {
+                        widgets::icon(p, pos2(x + 7.0, r.center().y), 14.0, *ic, if sel { t.p.accent_light } else { t.dim });
+                        x += 24.0;
+                    }
+                    let cnt = n.to_string();
+                    let cg = p.layout_no_wrap(cnt, t.font(11.5), t.faint);
+                    let g = widgets::fit(p, name, egui::FontId::proportional(t.look.group_text - 2.0), if sel { Color32::WHITE } else { t.text }, r.right() - x - cg.size().x - 20.0);
+                    p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, t.text);
+                    p.galley(pos2(r.right() - 10.0 - cg.size().x, r.center().y - cg.size().y / 2.0), cg, t.faint);
+                    if sel && ring && z == Zone::Groups {
+                        widgets::focus_ring(p, r, 8.0, &t);
+                        if !ui.clip_rect().contains_rect(r) {
+                            ui.scroll_to_rect(r, None);
+                        }
+                    }
+                    if resp.clicked() {
+                        self.cat = *cat;
+                        self.scroll_to_sel = true;
+                        self.nav.zone = Zone::Groups;
+                    }
+                }
+            });
+        });
+        }
+
+        // Channel list.
+        let row_h = 66.0;
+        let sel_pos = self.sel.and_then(|s| list.iter().position(|x| *x == s));
+        let mut play: Option<usize> = None;
+        let ts = self.now;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(lr.shrink(10.0)), |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                section_label(ui, &t, &format!("{} · {}", self.cat_name(self.cat), list.len()));
+            });
+            if list.is_empty() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(if self.cat == Cat::Favorites { "No favorites yet" } else { "No channels" }).size(16.0).color(t.dim));
+                    ui.label(RichText::new("Hold OK on a channel to add it to Favorites.").color(t.faint));
+                });
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let mut sa = egui::ScrollArea::vertical().id_salt(("chlist", self.cat)).auto_shrink([false, false]);
+            if let Some(o) = self.pending_offset.take() {
+                sa = sa.vertical_scroll_offset(o);
+            }
+            let out = sa.show_rows(ui, row_h, list.len(), |ui, range| {
+                for idx in range.clone() {
+                    let ci = list[idx];
+                    let selected = self.sel == Some(ci);
+                    let (resp, r) = widgets::row(ui, row_h, selected, &t);
+                    if selected && self.scroll_to_sel {
+                        ui.scroll_to_rect(r, None);
+                        self.scroll_to_sel = false;
+                    }
+                    let c = &self.lib.channels[ci];
+                    let p = ui.painter();
+                    let mut x = r.left() + 10.0;
+                    if self.s.settings.show_numbers {
+                        p.text(pos2(x + 30.0, r.center().y), Align2::RIGHT_CENTER, c.number.to_string(), t.font(15.0), t.faint);
+                        x += 42.0;
+                    }
+                    // Channel row as the original's list row, classes3.dex C3342: logo = guide logo × 1.1,
+                    // name = channel text, programme = programme-title text, times = description text.
+                    let (lw, lh) = ((t.look.logo_w as f64 * 1.1).round() as f32, (t.look.logo_h as f64 * 1.1).round() as f32);
+                    let lr = Rect::from_min_size(pos2(x, r.center().y - lh / 2.0), vec2(lw, lh));
+                    widgets::logo(p, lr, self.art.get(c.logo.as_deref()), c.hue, &initials(&c.name), 15.0, 9);
+                    x += lw + 14.0;
+                    let right_w = 92.0;
+                    let tw = r.right() - x - right_w - 10.0;
+                    let prog = self.lib.program_at(ci, ts);
+                    let name_col = if selected { Color32::WHITE } else { t.text };
+                    let g = widgets::fit(p, &c.name, egui::FontId::proportional(t.look.channel_text + 1.0), name_col, tw);
+                    p.galley(pos2(x, r.top() + 12.0), g, name_col);
+                    let ptitle = prog.map(|p| p.title.as_str()).unwrap_or("No information");
+                    let g2 = widgets::fit(p, ptitle, egui::FontId::proportional(t.look.program_title_text - 2.0), t.dim, tw);
+                    p.galley(pos2(x, r.top() + 34.0), g2, t.dim);
+                    let rx = r.right() - right_w;
+                    if let Some(pr) = prog {
+                        p.text(pos2(r.right() - 12.0, r.top() + 20.0), Align2::RIGHT_CENTER, format!("{} – {}", hm(pr.start), hm(pr.stop)), egui::FontId::proportional(t.look.program_desc_text - 1.0), t.faint);
+                        if self.s.settings.show_progress {
+                            let f = (ts - pr.start) as f32 / (pr.stop - pr.start).max(1) as f32;
+                            widgets::progress(p, Rect::from_min_size(pos2(rx + 6.0, r.top() + 38.0), vec2(right_w - 18.0, 4.0)), f, &t);
+                        }
+                    }
+                    let mut bx = rx - 4.0;
+                    if self.fav.contains(&c.key) {
+                        widgets::icon(p, pos2(bx - 6.0, r.top() + 20.0), 12.0, Icon::Star, t.p.accent_light);
+                        bx -= 18.0;
+                    }
+                    if self.blocked.contains(&c.key) || self.s.blocked_groups.contains(&c.group) {
+                        widgets::icon(p, pos2(bx - 6.0, r.top() + 20.0), 11.0, Icon::Lock, t.faint);
+                    }
+                    if selected && ring && z == Zone::Channels {
+                        widgets::focus_ring(p, r, 8.0, &t);
+                    }
+                    if resp.clicked() {
+                        if self.sel == Some(ci) {
+                            play = Some(ci);
+                        }
+                        self.sel = Some(ci);
+                        self.nav.zone = Zone::Channels;
+                    }
+                }
+                range
+            });
+            // Selected row is outside the drawn range: jump there next frame.
+            if self.scroll_to_sel {
+                if let Some(pos) = sel_pos {
+                    if !out.inner.contains(&pos) {
+                        let step = row_h + 2.0;
+                        self.pending_offset = Some((pos as f32 * step - out.inner_rect.height() / 2.0).max(0.0));
+                        ui.ctx().request_repaint();
+                    } else {
+                        self.scroll_to_sel = false;
+                    }
+                } else {
+                    self.scroll_to_sel = false;
+                }
+            }
+        });
+        if let Some(i) = play {
+            self.sel = Some(i);
+            self.play(i, now);
+        }
+        // Detail panel.
+        if show_detail {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(dr.shrink(if compact { 12.0 } else { 16.0 })), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(dr.shrink(2.0)));
+                self.detail(ui)
+            });
+        }
+    }
+
+    /// First launch (no playlist yet): add one from the phone (QR code) or with the remote.
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let area = ui.max_rect();
+        let w = area.width().min(760.0);
+        let card_r = Rect::from_center_size(area.center(), vec2(w, 400.0f32.min(area.height() - 20.0)));
+        card(ui.painter(), card_r, &t);
+        let ring = self.nav.show_focus() && matches!(self.nav.zone, Zone::Groups | Zone::Channels);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(card_r.shrink2(vec2(32.0, 26.0))), |ui| {
+            ui.label(RichText::new("Welcome to Lumen TV").size(28.0).color(t.text));
+            ui.add_space(2.0);
+            ui.label(RichText::new("Add the playlist from your TV provider to get started. No channels are included.").color(t.dim));
+            ui.add_space(16.0);
+            self.phone_card(ui);
+            ui.add_space(16.0);
+            let r = accent_button(ui, &t, "Add with the remote instead");
+            if ring {
+                widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+            }
+            if r.clicked() {
+                self.open_add_playlist();
+            }
+        });
+    }
+
+    /// Settings → Playlists, ready to type with the remote.
+    pub fn open_add_playlist(&mut self) {
+        self.go_screen(Screen::Settings);
+        self.settings_tab = 0;
+        self.nav.zone = Zone::Page;
+        self.nav.seed_page = true;
+        self.nav.page_last = None;
+    }
+
+    fn detail(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        let Some(ci) = self.sel.filter(|i| *i < self.lib.channels.len()) else {
+            ui.add_space(60.0);
+            ui.vertical_centered(|ui| ui.label(RichText::new("Select a channel").color(t.dim)));
+            return;
+        };
+        let c = self.lib.channels[ci].clone();
+        let w = ui.available_width();
+        // On a 1080p TV (960 x 540 points) a full 16:9 preview leaves no room for "Up next".
+        let short = ui.available_height() < 520.0;
+        let ph = (w * 9.0 / 16.0).min((ui.available_height() * 0.30).max(110.0));
+        let (pr, resp) = ui.allocate_exact_size(vec2(w, ph), Sense::click());
+        let p = ui.painter().clone();
+        let a = theme::hue_color(c.hue, 0.5, 0.5);
+        let b = theme::hue_color(c.hue + 0.1, 0.6, 0.16);
+        widgets::gradient_rounded(&p, pr, 14.0, a, theme::mix(a, b, 0.6), theme::mix(a, b, 0.5), b);
+        // Bottom scrim for the caption, then a centred channel logo.
+        widgets::gradient_rounded(&p, Rect::from_min_max(pos2(pr.left(), pr.center().y), pr.max), 14.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 150), alpha(Color32::BLACK, 150));
+        let logo = Rect::from_center_size(pr.center() - vec2(0.0, 14.0), vec2(w * 0.3, w * 0.2));
+        p.rect_filled(logo.translate(vec2(0.0, 6.0)), CornerRadius::same(14), alpha(Color32::BLACK, 60));
+        widgets::logo(&p, logo, self.art.get(c.logo.as_deref()), c.hue + 0.02, &initials(&c.name), 30.0, 14);
+        let hov = resp.hovered();
+        let pc = pos2(pr.right() - 40.0, pr.bottom() - 40.0);
+        p.circle_filled(pc, if hov { 25.0 } else { 22.0 }, if hov { t.p.accent } else { alpha(Color32::WHITE, 40) });
+        widgets::icon(&p, pc + vec2(2.0, 0.0), 20.0, Icon::Play, Color32::WHITE);
+        widgets::chip(&p, pr.left_top() + vec2(12.0, 12.0), "LIVE", Color32::from_rgb(229, 57, 53), Color32::WHITE, &t);
+        if c.catchup.is_some() {
+            widgets::chip(&p, pr.left_top() + vec2(62.0, 12.0), "CATCH-UP", alpha(Color32::BLACK, 120), Color32::WHITE, &t);
+        }
+        p.text(pos2(pr.left() + 16.0, pr.bottom() - 16.0), Align2::LEFT_BOTTOM, format!("{}  {}", c.number, c.name), egui::FontId::proportional(INFO_CHANNEL_TEXT[t.level] + 1.0), Color32::WHITE);
+        if resp.clicked() {
+            self.play(ci, now);
+        }
+        ui.add_space(14.0);
+        let prog = self.lib.program_at(ci, self.now).cloned();
+        match &prog {
+            Some(pg) => {
+                ui.label(RichText::new(&pg.title).size(INFO_TITLE_TEXT[t.level] + 1.0).strong().color(t.text));
+                let left = ((pg.stop - self.now) / 60).max(0);
+                ui.label(RichText::new(format!("{} – {}  ·  {} min left{}", hm(pg.start), hm(pg.stop), left, if pg.category.is_empty() { String::new() } else { format!("  ·  {}", pg.category) })).color(t.dim));
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                widgets::progress(ui.painter(), r.shrink2(vec2(0.0, 1.0)), (self.now - pg.start) as f32 / (pg.stop - pg.start).max(1) as f32, &t);
+                if !pg.desc.is_empty() {
+                    ui.add_space(4.0);
+                    let g = widgets::fit_rows(ui.painter(), &pg.desc, egui::FontId::proportional(INFO_DESC_TEXT[t.level] - 1.0), t.dim, ui.available_width(), if short { 2 } else { 3 });
+                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    ui.painter().galley(r.min, g, t.dim);
+                }
+            }
+            None => {
+                ui.label(RichText::new(&c.name).size(19.0 * t.scale).strong());
+                ui.label(RichText::new("No information").color(t.dim));
+            }
+        }
+        ui.add_space(10.0);
+        // Buttons in remote order: Watch, Favorite, Record, (Watch from start).
+        let ring = self.nav.show_focus();
+        let az = self.nav.zone == Zone::Actions;
+        let fire = self.nav.fire;
+        let from_start = prog.is_some() && c.catchup.is_some();
+        self.nav.counts[0] = if from_start { 4 } else { 3 };
+        let mut hit: Option<usize> = None;
+        ui.horizontal_wrapped(|ui| {
+            let isfav = self.fav.contains(&c.key);
+            let rec = self.recording_at(ci, self.now).is_some();
+            let mut labels = vec!["Watch", if isfav { "Favorited" } else { "Favorite" }, if rec { "Stop recording" } else { "Record" }];
+            if from_start {
+                labels.push("From start");
+            }
+            for (k, l) in labels.iter().enumerate() {
+                let r = if k == 0 { accent_button(ui, &t, l) } else { soft_button(ui, l) };
+                if ring && az && self.nav.idx == k {
+                    widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+                }
+                if r.clicked() || fire == Some((Zone::Actions, k)) {
+                    hit = Some(k);
+                }
+            }
+        });
+        match hit {
+            Some(0) => self.play(ci, now),
+            Some(1) => self.toggle_fav(ci, now),
+            Some(2) => {
+                let (stop, title) = prog.as_ref().map(|p| (p.stop, p.title.clone())).unwrap_or((self.now + 3600, c.name.clone()));
+                self.schedule_recording(ci, self.now, stop, &title, now);
+            }
+            Some(3) => {
+                if let Some(pg) = &prog {
+                    if let Some(u) = m3u::catchup_url(&c, pg.start, pg.stop, self.now) {
+                        self.play_url(&u, &format!("{} – {}", c.name, pg.title), c.user_agent.clone(), now);
+                    }
+                }
+            }
+            _ => {}
+        }
+        ui.add_space(if short { 8.0 } else { 14.0 });
+        // Only when at least one row fits; otherwise the remote can't land on a hidden row.
+        if ui.available_height() < 64.0 {
+            self.nav.counts[1] = 0;
+            if self.nav.zone == Zone::UpNext {
+                self.nav.zone = Zone::Actions;
+                self.nav.idx = 0;
+            }
+            return;
+        }
+        section_label(ui, &t, "Up next");
+        ui.add_space(2.0);
+        let next: Vec<_> = self.lib.upcoming(ci, self.now, 6).into_iter().skip(1).cloned().collect();
+        if next.is_empty() {
+            ui.label(RichText::new("No programs").color(t.faint));
+        }
+        let mut toggle: Option<(i64, i64, String)> = None;
+        self.nav.counts[1] = next.len();
+        let uz = self.nav.zone == Zone::UpNext;
+        egui::ScrollArea::vertical().id_salt("next").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+            for (k, pg) in next.iter().enumerate() {
+                let (resp, r) = widgets::row(ui, 40.0, false, &t);
+                if ring && uz && self.nav.idx == k {
+                    widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                    if !ui.clip_rect().contains_rect(r) {
+                        ui.scroll_to_rect(r, None);
+                    }
+                }
+                if fire == Some((Zone::UpNext, k)) {
+                    toggle = Some((pg.start, pg.stop, pg.title.clone()));
+                }
+                let p = ui.painter();
+                p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, hm(pg.start), t.font(12.5), t.p.accent_light);
+                let g = widgets::fit(p, &pg.title, t.font(13.5), t.text, r.width() - 110.0);
+                p.galley(pos2(r.left() + 58.0, r.center().y - g.size().y / 2.0), g, t.text);
+                let on = self.has_reminder(ci, pg.start);
+                widgets::icon(p, pos2(r.right() - 18.0, r.center().y), 14.0, Icon::Bell, if on { t.p.accent_light } else if resp.hovered() { t.dim } else { alpha(t.faint, 120) });
+                if resp.clicked() {
+                    toggle = Some((pg.start, pg.stop, pg.title.clone()));
+                }
+                resp.on_hover_text(if on { "Delete reminder" } else { "Remind me" });
+            }
+        });
+        if let Some((s, e, ti)) = toggle {
+            self.remind(ci, s, e, &ti, now);
+        }
+    }
+
+    // ------------------------------------------------------------------ Guide
+
+    pub fn guide(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        let area = ui.max_rect();
+        let body = self.header(ui, area, "TV Guide", &day_label(self.guide_t0 + 1800, self.now));
+        let list = self.guide_list(self.guide_cat);
+        let pps = GUIDE_HALF_HOUR_W / 1800.0;
+
+        // Toolbar: categories + time navigation.
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), 36.0));
+        // Time navigation sits at the right; the category chips scroll in whatever width is left.
+        // Remote: Right past the last category reaches these (1 Tomorrow, 2 Earlier, 3 Now, 4 Later).
+        let btn_focus = if self.nav.zone == Zone::GuideCats { self.nav.idx } else { 0 };
+        let fired = match self.nav.fire {
+            Some((Zone::GuideCats, k)) => k,
+            _ => 0,
+        };
+        let nav_used = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                // Drawn right to left: Later, Now, Earlier, Tomorrow.
+                for (k, label, w) in [(4usize, "Later", 34.0), (3, "Now", 56.0), (2, "Earlier", 34.0), (1, "Tomorrow", 0.0)] {
+                    let r = ui.add(egui::Button::new(label).min_size(vec2(w, 30.0)));
+                    if btn_focus == k {
+                        widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+                    }
+                    if r.clicked() || fired == k {
+                        match k {
+                            4 => self.guide_t0 += 3600,
+                            3 => self.guide_t0 = self.now - self.now.rem_euclid(1800),
+                            2 => self.guide_t0 -= 3600,
+                            _ => self.guide_t0 += 86400,
+                        }
+                    }
+                }
+                ui.min_rect()
+            })
+            .inner;
+        let chips = Rect::from_min_max(bar.min + vec2(0.0, 3.0), pos2((nav_used.left() - 16.0).max(bar.left()), bar.bottom()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(chips), |ui| {
+            let mut cats = vec![(Cat::All, "All channels".to_string()), (Cat::Favorites, "Favorites".to_string()), (Cat::History, "Recent".to_string())];
+            for (i, g) in self.lib.groups.iter().enumerate() {
+                cats.push((Cat::Group(i), g.name.clone()));
+            }
+            let out = egui::ScrollArea::horizontal().id_salt("gcats").max_width(chips.width()).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (c, name) in cats {
+                        let sel = self.guide_cat == c;
+                        let b = egui::Button::new(RichText::new(name).color(if sel { Color32::WHITE } else { t.dim }))
+                            .fill(if sel { t.sel_strong } else { alpha(Color32::WHITE, 10) })
+                            .corner_radius(CornerRadius::same(15))
+                            .min_size(vec2(0.0, 30.0));
+                        let r = ui.add(b);
+                        if sel && self.nav.zone == Zone::GuideCats && self.nav.idx == 0 {
+                            widgets::focus_ring(ui.painter(), r.rect.shrink(2.0), 13.0, &t);
+                            if !ui.clip_rect().contains_rect(r.rect) {
+                                r.scroll_to_me(None);
+                            }
+                        }
+                        if r.clicked() {
+                            self.guide_cat = c;
+                        }
+                    }
+                });
+            });
+            // Soft fade where chips run under either edge.
+            let (off, more) = (out.state.clamped_offset().x, out.content_size.x - out.inner_rect.width() - out.state.clamped_offset().x);
+            if more > 1.0 {
+                let fade = Rect::from_min_max(pos2(chips.right() - 48.0, chips.top() - 3.0), pos2(chips.right() + 2.0, chips.bottom()));
+                widgets::gradient(ui.painter(), fade, alpha(t.base, 0), t.base, alpha(t.base, 0), t.base);
+            }
+            if off > 1.0 {
+                let fade = Rect::from_min_max(pos2(chips.left() - 2.0, chips.top() - 3.0), pos2(chips.left() + 40.0, chips.bottom()));
+                widgets::gradient(ui.painter(), fade, t.base, alpha(t.base, 0), t.base, alpha(t.base, 0));
+            }
+        });
+
+        // Info strip for the focused programme.
+        if self.guide_sel.is_none() {
+            if let Some(&first) = list.first() {
+                self.guide_sel = Some((first, self.lib.program_at(first, self.now).map(|p| p.start).unwrap_or(self.now)));
+            }
+        }
+        // TV-sized screens: narrower channel column and info strip so more of the grid shows.
+        let compact = body.width() < 1000.0 || body.height() < 520.0;
+        let chan_w = if compact { 200.0 } else { GUIDE_CHANNEL_W };
+        let info = Rect::from_min_size(pos2(body.left(), bar.bottom() + 12.0), vec2(body.width(), if compact { 100.0 } else { 128.0 }));
+        let p = ui.painter().clone();
+        card(&p, info, &t);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(info.shrink2(vec2(20.0, if compact { 10.0 } else { 14.0 }))), |ui| self.guide_info(ui, now));
+
+        // Grid.
+        let grid = Rect::from_min_max(pos2(body.left(), info.bottom() + 12.0), body.max);
+        card(&p, grid, &t);
+        let g = grid.shrink(1.0);
+        let tl_x = g.left() + chan_w;
+        let span = ((g.right() - tl_x) / pps) as i64;
+        self.nav.guide_span = span;
+        let ring = self.nav.show_focus() && self.nav.zone == Zone::GuideGrid;
+        let t0 = self.guide_t0;
+        let t1 = t0 + span;
+        let x_of = |ts: i64| tl_x + (ts - t0) as f32 * pps;
+        // Ruler.
+        let ruler = Rect::from_min_max(g.min, pos2(g.right(), g.top() + t.look.timeline_h));
+        let rp = p.with_clip_rect(ruler);
+        rp.text(pos2(g.left() + 16.0, ruler.center().y), Align2::LEFT_CENTER, format!("{} · {}", self.cat_name(self.guide_cat), list.len()), t.font(12.0), t.faint);
+        let mut m = t0 - t0.rem_euclid(1800);
+        while m < t1 {
+            let x = x_of(m);
+            if x >= tl_x {
+                rp.line_segment([pos2(x, ruler.bottom() - 8.0), pos2(x, ruler.bottom())], Stroke::new(1.0, t.line));
+                rp.text(pos2(x + 6.0, ruler.center().y), Align2::LEFT_CENTER, hm(m), egui::FontId::proportional(t.look.timeline_text), t.dim);
+            }
+            m += 1800;
+        }
+        p.line_segment([pos2(g.left(), ruler.bottom()), pos2(g.right(), ruler.bottom())], Stroke::new(GUIDE_DIVIDER, t.line));
+        let rows = Rect::from_min_max(pos2(g.left(), ruler.bottom()), g.max);
+        // Horizontal scroll with trackpad / shift+wheel.
+        if ui.rect_contains_pointer(rows) {
+            let (dx, dy, shift) = ui.input(|i| (i.smooth_scroll_delta.x, i.smooth_scroll_delta.y, i.modifiers.shift));
+            let d = if shift && dx == 0.0 { dy } else { dx };
+            if d != 0.0 {
+                self.guide_t0 -= (d / pps) as i64;
+            }
+        }
+        let mut select: Option<(usize, i64)> = None;
+        let mut activate: Option<(usize, i64)> = None;
+        let ts = self.now;
+        let sel = self.guide_sel;
+        let dim_past = self.s.settings.dim_past;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rows), |ui| {
+            if list.is_empty() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("No channels").color(t.dim)));
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut sa = egui::ScrollArea::vertical().id_salt(("grid", self.guide_cat)).auto_shrink([false, false]);
+            if self.nav.guide_scroll {
+                self.nav.guide_scroll = false;
+                if let Some(pos) = sel.and_then(|(c, _)| list.iter().position(|x| *x == c)) {
+                    if let Some(o) = crate::nav::follow_offset(pos, t.look.channel_row_h, &self.nav.guide_vis, rows.height()) {
+                        sa = sa.vertical_scroll_offset(o);
+                    }
+                }
+            }
+            let out = sa.show_rows(ui, t.look.channel_row_h, list.len(), |ui, range| {
+                for idx in range.clone() {
+                    let ci = list[idx];
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), t.look.channel_row_h), Sense::hover());
+                    let c = &self.lib.channels[ci];
+                    let p = ui.painter();
+                    // Channel cell.
+                    let cr = Rect::from_min_size(r.min, vec2(chan_w, t.look.channel_row_h));
+                    let mut x = cr.left() + 6.0;
+                    if self.s.settings.show_numbers {
+                        p.text(pos2(x + GUIDE_NUMBER_MIN_W / 2.0, cr.center().y), Align2::CENTER_CENTER, c.number.to_string(), egui::FontId::proportional(GUIDE_NUMBER_SIZE * 0.75 * t.look.channel_row_h / 41.0), t.faint);
+                        x += GUIDE_NUMBER_MIN_W.max(p.layout_no_wrap(c.number.to_string(), t.font(18.0), t.faint).size().x);
+                    }
+                    let lr = Rect::from_min_size(pos2(x + 8.0, cr.center().y - t.look.logo_h / 2.0), vec2(t.look.logo_w, t.look.logo_h));
+                    widgets::logo(p, lr, self.art.get(c.logo.as_deref()), c.hue, &initials(&c.name), 11.0, 6);
+                    let nx = lr.right() + 12.0;
+                    let ng = widgets::fit_rows(p, &c.name, t.font(t.look.channel_text), t.text, cr.right() - nx - 6.0, 2);
+                    p.galley(pos2(nx, cr.center().y - ng.size().y / 2.0), ng, t.text);
+                    if self.fav.contains(&c.key) {
+                        widgets::icon(p, pos2(cr.right() - 12.0, cr.top() + 10.0), 9.0, Icon::Star, t.p.accent_light);
+                    }
+                    p.line_segment([pos2(cr.right(), r.top()), pos2(cr.right(), r.bottom())], Stroke::new(GUIDE_DIVIDER, t.line));
+                    // Programme cells.
+                    let area = Rect::from_min_max(pos2(tl_x, r.top()), r.max);
+                    let cp = p.with_clip_rect(area.intersect(p.clip_rect()));
+                    let sched = self.lib.schedule(ci);
+                    let first = sched.partition_point(|pg| pg.stop <= t0);
+                    let mut any = false;
+                    for pg in sched[first..].iter().take_while(|pg| pg.start < t1) {
+                        any = true;
+                        let x0 = x_of(pg.start).max(tl_x);
+                        let x1 = x_of(pg.stop).min(r.right());
+                        let cell = Rect::from_min_max(pos2(x0 + 1.0, r.top() + 2.0), pos2(x1 - 1.0, r.bottom() - 2.0));
+                        if cell.width() < 2.0 {
+                            continue;
+                        }
+                        let id = ui.scope_id().with(("cell", ci, pg.start));
+                        let resp = ui.interact(cell, id, Sense::click());
+                        let is_sel = sel == Some((ci, pg.start));
+                        let live = pg.start <= ts && pg.stop > ts;
+                        let past = pg.stop <= ts;
+                        let fill = if is_sel {
+                            t.sel_strong
+                        } else if live {
+                            alpha(t.p.accent, 0x30)
+                        } else if resp.hovered() {
+                            alpha(Color32::WHITE, 26)
+                        } else {
+                            alpha(Color32::WHITE, 10)
+                        };
+                        cp.rect_filled(cell, CornerRadius::same(6), fill);
+                        if is_sel && ring {
+                            cp.rect_stroke(cell, CornerRadius::same(6), Stroke::new(2.5, t.p.accent_light), StrokeKind::Inside);
+                        } else if is_sel {
+                            cp.rect_stroke(cell, CornerRadius::same(6), Stroke::new(1.5, t.p.accent_light), StrokeKind::Inside);
+                        }
+                        let col = if past && dim_past && !is_sel { t.faint } else { t.text };
+                        let tx = cell.left().max(tl_x) + 10.0;
+                        let avail = cell.right() - tx - 6.0;
+                        if avail > 12.0 {
+                            let tg = widgets::fit(&cp, &pg.title, egui::FontId::proportional(t.look.program_text), col, avail);
+                            cp.galley(pos2(tx, cell.top() + 4.0), tg, col);
+                            if cell.height() >= t.look.program_text + 18.0 {
+                                let sg = widgets::fit(&cp, &format!("{} – {}", hm(pg.start), hm(pg.stop)), egui::FontId::proportional(t.look.program_desc_text * 0.85), t.faint, avail);
+                                cp.galley(pos2(tx, cell.bottom() - t.look.program_desc_text - 4.0), sg, t.faint);
+                            }
+                        }
+                        if self.has_reminder(ci, pg.start) {
+                            widgets::icon(&cp, pos2(cell.right() - t.look.program_icons * 0.7, cell.top() + t.look.program_icons * 0.7), t.look.program_icons * 0.7, Icon::Bell, t.p.accent_light);
+                        }
+                        if resp.clicked() {
+                            select = Some((ci, pg.start));
+                        }
+                        if resp.double_clicked() {
+                            activate = Some((ci, pg.start));
+                        }
+                    }
+                    if !any {
+                        let cell = Rect::from_min_max(pos2(tl_x + 1.0, r.top() + 2.0), pos2(r.right() - 1.0, r.bottom() - 2.0));
+                        let empty_sel = sel.map_or(false, |(c, s)| c == ci && (s == i64::MIN || !sched.iter().any(|pg| pg.start == s)));
+                        cp.rect_filled(cell, CornerRadius::same(6), if empty_sel { t.sel_strong } else { alpha(Color32::WHITE, 6) });
+                        if empty_sel && ring {
+                            cp.rect_stroke(cell, CornerRadius::same(6), Stroke::new(2.5, t.p.accent_light), StrokeKind::Inside);
+                        }
+                        cp.text(pos2(cell.left() + 10.0, cell.center().y), Align2::LEFT_CENTER, "No information", t.font(12.5), t.faint);
+                        let resp = ui.interact(cell, ui.scope_id().with(("empty", ci)), Sense::click());
+                        if resp.clicked() {
+                            select = Some((ci, i64::MIN));
+                        }
+                        if resp.double_clicked() {
+                            activate = Some((ci, i64::MIN));
+                        }
+                    }
+                    p.line_segment([pos2(r.left(), r.bottom()), pos2(r.right(), r.bottom())], Stroke::new(1.0, alpha(Color32::WHITE, 8)));
+                }
+                range
+            });
+            self.nav.guide_vis = out.inner;
+        });
+        // Now line.
+        let nx = x_of(ts);
+        if nx > tl_x && nx < g.right() {
+            p.line_segment([pos2(nx, ruler.top() + 4.0), pos2(nx, g.bottom())], Stroke::new(2.0, t.p.accent));
+            p.circle_filled(pos2(nx, ruler.top() + 6.0), 4.0, t.p.accent);
+        }
+        if let Some(s) = select {
+            self.guide_sel = Some(s);
+        }
+        if let Some((ci, start)) = activate {
+            self.guide_sel = Some((ci, start));
+            self.guide_activate(ci, start, now);
+        }
+    }
+
+    pub fn guide_activate(&mut self, ci: usize, start: i64, now: f64) {
+        let pg = self.lib.schedule(ci).iter().find(|p| p.start == start).cloned();
+        match pg {
+            Some(pg) if pg.stop <= self.now => {
+                let c = self.lib.channels[ci].clone();
+                let days = c.catchup.as_ref().map(|x| x.days.max(1) as i64).unwrap_or(0);
+                let in_window = self.now - pg.start <= days * 86400;
+                match m3u::catchup_url(&c, pg.start, pg.stop, self.now).filter(|_| in_window) {
+                    Some(u) => self.play_url(&u, &format!("{} – {}", c.name, pg.title), c.user_agent.clone(), now),
+                    None => self.toast("No catch-up available", now),
+                }
+            }
+            Some(pg) if pg.start > self.now => self.remind(ci, pg.start, pg.stop, &pg.title, now),
+            _ => self.play(ci, now),
+        }
+    }
+
+    fn guide_info(&mut self, ui: &mut egui::Ui, now: f64) {
+        let t = self.t;
+        let Some((ci, start)) = self.guide_sel.filter(|(c, _)| *c < self.lib.channels.len()) else {
+            return;
+        };
+        let c = self.lib.channels[ci].clone();
+        let pg = self.lib.schedule(ci).iter().find(|p| p.start == start).cloned();
+        let full = ui.max_rect();
+        let art = Rect::from_min_size(full.min, vec2(full.height() * 16.0 / 9.0, full.height()));
+        match self.art.get(pg.as_ref().and_then(|p| p.icon.as_deref())) {
+            Some(pic) => widgets::poster(ui.painter(), art, Some(pic), c.hue, "", 30.0, 12),
+            None => widgets::logo(ui.painter(), art, self.art.get(c.logo.as_deref()), c.hue, &initials(&c.name), 30.0, 12),
+        }
+        let rest = Rect::from_min_max(pos2(art.right() + 20.0, full.top()), full.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+            match &pg {
+                Some(pg) => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&pg.title).size(t.look.program_title_text + 2.0).strong());
+                        if pg.start <= self.now && pg.stop > self.now {
+                            let (r, _) = ui.allocate_exact_size(vec2(44.0, 20.0), Sense::hover());
+                            widgets::chip(ui.painter(), r.min + vec2(0.0, 1.0), "LIVE", Color32::from_rgb(229, 57, 53), Color32::WHITE, &t);
+                        }
+                    });
+                    ui.label(RichText::new(format!("{}  ·  {} {} – {}{}", c.name, day_label(pg.start, self.now), hm(pg.start), hm(pg.stop), if pg.category.is_empty() { String::new() } else { format!("  ·  {}", pg.category) })).color(t.dim));
+                    let g = widgets::fit_rows(ui.painter(), if pg.desc.is_empty() { "No description" } else { &pg.desc }, egui::FontId::proportional(INFO_DESC_TEXT[t.level]), t.faint, (ui.available_width() - 330.0).max(200.0), 2);
+                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    ui.painter().galley(r.min, g, t.faint);
+                }
+                None => {
+                    ui.label(RichText::new(&c.name).size(20.0 * t.scale).strong());
+                    ui.label(RichText::new("No information").color(t.dim));
+                }
+            }
+        });
+        // Actions on the right.
+        let br = Rect::from_min_max(pos2(full.right() - 320.0, full.bottom() - 36.0), full.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            let Some(pg) = pg else {
+                if accent_button(ui, &t, "Watch").clicked() {
+                    self.play(ci, now);
+                }
+                return;
+            };
+            if pg.stop <= self.now {
+                if c.catchup.is_some() {
+                    if accent_button(ui, &t, "Watch (catch-up)").clicked() {
+                        self.guide_activate(ci, pg.start, now);
+                    }
+                } else {
+                    ui.label(RichText::new("No catch-up available").color(t.faint));
+                }
+            } else if pg.start > self.now {
+                let on = self.has_reminder(ci, pg.start);
+                if accent_button(ui, &t, if on { "Delete reminder" } else { "Remind me" }).clicked() {
+                    self.remind(ci, pg.start, pg.stop, &pg.title, now);
+                }
+                if soft_button(ui, "Record").clicked() {
+                    self.schedule_recording(ci, pg.start, pg.stop, &pg.title, now);
+                }
+            } else {
+                if accent_button(ui, &t, "Watch").clicked() {
+                    self.play(ci, now);
+                }
+                if soft_button(ui, "Record").clicked() {
+                    self.schedule_recording(ci, self.now, pg.stop, &pg.title, now);
+                }
+                if c.catchup.is_some() && soft_button(ui, "From start").clicked() {
+                    if let Some(u) = m3u::catchup_url(&c, pg.start, pg.stop, self.now) {
+                        self.play_url(&u, &format!("{} – {}", c.name, pg.title), c.user_agent.clone(), now);
+                    }
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ Movies & shows
+
+    fn vod_items(&mut self, kind: Kind) -> Vec<(String, Vec<usize>)> {
+        let key_ok = |c: &Option<(u64, Kind, Option<usize>, String, Vec<(String, Vec<usize>)>)>| {
+            c.as_ref().map_or(false, |(v, k, cat, q, _)| *v == self.version && *k == kind && *cat == self.vod_cat && *q == self.vod_query)
+        };
+        if key_ok(&self.vod_cache) {
+            return self.vod_cache.as_ref().unwrap().4.clone();
+        }
+        let groups = if kind == Kind::Movie { &self.lib.movie_groups } else { &self.lib.series_groups };
+        let all = if kind == Kind::Movie { &self.lib.movies } else { &self.lib.series };
+        let src: Vec<usize> = match self.vod_cat {
+            Some(g) if g < groups.len() => groups[g].channels.clone(),
+            _ => all.clone(),
+        };
+        let q = self.vod_query.to_lowercase();
+        let mut out: Vec<(String, Vec<usize>)> = vec![];
+        let mut idx: std::collections::HashMap<String, usize> = Default::default();
+        for i in src {
+            let name = &self.lib.channels[i].name;
+            if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                continue;
+            }
+            let title = if kind == Kind::Series { show_name(name) } else { name.clone() };
+            match idx.get(&title) {
+                Some(&k) if kind == Kind::Series => out[k].1.push(i),
+                _ => {
+                    idx.insert(title.clone(), out.len());
+                    out.push((title, vec![i]));
+                }
+            }
+        }
+        self.vod_cache = Some((self.version, kind, self.vod_cat, self.vod_query.clone(), out.clone()));
+        out
+    }
+
+    pub fn vod(&mut self, ui: &mut egui::Ui, kind: Kind) {
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        let area = ui.max_rect();
+        let items = self.vod_items(kind);
+        let (title, all_name) = if kind == Kind::Movie { ("Movies", "All movies") } else { ("TV Shows", "All TV shows") };
+        let body = self.header(ui, area, title, &format!("{} title{}", items.len(), if items.len() == 1 { "" } else { "s" }));
+        let groups: Vec<(String, usize)> =
+            (if kind == Kind::Movie { &self.lib.movie_groups } else { &self.lib.series_groups }).iter().map(|g| (g.name.clone(), g.channels.len())).collect();
+        let ring = self.nav.show_focus();
+        if items.is_empty() && self.nav.zone == Zone::VodGrid {
+            self.nav.zone = Zone::VodCats;
+        }
+        let z = self.nav.zone;
+        let has_sel = self.vod_sel.map_or(false, |s| s < self.lib.channels.len() && self.lib.channels[s].kind == kind);
+        // TV-sized screen: categories only while choosing one; details replace them.
+        let compact = body.width() < 1000.0 && ring;
+        let show_cats = !compact || !has_sel;
+        let gw = if show_cats { 210.0 } else { 0.0 };
+        let gr = Rect::from_min_size(body.min, vec2(gw, body.height()));
+        let dw = if has_sel { (body.width() * 0.3).clamp(if compact { 290.0 } else { 300.0 }, 400.0) } else { 0.0 };
+        let dr = Rect::from_min_max(pos2(body.right() - dw, body.top()), body.max);
+        let lr = Rect::from_min_max(pos2(if show_cats { gr.right() + 16.0 } else { body.left() }, body.top()), pos2(if has_sel { dr.left() - 16.0 } else { body.right() }, body.bottom()));
+        let p = ui.painter().clone();
+        if show_cats {
+            card(&p, gr, &t);
+        }
+        if show_cats {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(gr.shrink(10.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            egui::ScrollArea::vertical().id_salt(("vodcats", title)).auto_shrink([false, false]).show(ui, |ui| {
+                let mut entries = vec![(None, all_name.to_string(), 0usize)];
+                entries.extend(groups.iter().enumerate().map(|(i, (n, c))| (Some(i), n.clone(), *c)));
+                for (gi, name, n) in entries {
+                    let sel = self.vod_cat == gi;
+                    let (resp, r) = widgets::row(ui, 38.0, sel, &t);
+                    let p = ui.painter();
+                    let g = widgets::fit(p, &name, t.font(13.5), t.text, r.width() - 56.0);
+                    p.galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, t.text);
+                    if gi.is_some() {
+                        p.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, n.to_string(), t.font(11.5), t.faint);
+                    }
+                    if sel && ring && z == Zone::VodCats {
+                        widgets::focus_ring(p, r, 8.0, &t);
+                        if !ui.clip_rect().contains_rect(r) {
+                            ui.scroll_to_rect(r, None);
+                        }
+                    }
+                    if resp.clicked() {
+                        self.vod_cat = gi;
+                        self.nav.zone = Zone::VodCats;
+                    }
+                }
+            });
+        });
+        }
+        // Poster grid.
+        let pw = if compact { 128.0 } else { 150.0 };
+        let ph = pw * 1.5;
+        let gap = if compact { 16.0 } else { 18.0 };
+        let cols = (((lr.width() + gap) / (pw + gap)).floor() as usize).max(1);
+        let rows = items.len().div_ceil(cols);
+        let mut clicked: Option<usize> = None;
+        let mut play: Option<usize> = None;
+        let mut menu_for: Option<usize> = None;
+        self.nav.counts[2] = items.len();
+        self.nav.vod_cols = cols;
+        let focus = self.nav.vod_focus.min(items.len().saturating_sub(1));
+        let gz = z == Zone::VodGrid;
+        match self.nav.fire {
+            Some((Zone::VodGrid, k)) if k < items.len() => clicked = Some(items[k].1[0]),
+            Some((Zone::VodGrid, k)) if usize::MAX - k < items.len() => menu_for = Some(items[usize::MAX - k].1[0]),
+            _ => {}
+        }
+        let follow = std::mem::take(&mut self.nav.list_scroll) && gz;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(lr), |ui| {
+            if items.is_empty() {
+                ui.add_space(60.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(if kind == Kind::Movie { "No movies" } else { "No TV shows" }).size(16.0).color(t.dim));
+                    ui.label(RichText::new("Movies and shows appear here when your playlist includes them.").color(t.faint));
+                });
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = gap;
+            let mut sa = egui::ScrollArea::vertical().id_salt(("vodgrid", title)).auto_shrink([false, false]);
+            if follow {
+                if let Some(o) = crate::nav::follow_offset(focus / cols, ph + 44.0 + gap, &self.nav.vod_vis, lr.height()) {
+                    sa = sa.vertical_scroll_offset(o);
+                }
+            }
+            let out = sa.show_rows(ui, ph + 44.0, rows, |ui, range| {
+                for row in range.clone() {
+                    let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), ph + 44.0), Sense::hover());
+                    for col in 0..cols {
+                        let k = row * cols + col;
+                        let Some((name, eps)) = items.get(k) else { break };
+                        let ci = eps[0];
+                        let r = Rect::from_min_size(pos2(rr.left() + col as f32 * (pw + gap), rr.top()), vec2(pw, ph));
+                        let resp = ui.interact(r, ui.scope_id().with(("poster", k)), Sense::click());
+                        let lift = ui.ctx().animate_bool(resp.id, resp.hovered()) * 4.0;
+                        let r = r.translate(vec2(0.0, -lift));
+                        let p = ui.painter();
+                        p.rect_filled(r.translate(vec2(0.0, 6.0)), CornerRadius::same(12), alpha(Color32::BLACK, 70));
+                        let c = &self.lib.channels[ci];
+                        widgets::poster(p, r, self.art.get(c.logo.as_deref()), c.hue, &initials(name), 34.0, 12);
+                        widgets::gradient_rounded(p, Rect::from_min_max(pos2(r.left(), r.bottom() - 80.0), r.max), 12.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 150), alpha(Color32::BLACK, 150));
+                        p.text(pos2(r.left() + 12.0, r.bottom() - 14.0), Align2::LEFT_BOTTOM, &c.group, t.font(10.5), alpha(Color32::WHITE, 200));
+                        if ring && gz && k == focus {
+                            widgets::focus_ring(p, r, 12.0, &t);
+                        } else if self.vod_sel == Some(ci) {
+                            p.rect_stroke(r, CornerRadius::same(12), Stroke::new(2.0, t.p.accent_light), StrokeKind::Outside);
+                        } else if resp.hovered() {
+                            p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, alpha(Color32::WHITE, 90)), StrokeKind::Outside);
+                        }
+                        if self.s.my_list.contains(&c.key) {
+                            widgets::icon(p, r.right_top() + vec2(-16.0, 16.0), 13.0, Icon::Star, t.p.accent_light);
+                        }
+                        let g = widgets::fit_rows(p, name, t.font(13.0), t.text, pw, 2);
+                        p.galley(pos2(r.left(), r.bottom() + lift + 8.0), g, t.text);
+                        if resp.clicked() {
+                            clicked = Some(ci);
+                        }
+                        if resp.double_clicked() {
+                            play = Some(ci);
+                        }
+                        if resp.clicked() {
+                            self.nav.vod_focus = k;
+                        }
+                    }
+                }
+                range
+            });
+            // Rows drawn, as poster-row indices.
+            self.nav.vod_vis = out.inner;
+        });
+        if let Some(c) = clicked {
+            self.vod_sel = Some(c);
+            if self.nav.fire.is_some() {
+                self.nav.zone = Zone::VodDetail;
+                self.nav.idx = 0;
+            }
+        }
+        if let Some(c) = menu_for {
+            let inlist = self.s.my_list.contains(&self.lib.channels[c].key);
+            let name = self.lib.channels[c].name.clone();
+            self.open_menu(&name, vec![("Play".into(), crate::nav::MenuAct::Play(c)), (if inlist { "Remove from My list" } else { "Add to My list" }.into(), crate::nav::MenuAct::MyList(c))]);
+        }
+        if let Some(c) = play {
+            self.play(c, now);
+        }
+        if has_sel {
+            card(&p, dr, &t);
+            let sel = self.vod_sel.unwrap();
+            let eps = items.iter().find(|(_, e)| e.contains(&sel)).map(|(_, e)| e.clone()).unwrap_or_else(|| vec![sel]);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(dr.shrink(16.0)), |ui| self.vod_detail(ui, sel, &eps, kind, now));
+        }
+    }
+
+    fn vod_detail(&mut self, ui: &mut egui::Ui, ci: usize, eps: &[usize], kind: Kind, now: f64) {
+        let t = self.t;
+        let c = self.lib.channels[ci].clone();
+        let title = if kind == Kind::Series { show_name(&c.name) } else { c.name.clone() };
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.add(egui::Button::new("Close").min_size(vec2(28.0, 28.0))).clicked() {
+                    self.vod_sel = None;
+                }
+            });
+        });
+        let w = ui.available_width();
+        // Shows need room for their episode list, so the poster shrinks to fit.
+        let series = kind == Kind::Series && eps.len() > 1;
+        let max_h = if series { ui.available_height() * 0.30 } else { ui.available_height() * 0.55 };
+        let pw = (w * 0.55).min(200.0).min(max_h / 1.5).max(70.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, pw * 1.5), Sense::hover());
+        let pr = Rect::from_center_size(r.center(), vec2(pw, pw * 1.5));
+        ui.painter().rect_filled(pr.translate(vec2(0.0, 8.0)), CornerRadius::same(14), alpha(Color32::BLACK, 80));
+        widgets::poster(ui.painter(), pr, self.art.get_fade(c.logo.as_deref(), crate::art::FADE_DETAIL_S), c.hue, &initials(&title), 44.0, 14);
+        ui.add_space(12.0);
+        ui.label(RichText::new(&title).size(21.0 * t.scale).strong());
+        ui.label(RichText::new(if kind == Kind::Series { format!("{}  ·  {} episode{}", c.group, eps.len(), if eps.len() == 1 { "" } else { "s" }) } else { c.group.clone() }).color(t.dim));
+        ui.add_space(10.0);
+        // Remote order: Play, My list, then each episode.
+        let ring = self.nav.show_focus() && self.nav.zone == Zone::VodDetail;
+        let fire = match self.nav.fire {
+            Some((Zone::VodDetail, k)) => Some(k),
+            _ => None,
+        };
+        let show_eps = kind == Kind::Series && eps.len() > 1;
+        self.nav.counts[3] = 2 + if show_eps { eps.len() } else { 0 };
+        let idx = self.nav.idx;
+        let mut hit = fire.filter(|k| *k < 2);
+        ui.horizontal(|ui| {
+            let r = accent_button(ui, &t, "Play");
+            if ring && idx == 0 {
+                widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+            }
+            if r.clicked() {
+                hit = Some(0);
+            }
+            let inlist = self.s.my_list.contains(&c.key);
+            let r = soft_button(ui, if inlist { "In My list" } else { "Add to My list" });
+            if ring && idx == 1 {
+                widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+            }
+            if r.clicked() {
+                hit = Some(1);
+            }
+        });
+        match hit {
+            Some(0) => self.play(ci, now),
+            Some(1) => {
+                let added = App::toggle_in(&mut self.s.my_list, &c.key);
+                self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
+                self.dirty = true;
+            }
+            _ => {}
+        }
+        if show_eps {
+            ui.add_space(12.0);
+            section_label(ui, &t, "Episodes");
+            let mut play: Option<usize> = fire.filter(|k| *k >= 2).and_then(|k| eps.get(k - 2).copied());
+            egui::ScrollArea::vertical().id_salt(("eps", ci)).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (k, &e) in eps.iter().enumerate() {
+                    let (resp, r) = widgets::row(ui, 36.0, false, &t);
+                    if ring && idx == k + 2 {
+                        widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                        if !ui.clip_rect().contains_rect(r) {
+                            ui.scroll_to_rect(r, None);
+                        }
+                    }
+                    let p = ui.painter();
+                    widgets::icon(p, pos2(r.left() + 14.0, r.center().y), 10.0, Icon::Play, t.p.accent_light);
+                    let g = widgets::fit(p, &self.lib.channels[e].name, t.font(13.0), t.text, r.width() - 40.0);
+                    p.galley(pos2(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, t.text);
+                    if resp.clicked() {
+                        play = Some(e);
+                    }
+                }
+            });
+            if let Some(e) = play {
+                self.play(e, now);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Search
+
+    pub fn search(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        let now = ui.input(|i| i.time);
+        let area = ui.max_rect();
+        let body = self.header(ui, area, "Search", "Channels and programs");
+        let bar = Rect::from_min_size(body.min, vec2(body.width().min(720.0), 46.0));
+        let ring = self.nav.show_focus();
+        let z = self.nav.zone;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            {
+                // A button that opens the on-screen keyboard (OK on the remote).
+                let (r, resp) = ui.allocate_exact_size(bar.size(), Sense::CLICK);
+                let p = ui.painter();
+                p.rect_filled(r, CornerRadius::same(10), theme::mix(t.base, Color32::BLACK, 0.25));
+                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, t.line), StrokeKind::Inside);
+                widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Search, t.dim);
+                let (s, col) = if self.query.is_empty() { ("Press OK to search channels and programs", t.faint) } else { (self.query.as_str(), t.text) };
+                p.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, s, t.font(17.0), col);
+                if ring && z == Zone::SearchBox {
+                    widgets::focus_ring(p, r, 10.0, &t);
+                }
+                if resp.clicked() {
+                    self.nav.zone = Zone::SearchBox;
+                    self.open_osk(crate::nav::OskTarget::Query);
+                }
+            }
+        });
+        let q = self.query.trim().to_lowercase();
+        let rest = Rect::from_min_max(pos2(body.left(), bar.bottom() + 16.0), body.max);
+        if q.is_empty() {
+            self.nav.counts[0] = 0;
+            self.nav.counts[1] = 0;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+                ui.add_space(30.0);
+                ui.label(RichText::new("Press OK and type a channel name or a program title.").color(t.dim));
+            });
+            return;
+        }
+        let fresh = self.search_cache.as_ref().map_or(true, |(qq, v, _, _)| *qq != q || *v != self.version);
+        if fresh {
+            let chans: Vec<usize> = self.lib.live.iter().copied().filter(|i| self.lib.channels[*i].name.to_lowercase().contains(&q)).take(200).collect();
+            let mut progs = vec![];
+            'outer: for &ci in &self.lib.live {
+                let s = self.lib.schedule(ci);
+                let from = s.partition_point(|p| p.stop <= self.now);
+                for (k, pg) in s.iter().enumerate().skip(from) {
+                    if pg.title.to_lowercase().contains(&q) {
+                        progs.push((ci, k));
+                        if progs.len() >= 300 {
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            progs.sort_by_key(|(ci, k)| self.lib.schedule(*ci)[*k].start);
+            self.search_cache = Some((q.clone(), self.version, chans, progs));
+        }
+        let (_, _, chans, progs) = self.search_cache.clone().unwrap();
+        let half = (rest.width() - 16.0) / 2.0;
+        let lr = Rect::from_min_size(rest.min, vec2(half, rest.height()));
+        let rr = Rect::from_min_max(pos2(lr.right() + 16.0, rest.top()), rest.max);
+        let p = ui.painter().clone();
+        card(&p, lr, &t);
+        card(&p, rr, &t);
+        let mut play: Option<usize> = None;
+        let mut goto: Option<usize> = None;
+        let mut menu_for: Option<usize> = None;
+        let mut remind: Option<(usize, usize)> = None;
+        self.nav.counts[0] = chans.len();
+        self.nav.counts[1] = progs.len();
+        let idx = self.nav.idx;
+        let follow = std::mem::take(&mut self.nav.list_scroll);
+        match self.nav.fire {
+            Some((Zone::SearchChannels, k)) if k < chans.len() => goto = Some(chans[k]),
+            Some((Zone::SearchChannels, k)) if usize::MAX - k < chans.len() => menu_for = Some(chans[usize::MAX - k]),
+            // Hold OK on a program: its options (remind, record, watch from start…).
+            Some((Zone::SearchPrograms, k)) if k >= progs.len() && usize::MAX - k < progs.len() => {
+                let (ci, pk) = progs[usize::MAX - k];
+                let st = self.lib.schedule(ci)[pk].start;
+                self.programme_menu(ci, st);
+            }
+            Some((Zone::SearchPrograms, k)) if k < progs.len() => {
+                let (ci, pk) = progs[k];
+                if self.lib.schedule(ci)[pk].start <= self.now {
+                    goto = Some(ci);
+                } else {
+                    remind = Some((ci, pk));
+                }
+            }
+            _ => {}
+        }
+        let list_vis = self.nav.list_vis.clone();
+        let mut new_vis = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(lr.shrink(12.0)), |ui| {
+            section_label(ui, &t, &format!("Channels · {}", chans.len()));
+            if chans.is_empty() {
+                ui.label(RichText::new("Nothing found").color(t.faint));
+            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let here = z == Zone::SearchChannels;
+            let mut sa = egui::ScrollArea::vertical().id_salt("sch").auto_shrink([false, false]);
+            if follow && here {
+                if let Some(o) = crate::nav::follow_offset(idx, 54.0, &list_vis, ui.available_height()) {
+                    sa = sa.vertical_scroll_offset(o);
+                }
+            }
+            let out = sa.show_rows(ui, 52.0, chans.len(), |ui, range| {
+                for k in range.clone() {
+                    let ci = chans[k];
+                    let (resp, r) = widgets::row(ui, 52.0, false, &t);
+                    if ring && here && k == idx {
+                        widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                    }
+                    let c = &self.lib.channels[ci];
+                    let p = ui.painter();
+                    widgets::logo(p, Rect::from_min_size(r.min + vec2(8.0, 9.0), vec2(50.0, 34.0)), self.art.get(c.logo.as_deref()), c.hue, &initials(&c.name), 12.0, 7);
+                    let g = widgets::fit(p, &c.name, t.font(14.0), t.text, r.width() - 80.0);
+                    p.galley(r.min + vec2(70.0, 8.0), g, t.text);
+                    let sub = self.lib.program_at(ci, self.now).map(|p| p.title.clone()).unwrap_or_else(|| c.group.clone());
+                    let g2 = widgets::fit(p, &sub, t.font(12.0), t.dim, r.width() - 80.0);
+                    p.galley(r.min + vec2(70.0, 28.0), g2, t.dim);
+                    if resp.clicked() {
+                        goto = Some(ci);
+                    }
+                    if resp.double_clicked() {
+                        play = Some(ci);
+                    }
+                }
+                range
+            });
+            if here {
+                new_vis = Some(out.inner);
+            }
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rr.shrink(12.0)), |ui| {
+            section_label(ui, &t, &format!("Programs · {}", progs.len()));
+            if progs.is_empty() {
+                ui.label(RichText::new("Nothing found").color(t.faint));
+            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let here = z == Zone::SearchPrograms;
+            let mut sa = egui::ScrollArea::vertical().id_salt("spr").auto_shrink([false, false]);
+            if follow && here {
+                if let Some(o) = crate::nav::follow_offset(idx, 54.0, &list_vis, ui.available_height()) {
+                    sa = sa.vertical_scroll_offset(o);
+                }
+            }
+            let out = sa.show_rows(ui, 52.0, progs.len(), |ui, range| {
+                for k in range.clone() {
+                    let (ci, pk) = progs[k];
+                    let pg = &self.lib.schedule(ci)[pk];
+                    let (resp, r) = widgets::row(ui, 52.0, false, &t);
+                    if ring && here && k == idx {
+                        widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                    }
+                    let p = ui.painter();
+                    let live = pg.start <= self.now;
+                    p.text(r.min + vec2(10.0, 10.0), Align2::LEFT_TOP, if live { "Now".to_string() } else { hm(pg.start) }, t.font(12.5), t.p.accent_light);
+                    p.text(r.min + vec2(10.0, 30.0), Align2::LEFT_TOP, day_label(pg.start, self.now), t.font(10.5), t.faint);
+                    let g = widgets::fit(p, &pg.title, t.font(14.0), t.text, r.width() - 120.0);
+                    p.galley(r.min + vec2(86.0, 8.0), g, t.text);
+                    let g2 = widgets::fit(p, &self.lib.channels[ci].name, t.font(12.0), t.dim, r.width() - 120.0);
+                    p.galley(r.min + vec2(86.0, 28.0), g2, t.dim);
+                    if !live {
+                        let on = self.has_reminder(ci, pg.start);
+                        widgets::icon(p, pos2(r.right() - 18.0, r.center().y), 14.0, Icon::Bell, if on { t.p.accent_light } else { t.faint });
+                    }
+                    if resp.clicked() {
+                        if live {
+                            goto = Some(ci);
+                        } else {
+                            remind = Some((ci, pk));
+                        }
+                    }
+                    if resp.double_clicked() && live {
+                        play = Some(ci);
+                    }
+                }
+                range
+            });
+            if here {
+                new_vis = Some(out.inner);
+            }
+        });
+        if let Some(v) = new_vis {
+            self.nav.list_vis = v;
+        }
+        if let Some(ci) = menu_for {
+            self.channel_menu(ci);
+        }
+        if let Some(ci) = goto {
+            self.cat = Cat::All;
+            self.sel = Some(ci);
+            self.go_screen(Screen::Tv);
+            self.sel = Some(ci);
+            self.scroll_to_sel = true;
+        }
+        if let Some(ci) = play {
+            self.play(ci, now);
+        }
+        if let Some((ci, pk)) = remind {
+            let pg = self.lib.schedule(ci)[pk].clone();
+            self.remind(ci, pg.start, pg.stop, &pg.title, now);
+        }
+    }
+}
+
+/// "Show Name S01 E02" -> "Show Name".
+pub fn show_name(name: &str) -> String {
+    let b = name.as_bytes();
+    for i in 0..b.len() {
+        if (b[i] == b'S' || b[i] == b's') && i + 1 < b.len() && b[i + 1].is_ascii_digit() && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'-' || b[i - 1] == b'.') {
+            let t = name[..i].trim_end_matches([' ', '-', '.', '|']).trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    name.to_string()
+}

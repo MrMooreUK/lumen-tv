@@ -1,0 +1,331 @@
+//! Painted icons and small reusable visuals.
+
+use crate::theme::{alpha, hue_color, Ui};
+use eframe::egui::{self, epaint::Mesh, pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
+pub enum Icon {
+    Tv,
+    Guide,
+    Movie,
+    Shows,
+    Search,
+    Record,
+    Settings,
+    Star,
+    Play,
+    Bell,
+    Lock,
+    History,
+    List,
+    Back,
+}
+
+/// Four-corner gradient rectangle.
+pub fn gradient(p: &Painter, r: Rect, tl: Color32, tr: Color32, bl: Color32, br: Color32) {
+    let mut m = Mesh::default();
+    let i = m.vertices.len() as u32;
+    m.colored_vertex(r.left_top(), tl);
+    m.colored_vertex(r.right_top(), tr);
+    m.colored_vertex(r.left_bottom(), bl);
+    m.colored_vertex(r.right_bottom(), br);
+    m.add_triangle(i, i + 1, i + 2);
+    m.add_triangle(i + 1, i + 3, i + 2);
+    p.add(Shape::mesh(m));
+}
+
+/// Rounded rectangle filled with a four-corner gradient (fan mesh from the centre).
+pub fn gradient_rounded(p: &Painter, r: Rect, rad: f32, tl: Color32, tr: Color32, bl: Color32, br: Color32) {
+    let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0);
+    let col_at = |q: Pos2| {
+        let u = ((q.x - r.left()) / r.width()).clamp(0.0, 1.0);
+        let v = ((q.y - r.top()) / r.height()).clamp(0.0, 1.0);
+        let top = crate::theme::mix(tl, tr, u);
+        let bot = crate::theme::mix(bl, br, u);
+        crate::theme::mix(top, bot, v)
+    };
+    let mut m = Mesh::default();
+    m.colored_vertex(r.center(), col_at(r.center()));
+    let corners = [
+        (pos2(r.right() - rad, r.top() + rad), -90.0f32),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), 90.0),
+        (pos2(r.left() + rad, r.top() + rad), 180.0),
+    ];
+    let seg = 6;
+    for (c, a0) in corners {
+        for k in 0..=seg {
+            let a = (a0 + 90.0 * k as f32 / seg as f32).to_radians();
+            let q = c + vec2(a.cos(), a.sin()) * rad;
+            m.colored_vertex(q, col_at(q));
+        }
+    }
+    let n = m.vertices.len() as u32;
+    for i in 1..n {
+        let j = if i + 1 < n { i + 1 } else { 1 };
+        m.add_triangle(0, i, j);
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// Generated logo / poster: rounded gradient tile with initials.
+pub fn art_tile(p: &Painter, r: Rect, hue: f32, label: &str, size: f32, radius: u8) {
+    let a = hue_color(hue, 0.55, 0.62);
+    let b = hue_color(hue + 0.08, 0.65, 0.30);
+    gradient_rounded(p, r, radius as f32, a, mix_hue(a, b), mix_hue(a, b), b);
+    p.rect_stroke(r, CornerRadius::same(radius), Stroke::new(1.0, alpha(Color32::WHITE, 22)), StrokeKind::Inside);
+    if !label.is_empty() {
+        p.text(r.center(), Align2::CENTER_CENTER, label, egui::FontId::proportional(size), alpha(Color32::WHITE, 235));
+    }
+}
+
+/// Tint of the "no logo" placeholder: 0x33FFFFFF (white at 20 %), classes3.dex `C2310.C2311`
+/// (drawable 0x7f080124 tinted 872415231), shown by the logo loader `C2210.m5010` when a channel has
+/// no logo and while one loads.
+pub const LOGO_PLACEHOLDER: Color32 = Color32::from_rgba_premultiplied(0x33, 0x33, 0x33, 0x33);
+
+/// Channel logo. Real picture fitted inside a soft tile (fading in); without one, the original's
+/// faint TV placeholder.
+pub fn logo(p: &Painter, r: Rect, pic: Option<crate::art::Pic>, hue: f32, label: &str, size: f32, radius: u8) {
+    let _ = (hue, label, size);
+    p.rect_filled(r, CornerRadius::same(radius), alpha(Color32::WHITE, 16));
+    p.rect_stroke(r, CornerRadius::same(radius), Stroke::new(1.0, alpha(Color32::WHITE, 22)), StrokeKind::Inside);
+    let fade = pic.as_ref().map(|p| p.opacity).unwrap_or(0.0);
+    if fade < 1.0 {
+        let s = r.height().min(r.width()) * 0.42;
+        icon(p, r.center(), s, Icon::Tv, LOGO_PLACEHOLDER.gamma_multiply(1.0 - fade));
+    }
+    let Some(pic) = pic else { return };
+    let tex = pic.tex;
+    let inner = r.shrink(r.height().min(r.width()) * 0.12);
+    let [w, h] = tex.size();
+    let k = (inner.width() / w.max(1) as f32).min(inner.height() / h.max(1) as f32);
+    let fit = Rect::from_center_size(inner.center(), egui::vec2(w as f32 * k, h as f32 * k));
+    p.image(tex.id(), fit, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(fade));
+}
+
+/// Poster or programme picture: fills the whole frame (cropped to fit), rounded corners.
+pub fn poster(p: &Painter, r: Rect, pic: Option<crate::art::Pic>, hue: f32, label: &str, size: f32, radius: u8) {
+    let Some(pic) = pic.filter(|p| p.opacity > 0.0) else { return art_tile(p, r, hue, label, size, radius) };
+    if pic.opacity < 1.0 {
+        art_tile(p, r, hue, label, size, radius);
+    }
+    let tex = pic.tex;
+    let [w, h] = tex.size();
+    let (img, frame) = (w as f32 / h.max(1) as f32, r.width() / r.height().max(1.0));
+    let uv = if img > frame {
+        let u = frame / img;
+        Rect::from_min_max(egui::pos2((1.0 - u) / 2.0, 0.0), egui::pos2((1.0 + u) / 2.0, 1.0))
+    } else {
+        let v = img / frame;
+        Rect::from_min_max(egui::pos2(0.0, (1.0 - v) / 2.0), egui::pos2(1.0, (1.0 + v) / 2.0))
+    };
+    p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(radius), Color32::WHITE.gamma_multiply(pic.opacity)).with_texture(tex.id(), uv));
+    p.rect_stroke(r, CornerRadius::same(radius), Stroke::new(1.0, alpha(Color32::WHITE, 22)), StrokeKind::Inside);
+}
+
+fn mix_hue(a: Color32, b: Color32) -> Color32 {
+    crate::theme::mix(a, b, 0.5)
+}
+
+pub fn progress(p: &Painter, r: Rect, frac: f32, ui: &Ui) {
+    let r2 = CornerRadius::same((r.height() / 2.0) as u8);
+    p.rect_filled(r, r2, alpha(Color32::WHITE, 30));
+    let mut f = r;
+    f.set_width(r.width() * frac.clamp(0.0, 1.0));
+    if f.width() > 0.5 {
+        p.rect_filled(f, r2, ui.p.accent);
+    }
+}
+
+pub fn chip(p: &Painter, pos: Pos2, text: &str, fill: Color32, fg: Color32, ui: &Ui) -> Rect {
+    let g = p.layout_no_wrap(text.to_string(), ui.font(10.5), fg);
+    let r = Rect::from_min_size(pos, g.size() + vec2(12.0, 6.0));
+    p.rect_filled(r, CornerRadius::same(5), fill);
+    p.galley(r.min + vec2(6.0, 3.0), g, fg);
+    r
+}
+
+pub fn icon(p: &Painter, c: Pos2, s: f32, which: Icon, col: Color32) {
+    let st = Stroke::new(1.7, col);
+    let h = s / 2.0;
+    match which {
+        Icon::Tv => {
+            let r = Rect::from_center_size(c - vec2(0.0, s * 0.06), vec2(s, s * 0.68));
+            p.rect_stroke(r, CornerRadius::same(3), st, StrokeKind::Middle);
+            p.line_segment([pos2(c.x - s * 0.22, r.bottom() + s * 0.16), pos2(c.x + s * 0.22, r.bottom() + s * 0.16)], st);
+        }
+        Icon::Guide => {
+            for (i, w) in [0.55f32, 0.95, 0.75].iter().enumerate() {
+                let y = c.y - h * 0.6 + i as f32 * h * 0.6;
+                p.line_segment([pos2(c.x - h, y), pos2(c.x - h + s * 0.14, y)], Stroke::new(2.2, col));
+                p.line_segment([pos2(c.x - h + s * 0.26, y), pos2(c.x - h + s * w, y)], st);
+            }
+        }
+        Icon::Movie => {
+            let r = Rect::from_center_size(c, vec2(s * 0.95, s * 0.72));
+            p.rect_stroke(r, CornerRadius::same(3), st, StrokeKind::Middle);
+            let tri = vec![pos2(c.x - s * 0.13, c.y - s * 0.17), pos2(c.x + s * 0.2, c.y), pos2(c.x - s * 0.13, c.y + s * 0.17)];
+            p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+        }
+        Icon::Shows => {
+            for k in 0..3 {
+                let o = k as f32 * s * 0.13;
+                let r = Rect::from_center_size(c + vec2(o - s * 0.13, s * 0.1 - o), vec2(s * 0.7, s * 0.5));
+                if k == 2 {
+                    p.rect_filled(r, CornerRadius::same(3), alpha(col, 60));
+                }
+                p.rect_stroke(r, CornerRadius::same(3), st, StrokeKind::Middle);
+            }
+        }
+        Icon::Search => {
+            p.circle_stroke(c - vec2(s * 0.08, s * 0.08), s * 0.32, st);
+            p.line_segment([c + vec2(s * 0.16, s * 0.16), c + vec2(s * 0.42, s * 0.42)], Stroke::new(2.2, col));
+        }
+        Icon::Record => {
+            p.circle_stroke(c, s * 0.44, st);
+            p.circle_filled(c, s * 0.22, col);
+        }
+        Icon::Settings => {
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([c + d * s * 0.3, c + d * s * 0.47], Stroke::new(2.6, col));
+            }
+            p.circle_stroke(c, s * 0.3, st);
+            p.circle_stroke(c, s * 0.11, st);
+        }
+        Icon::Star => {
+            let mut pts = vec![];
+            for k in 0..10 {
+                let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+                let rr = if k % 2 == 0 { h } else { h * 0.45 };
+                pts.push(c + vec2(a.cos(), a.sin()) * rr);
+            }
+            // non-convex: draw as fan of triangles around centre
+            for k in 0..10 {
+                p.add(Shape::convex_polygon(vec![c, pts[k], pts[(k + 1) % 10]], col, Stroke::NONE));
+            }
+        }
+        Icon::Play => {
+            let tri = vec![pos2(c.x - s * 0.28, c.y - s * 0.38), pos2(c.x + s * 0.4, c.y), pos2(c.x - s * 0.28, c.y + s * 0.38)];
+            p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+        }
+        Icon::Bell => {
+            let r = Rect::from_center_size(c - vec2(0.0, s * 0.05), vec2(s * 0.6, s * 0.62));
+            p.rect_stroke(r, CornerRadius { nw: 9, ne: 9, sw: 1, se: 1 }, st, StrokeKind::Middle);
+            p.line_segment([pos2(c.x - s * 0.42, r.bottom()), pos2(c.x + s * 0.42, r.bottom())], st);
+            p.circle_filled(pos2(c.x, r.bottom() + s * 0.14), s * 0.08, col);
+        }
+        Icon::Lock => {
+            let r = Rect::from_center_size(c + vec2(0.0, s * 0.14), vec2(s * 0.7, s * 0.5));
+            p.rect_filled(r, CornerRadius::same(2), col);
+            p.circle_stroke(pos2(c.x, r.top()), s * 0.22, st);
+        }
+        Icon::History => {
+            p.circle_stroke(c, s * 0.42, st);
+            p.line_segment([c, c - vec2(0.0, s * 0.26)], st);
+            p.line_segment([c, c + vec2(s * 0.2, 0.0)], st);
+        }
+        Icon::List => {
+            for i in 0..3 {
+                let y = c.y - h * 0.6 + i as f32 * h * 0.6;
+                p.line_segment([pos2(c.x - h, y), pos2(c.x + h, y)], st);
+            }
+        }
+        Icon::Back => {
+            p.line_segment([c + vec2(s * 0.15, -s * 0.35), c + vec2(-s * 0.2, 0.0)], Stroke::new(2.2, col));
+            p.line_segment([c + vec2(-s * 0.2, 0.0), c + vec2(s * 0.15, s * 0.35)], Stroke::new(2.2, col));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RingTarget {
+    rect: Rect,
+    radius: f32,
+    clip: Rect,
+}
+
+fn ring_id() -> egui::Id {
+    egui::Id::unique("focus_ring_target")
+}
+
+/// The remote-control focus ring: marks `r` as focused this frame. The ring itself is drawn once
+/// per frame by `FocusRing::paint`, which glides it from the previous item to this one.
+pub fn focus_ring(p: &Painter, r: Rect, radius: f32, _t: &Ui) {
+    let target = RingTarget { rect: r, radius, clip: p.clip_rect() };
+    p.ctx().data_mut(|d| d.insert_temp(ring_id(), Some(target)));
+}
+
+/// The gliding focus ring (one per app).
+#[derive(Default)]
+pub struct FocusRing {
+    cur: Option<(Rect, f32)>,
+    clip: Option<Rect>,
+    last: f64,
+}
+
+impl FocusRing {
+    /// Draw the ring above everything, easing towards this frame's focused item (≈120 ms).
+    pub fn paint(&mut self, ctx: &egui::Context, t: &Ui) {
+        let now = ctx.input(|i| i.time);
+        let dt = (now - self.last).clamp(0.0, 0.1) as f32;
+        self.last = now;
+        let Some(tg) = ctx.data_mut(|d| d.remove_temp::<Option<RingTarget>>(ring_id())).flatten() else {
+            self.cur = None;
+            return;
+        };
+        let k = 1.0 - (-dt * 26.0).exp();
+        let (rect, radius) = match self.cur {
+            // Far jumps (another screen or panel) appear in place instead of flying across.
+            Some((c, cr)) if (c.center() - tg.rect.center()).length() < 700.0 && dt > 0.0 => {
+                let lerp = |a: f32, b: f32| a + (b - a) * k;
+                let r = Rect::from_min_max(egui::pos2(lerp(c.min.x, tg.rect.min.x), lerp(c.min.y, tg.rect.min.y)), egui::pos2(lerp(c.max.x, tg.rect.max.x), lerp(c.max.y, tg.rect.max.y)));
+                (r, lerp(cr, tg.radius))
+            }
+            _ => (tg.rect, tg.radius),
+        };
+        let settled = (rect.min - tg.rect.min).length() < 0.5 && (rect.max - tg.rect.max).length() < 0.5;
+        self.cur = Some(if settled { (tg.rect, tg.radius) } else { (rect, radius) });
+        if !settled {
+            ctx.request_repaint();
+        }
+        // While gliding between panels, allow both panels' areas.
+        let clip = if settled { tg.clip } else { self.clip.map_or(tg.clip, |c| c.union(tg.clip)) };
+        if settled {
+            self.clip = Some(tg.clip);
+        }
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, ring_id())).with_clip_rect(clip.expand(6.0));
+        let r = rect.expand(3.0);
+        p.rect_stroke(r, CornerRadius::same((radius + 3.0).min(255.0) as u8), Stroke::new(2.5, t.p.accent_light), egui::StrokeKind::Outside);
+    }
+}
+
+/// Clickable row area with hover/selected background. Returns the response.
+/// Not keyboard-focusable: the remote moves its own focus (see nav.rs).
+pub fn row(ui: &mut egui::Ui, h: f32, selected: bool, t: &Ui) -> (egui::Response, Rect) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::CLICK);
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(r, CornerRadius::same(8), t.sel_strong);
+        p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, h - 16.0)), CornerRadius::same(2), t.p.accent_light);
+    } else if resp.hovered() {
+        p.rect_filled(r, CornerRadius::same(8), t.hover);
+    }
+    (resp, r)
+}
+
+/// Text truncated with an ellipsis to fit `width`.
+pub fn fit(p: &Painter, text: &str, font: egui::FontId, col: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, col);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    p.layout_job(job)
+}
+
+pub fn fit_rows(p: &Painter, text: &str, font: egui::FontId, col: Color32, width: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, col, width.max(1.0));
+    job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: rows, break_anywhere: false, overflow_character: Some('…') };
+    p.layout_job(job)
+}
