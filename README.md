@@ -31,8 +31,8 @@ A release has to be a public GitHub release of this repo:
 - Assets named `LumenTV.apk` and `LumenTV.apk.sha256` (the SHA-256 hex of that APK).
 
 ```sh
-shasum -a 256 dist/LumenTV.apk | awk '{print $1}' > dist/LumenTV.apk.sha256
-gh release create v1.2 dist/LumenTV.apk dist/LumenTV.apk.sha256 --title "1.2" --notes "Update."
+sh android/build-apk.sh
+sh android/publish.sh   # pushes main, writes the checksum, creates release v<versionName>
 ```
 
 The app accepts the file only from `https://github.com/MrMooreUK/lumen-tv/releases/download/…` and checks the checksum before installing.
