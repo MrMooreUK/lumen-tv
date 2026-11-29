@@ -10,6 +10,7 @@ static DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 /// Remember the app's private folder and its shared (external) app folder.
 #[cfg(target_os = "android")]
 pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
+    crate::video::set_activity(app.activity_as_ptr() as usize);
     let internal = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
     let external = app.external_data_path().unwrap_or_else(|| internal.clone());
     let _ = DIRS.set((internal, external));
@@ -58,9 +59,9 @@ pub fn backup_file() -> PathBuf {
 /// Hand a stream to the TV's video player app (same as the original's "Use external player"):
 /// an ACTION_VIEW intent with the stream address and its type. `packages` are tried in order
 /// (opening a player directly skips Android's "Open with" chooser); if none is installed, or the
-/// list is empty, the TV picks or asks.
+/// list is empty and `any` is set, the TV picks or asks.
 #[cfg(target_os = "android")]
-pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages: &[&str]) -> Result<String, String> {
+pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages: &[&str], any: bool) -> Result<String, String> {
     use jni::objects::{JObject, JValue};
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
@@ -107,10 +108,11 @@ pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages
             return Ok(player_name(p).to_string());
         }
     }
-    if try_open(None, mime) || try_open(None, "video/*") {
+    // `any`: no particular app was chosen, so let the TV pick or ask.
+    if any && (try_open(None, mime) || try_open(None, "video/*")) {
         return Ok("the TV's player".to_string());
     }
-    Err("No video player app found. Install Just Player or VLC (both free) from the Google Play Store on your TV, then try again.".into())
+    Err("That player app is not installed on this TV.".into())
 }
 
 #[cfg(target_os = "android")]
@@ -124,7 +126,7 @@ fn player_name(pkg: &str) -> &'static str {
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn open_video(_url: &str, _title: &str, _ua: Option<&str>, _mime: &str, _packages: &[&str]) -> Result<String, String> {
+pub fn open_video(_url: &str, _title: &str, _ua: Option<&str>, _mime: &str, _packages: &[&str], _any: bool) -> Result<String, String> {
     Err("Video plays on the TV.".into())
 }
 

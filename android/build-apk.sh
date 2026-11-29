@@ -33,8 +33,36 @@ export AR_armv7_linux_androideabi="$TC/llvm-ar"
 
 OUT=target/apk
 mkdir -p "$OUT/javac" "$OUT/lib/arm64-v8a" "$OUT/lib/armeabi-v7a" dist
-javac --release 8 -classpath "$JAR" -d "$OUT/javac" android/java/tv/lumen/player/InstallResult.java
-"$BT/d8" --lib "$JAR" --output "$OUT" "$OUT/javac/tv/lumen/player/InstallResult.class"
+# The video engine (AndroidX Media3 ExoPlayer, open source) and its helpers, pinned with checksums.
+python3 -I android/fetch-libs.py
+mkdir -p "$OUT/jars" "$OUT/rules"
+CP="$JAR"
+PROGRAM=""
+for lib in android/libs/*.aar android/libs/*.jar; do
+  name=$(basename "$lib")
+  case "$lib" in
+    *.aar)
+      unzip -o -q "$lib" classes.jar -d "$OUT/jars/tmp"
+      mv "$OUT/jars/tmp/classes.jar" "$OUT/jars/${name%.aar}.jar"
+      unzip -o -q -p "$lib" proguard.txt > "$OUT/rules/${name%.aar}.pro" 2>/dev/null || true
+      # Native parts (the FFmpeg sound decoders) for the two ARM kinds of TV.
+      for abi in arm64-v8a armeabi-v7a; do
+        unzip -o -q -j "$lib" "jni/$abi/*.so" -d "$OUT/lib/$abi" 2>/dev/null || true
+      done
+      jar="$OUT/jars/${name%.aar}.jar";;
+    *) jar="$lib";;
+  esac
+  CP="$CP:$jar"
+  PROGRAM="$PROGRAM $jar"
+done
+# Small Java helpers: the update installer's result receiver and the built-in video player.
+javac --release 8 -classpath "$CP" -d "$OUT/javac" android/java/tv/lumen/player/*.java
+(cd "$OUT/javac" && jar cf ../app-classes.jar tv)
+# R8 keeps only the parts of the engine the player uses (and the consumer rules each library ships).
+RULES=""
+for r in "$OUT"/rules/*.pro; do [ -s "$r" ] && RULES="$RULES --pg-conf $r"; done
+java -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 --release --min-api 24 --lib "$JAR" \
+  --output "$OUT" --pg-conf android/keep.pro $RULES "$OUT/app-classes.jar" $PROGRAM
 
 cargo build --release --lib --target aarch64-linux-android
 cargo build --release --lib --target armv7-linux-androideabi
@@ -43,7 +71,7 @@ cargo build --release --lib --target armv7-linux-androideabi
 "$TC/llvm-strip" -o "$OUT/lib/armeabi-v7a/liblumen_tv.so" target/armv7-linux-androideabi/release/liblumen_tv.so
 
 "$BT/aapt" package -f -M android/AndroidManifest.xml -S android/res -I "$JAR" -F "$OUT/unsigned.apk"
-(cd "$OUT" && "$BT/aapt" add unsigned.apk classes.dex lib/arm64-v8a/liblumen_tv.so lib/armeabi-v7a/liblumen_tv.so >/dev/null)
+(cd "$OUT" && "$BT/aapt" add unsigned.apk classes*.dex lib/arm64-v8a/*.so lib/armeabi-v7a/*.so >/dev/null)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 # Sideloading only needs a self-made signing key; it is created once and reused so updates install over the top.

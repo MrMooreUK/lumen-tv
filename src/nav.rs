@@ -495,6 +495,10 @@ impl App {
                 self.pin_btn(b, now);
                 continue;
             }
+            if self.playing.is_some() {
+                self.player_btn(b, now);
+                continue;
+            }
             self.zone_btn(b, now, ctx);
         }
     }

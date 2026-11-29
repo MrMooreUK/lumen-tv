@@ -1,17 +1,17 @@
 //! Playback and recording.
 //!
-//! Streams play in the TV's own video player app, which decodes with the TV's hardware decoder
-//! (the original's "Use external player" path). To start as fast as possible the app opens the
-//! chosen player directly (no "Open with" chooser) and tells it the stream type up front, so it
-//! does not have to probe the stream first.
+//! Streams normally play in the built-in player (video.rs, player_ui.rs). This file also keeps the
+//! optional hand-off to another player app on the TV (the original's "Use external player"): the
+//! app is opened directly (no "Open with" chooser) and told the stream type up front.
 
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-/// Settings → Player choices (index stored in `Settings::player`).
-pub const PLAYERS: [&str; 5] = ["Automatic (fastest installed)", "Just Player", "MX Player", "VLC", "Ask every time"];
+/// Settings → Player choices (index stored in `Settings::player`). 0 is the built-in player
+/// (src/video.rs); the rest hand the stream to another app on the TV.
+pub const PLAYERS: [&str; 5] = ["Built-in player (fastest)", "Just Player", "MX Player", "VLC", "Ask every time"];
 
 /// Android package names, in the order "Automatic" tries them: Just Player (ExoPlayer, quickest to
 /// start HLS/TS), MX Player, VLC.
@@ -46,7 +46,7 @@ pub fn mime_for(url: &str) -> &'static str {
 
 /// Open the stream in the TV's player app. Returns the name of the app used.
 pub fn play(url: &str, title: &str, ua: Option<&str>, choice: usize) -> Result<String, String> {
-    crate::platform::open_video(url, title, ua, mime_for(url), &candidates(choice))
+    crate::platform::open_video(url, title, ua, mime_for(url), &candidates(choice), matches!(choice, 0 | 4))
 }
 
 pub struct RecHandle {

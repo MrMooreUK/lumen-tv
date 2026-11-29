@@ -588,8 +588,77 @@
   {
    "name": "native audio decoder",
    "group": "player",
-   "value": "ffmpeg audio decode (external player used instead)",
+   "value": "ExoPlayer FFmpeg audio extension (built-in player uses Media3 ExoPlayer 1.5.1)",
    "source": "libffmpegJNI.so 0x29e6c ffmpegDecode (ev_e8db2cb1), 0x29d8c ffmpegInitialize (ev_02855248)"
+  },
+  {
+   "name": "film start buffer (original bufferForPlaybackMs)",
+   "group": "player",
+   "value": 2500,
+   "unit": "ms",
+   "source": "p137/C4081.C4083 -> new C4133(..., 50000, 50000, 2500, 5000, ...) (ev_2a02a5bb)"
+  },
+  {
+   "name": "live channel start buffer (faster than original)",
+   "group": "player",
+   "value": 1000,
+   "unit": "ms",
+   "estimated": true
+  },
+  {
+   "name": "player buffer ahead (min)",
+   "group": "player",
+   "value": 50000,
+   "unit": "ms",
+   "source": "p137/C4081.C4083 -> new C4133 minBufferMs (ev_2a02a5bb)"
+  },
+  {
+   "name": "player buffer ahead (max)",
+   "group": "player",
+   "value": 50000,
+   "unit": "ms",
+   "source": "p137/C4081.C4083 -> new C4133 maxBufferMs (ev_2a02a5bb)"
+  },
+  {
+   "name": "player restart buffer after stall",
+   "group": "player",
+   "value": 5000,
+   "unit": "ms",
+   "source": "p137/C4081.C4083 -> new C4133 bufferForPlaybackAfterRebufferMs (ev_2a02a5bb)"
+  },
+  {
+   "name": "player allocator piece",
+   "group": "player",
+   "value": 65536,
+   "unit": "bytes",
+   "source": "p137/C4081.C4083 -> new C4850(true, 65536)"
+  },
+  {
+   "name": "stream connect / read timeout",
+   "group": "player",
+   "value": 8,
+   "unit": "s",
+   "source": "com/google/android/exoplayer2/upstream/C1121 builder f5184 = 8000, f5185 = 8000"
+  },
+  {
+   "name": "FFmpeg sound decoders",
+   "group": "player",
+   "value": "aac,ac3,dca,eac3,mlp,mp3,truehd",
+   "source": "libffmpegJNI.so .dynstr ff_*_decoder (ev_744a4741); ffmpegInitialize 0x29e6c (ev_7f6128ac), decodePacket 0x2a248 (ev_99466c2b)"
+  },
+  {
+   "name": "info banner time",
+   "group": "player",
+   "value": 5,
+   "unit": "s",
+   "estimated": true
+  },
+  {
+   "name": "seek jump (Left / Right)",
+   "group": "player",
+   "value": 10,
+   "unit": "s",
+   "estimated": true
   },
   {
    "name": "channel row logo scale",

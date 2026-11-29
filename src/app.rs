@@ -72,6 +72,19 @@ pub struct Forms {
     pub pin_new: String,
 }
 
+/// What the built-in player is showing.
+pub struct Playback {
+    pub title: String,
+    pub url: String,
+    pub ua: Option<String>,
+    /// Live channel being watched (None for films, episodes, catch-up and recordings).
+    pub channel: Option<usize>,
+    pub started: f64,
+    /// Info banner shown until this time.
+    pub banner_until: f64,
+    pub status: crate::video::Status,
+}
+
 pub struct App {
     pub s: Saved,
     pub t: theme::Ui,
@@ -85,6 +98,10 @@ pub struct App {
     pub sel: Option<usize>,
     pub query: String,
     pub toasts: Vec<Toast>,
+    /// Built-in player on screen (see player_ui.rs).
+    pub playing: Option<Playback>,
+    /// Channel list the player's Up / Down step through.
+    pub zap: Vec<usize>,
     pub now: i64,
     pub guide_t0: i64,
     pub guide_cat: Cat,
@@ -167,6 +184,8 @@ impl App {
             sel: None,
             query: String::new(),
             toasts: vec![],
+            playing: None,
+            zap: vec![],
             now,
             guide_t0: now - now.rem_euclid(1800),
             guide_cat: Cat::All,
@@ -399,6 +418,14 @@ impl App {
         let c = self.lib.channels[i].clone();
         self.play_url(&c.url.clone(), &c.name, c.user_agent.clone(), now);
         if c.kind == Kind::Live {
+            if let Some(p) = self.playing.as_mut() {
+                p.channel = Some(i);
+            }
+            // Up / Down in the player step through the list this channel was picked from.
+            if !self.zap.contains(&i) {
+                let list = self.cat_list(self.cat);
+                self.zap = if list.contains(&i) { list } else { self.lib.live.clone() };
+            }
             self.s.history.retain(|k| k != &c.key);
             self.s.history.insert(0, c.key.clone());
             self.s.history.truncate(self.s.settings.recent_count);
@@ -418,10 +445,26 @@ impl App {
         }
         let ua = ua.or_else(|| (!self.s.settings.user_agent.is_empty()).then(|| self.s.settings.user_agent.clone()));
         let url = url.split("#vod").next().unwrap_or(url).to_string();
-        match player::play(&url, title, ua.as_deref(), self.s.settings.player) {
-            Ok(p) => self.toast(format!("Opening {} in {}", title, p), now),
-            Err(e) => self.toasts.push(Toast { text: e, until: now + 8.0, action: None }),
+        // Settings → Player app 0 (default): the built-in player, hardware decoding, nothing else
+        // to install. Another app is used only if chosen and actually installed on the TV.
+        let choice = self.s.settings.player;
+        if choice != 0 || !crate::video::AVAILABLE {
+            match player::play(&url, title, ua.as_deref(), choice) {
+                Ok(p) => return self.toast(format!("Opening {} in {}", title, p), now),
+                Err(e) if !crate::video::AVAILABLE => return self.toasts.push(Toast { text: e, until: now + 8.0, action: None }),
+                Err(_) => {}
+            }
         }
+        crate::video::open(&url, ua.as_deref());
+        self.playing = Some(Playback {
+            title: title.to_string(),
+            url,
+            ua,
+            channel: None,
+            started: now,
+            banner_until: now + crate::player_ui::BANNER_S,
+            status: Default::default(),
+        });
     }
 
     pub fn remind(&mut self, ch: usize, start: i64, stop: i64, title: &str, now: f64) {
@@ -814,6 +857,12 @@ impl eframe::App for App {
         self.page_wrap(&ctx);
         self.phone_poll(&ctx);
         let t = self.t;
+        if self.playing.is_some() {
+            // Watching: the video fills the screen; menus, PIN pad and messages still show on top.
+            egui::CentralPanel::no_frame().show(ui, |ui| self.player_screen(ui));
+            self.overlays(&ctx);
+            self.nav.fire = None;
+        } else {
         egui::Panel::left("rail")
             .exact_size(84.0)
             .resizable(false)
@@ -854,6 +903,7 @@ impl eframe::App for App {
         let t = self.t;
         self.ring.paint(&ctx, &t);
         self.nav.fire = None;
+        }
         }
 
         // Keep the clock and progress bars moving without burning CPU.

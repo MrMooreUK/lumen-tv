@@ -156,10 +156,42 @@ Default theme: Blue (**estimated**). Accent 30 % = alpha 0x30, 60 % = alpha 0x60
 ## Player
 
 * Playback speeds 0.25x, 0.5x, 0.75x, Normal, 1.25x, 1.5x, 2x (array 0x7f030000).
-* Streams open in a player app on the TV, like the original's "Use external player": Settings → Player app =
-  Automatic (tries Just Player, then MX Player, then VLC), one of those, or "Ask every time". The app is opened
-  directly (no chooser) and told the stream type (`player::mime_for`: HLS, DASH, MPEG-TS, MP4, MKV) so it can
-  pick its hardware decoder without probing first — the quickest start the TV allows.
+* **Built-in player (default).** The original plays inside the app on ExoPlayer: it ships
+  `libffmpegJNI.so`, ExoPlayer's FFmpeg audio extension (`ffmpegDecode` 0x29e6c, `ffmpegInitialize` 0x29d8c).
+  Lumen TV does the same with AndroidX Media3 ExoPlayer 1.5.1 (open source; `android/java/.../VideoPlayer.java`,
+  fetched and checksum-pinned by `android/fetch-libs.py`, shrunk by R8 to ~1.2 MB of code). It plays live MPEG-TS
+  over HTTP, HLS (TS and fMP4), MP4 and MKV on the TV's hardware decoders. Frames go into a SurfaceTexture that
+  `src/video.rs` draws full screen inside the UI with one shader (no frame copies, no second window), so the
+  banner, menus and PIN prompt draw over live video.
+  * Original's engine (decompiled): ExoPlayer 2 (`com.google.android.exoplayer2`, 380 classes). Its builder
+    `p137/C4081.C4083` makes the load control `p137/C4133` with `new C4850(true, 65536)` (64 KB allocator) and
+    `(minBufferMs 50000, maxBufferMs 50000, bufferForPlaybackMs 2500, bufferForPlaybackAfterRebufferMs 5000)`,
+    and no other code replaces it. Live speed correction `C4130(0.97, 1.03, 1000 ms, …, 20 ms, 500 ms, 0.999)`
+    = library defaults. HTTP source `upstream/C1121` builder: connect 8000 ms, read 8000 ms.
+  * Lumen TV uses the same: 64 KB allocator, 50 s ahead, 5 s after a stall, 8 s connect / read timeouts.
+    Films, episodes and recordings wait for the original's 2.5 s before the first picture
+    (`VideoPlayer.isFilm`: Xtream `/movie/` and `/series/` addresses, local files, .mp4/.mkv/.avi/.mov). One
+    deliberate change for the faster zapping the person asked for: live channels start after 1 s.
+  * Sound decoders: the original ships `libffmpegJNI.so`, ExoPlayer's FFmpeg extension, loaded by the renderer
+    factory `p137/C4138` ("Loaded FfmpegAudioRenderer"). Its decoders (`.dynstr`): aac, ac3, dca (DTS), eac3, mlp,
+    mp3, truehd. `ffmpegInitialize` (0x29e6c) finds the decoder by name (logs "Codec not found." otherwise) and
+    builds a context; `decodePacket` (0x2a248) sends a packet, receives every frame and converts each with
+    swresample to the output layout / rate / sample format (errors: "Output buffer size (%d) too small…",
+    "Expected no samples remaining after resampling…"). Lumen TV bundles the same open-source extension
+    (Jellyfin's Media3 build, arm64 + armv7) with extension mode ON: the TV's chips decode first, FFmpeg takes
+    over when a chip can't (so AC3 / E-AC3 / DTS channels have sound on every TV).
+  * Live TS from IPTV panels: non-IDR keyframes allowed and access units detected so channels start mid-stream.
+  * An address that is not plainly HLS but fails as a file is retried once as HLS. A live stream that falls
+    behind its window jumps back to the live edge instead of failing.
+  * Remote: channels from the TV list zap with Up / Down (wrapping, through the list they were opened from;
+    blocked channels still ask for the PIN), OK shows the banner (5 s), hold OK = channel options. Films,
+    episodes, catch-up and recordings: OK or Play/Pause pauses, Left / Right jump 10 s. Back closes.
+  * Errors show a card with the reason (offline, refused login / too many devices, removed channel, provider
+    busy, picture format the TV can't decode) and offer try again, other channels, or another player app.
+  * Home button stops playback (no sound in the background); coming back restarts the same stream.
+* Settings → Player can instead hand streams to a player app (Just Player, MX Player, VLC, or ask every time), like
+  the original's "Use external player". The app is opened directly and told the stream type
+  (`player::mime_for`) so it can pick its decoder without probing first.
 * Recording copies the stream to a file: direct streams byte for byte; HLS (`.m3u8`, most IPTV services) by
   following the playlist, taking the best quality and joining its pieces (byte ranges and fMP4 init pieces
   included). Stop is immediate. A recording still running when the app closed carries on when it next opens.

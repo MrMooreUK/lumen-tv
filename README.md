@@ -2,13 +2,13 @@
 
 IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes playlist. No channels are included.
 
-Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Streams open in Just Player, MX Player, or VLC on the TV. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
+Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Video plays in the app's own full-screen player. It runs Media3 ExoPlayer on the TV's hardware decoders, with channel zapping, an info banner, and pause and seek. Just Player, MX Player, or VLC can be chosen instead in Settings → Player. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
 
 `cargo run` opens a 960×540 preview window of the same screens for build checks. Video plays on the TV.
 
 ## Build the TV app
 
-Needs the Android SDK (build-tools 35, platform 35), NDK 27, a JDK, and Rust targets `aarch64-linux-android` and `armv7-linux-androideabi`.
+Needs the Android SDK (build-tools 35, platform 35), NDK 27, a JDK, Python 3, and Rust targets `aarch64-linux-android` and `armv7-linux-androideabi`. The first build downloads the video engine libraries listed in `android/libs.lock` into `android/libs/` and checks their checksums.
 
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi

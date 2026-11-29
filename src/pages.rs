@@ -680,7 +680,7 @@ impl App {
         let mut ask = None;
         let t = self.t;
         ui.label(
-            RichText::new("Channels play in a video player app on your TV, which uses the TV's hardware decoder. Just Player starts live streams fastest; MX Player and VLC also work. All are free on the Google Play Store.")
+            RichText::new("The built-in player decodes with the TV's own hardware video chip, so channels start fast and nothing else needs installing. You can instead hand streams to Just Player, MX Player or VLC if one is installed.")
                 .color(t.dim),
         );
         ui.add_space(10.0);
