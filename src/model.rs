@@ -1,7 +1,7 @@
 //! Core data: channels, programmes, the loaded library.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Kind {
@@ -38,6 +38,9 @@ pub struct Channel {
     pub hue: f32,
     /// Index into `Library::schedules`.
     pub sched: Option<usize>,
+    /// Number given in order (the playlist had no tvg-chno), so it can be renumbered once
+    /// repeated entries are removed.
+    pub auto_number: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +58,57 @@ pub struct Program {
 pub struct Group {
     pub name: String,
     pub channels: Vec<usize>,
+    /// Movies in the genre, or distinct shows (not episodes) for a series genre.
+    pub titles: usize,
+}
+
+/// "Show Name S01 E02" -> "Show Name".
+pub fn show_name(name: &str) -> String {
+    let b = name.as_bytes();
+    for i in 0..b.len() {
+        if (b[i] == b'S' || b[i] == b's') && i + 1 < b.len() && b[i + 1].is_ascii_digit() && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'-' || b[i - 1] == b'.') {
+            let t = name[..i].trim_end_matches([' ', '-', '.', '|']).trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    name.to_string()
+}
+
+/// Playlist group titles for films and series are several genres joined with `;`
+/// (`Drama;Thriller`, `Comedy;TV Comedy`). Each genre is its own category.
+/// A series tag `TV Drama` is the same genre as `Drama`. Live TV groups stay whole.
+pub fn genres(kind: Kind, group: &str) -> Vec<String> {
+    if kind == Kind::Live {
+        let name = group.trim();
+        return vec![if name.is_empty() { "Other".into() } else { name.to_string() }];
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let raw = group.trim();
+    let parts: Vec<&str> = if raw.is_empty() { vec!["Other"] } else { raw.split(';').collect() };
+    for part in parts {
+        let mut name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if kind == Kind::Series {
+            if let Some(rest) = name.strip_prefix("TV ").or_else(|| name.strip_prefix("tv ")) {
+                let rest = rest.trim();
+                if !rest.is_empty() {
+                    name = rest;
+                }
+            }
+        }
+        if seen.insert(name.to_lowercase()) {
+            out.push(name.to_string());
+        }
+    }
+    if out.is_empty() {
+        out.push("Other".into());
+    }
+    out
 }
 
 #[derive(Default)]
@@ -117,14 +171,43 @@ impl Library {
                     &mut self.series_groups
                 }
             };
-            let name = if c.group.is_empty() { "Other".to_string() } else { c.group.clone() };
-            let idx = *gi.entry((c.kind, name.clone())).or_insert_with(|| {
-                list.push(Group { name, channels: vec![] });
-                list.len() - 1
-            });
-            list[idx].channels.push(i);
+            let names = match c.kind {
+                Kind::Live => vec![if c.group.is_empty() { "Other".to_string() } else { c.group.clone() }],
+                kind => genres(kind, &c.group),
+            };
+            for name in names {
+                let idx = *gi.entry((c.kind, name.clone())).or_insert_with(|| {
+                    list.push(Group { name, channels: vec![], titles: 0 });
+                    list.len() - 1
+                });
+                list[idx].channels.push(i);
+            }
         }
+        for g in &mut self.movie_groups {
+            g.titles = g.channels.len();
+        }
+        for g in &mut self.groups {
+            g.titles = g.channels.len();
+        }
+        for g in &mut self.series_groups {
+            let mut shows = HashSet::new();
+            for &i in &g.channels {
+                shows.insert(show_name(&self.channels[i].name));
+            }
+            g.titles = shows.len();
+        }
+        sort_genres(&mut self.movie_groups);
+        sort_genres(&mut self.series_groups);
     }
+}
+
+/// Latest releases first, Other last, the rest A–Z.
+fn sort_genres(groups: &mut [Group]) {
+    groups.sort_by(|a, b| genre_rank(&a.name).cmp(&genre_rank(&b.name)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+}
+
+fn genre_rank(name: &str) -> u8 {
+    if name.starts_with("Latest") { 0 } else if name == "Other" { 2 } else { 1 }
 }
 
 /// Lower-case alphanumerics only, for loose name matching.
@@ -142,6 +225,57 @@ pub fn hue_of(s: &str) -> f32 {
         h = h.wrapping_mul(16777619);
     }
     (h % 360) as f32 / 360.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(name: &str, group: &str, kind: Kind) -> Channel {
+        Channel {
+            key: name.into(),
+            name: name.into(),
+            number: 0,
+            logo: None,
+            group: group.into(),
+            url: String::new(),
+            tvg_id: String::new(),
+            tvg_name: String::new(),
+            catchup: None,
+            user_agent: None,
+            playlist: 1,
+            kind,
+            hue: 0.0,
+            sched: None,
+            auto_number: false,
+        }
+    }
+
+    #[test]
+    fn genres_split_combined_titles() {
+        assert_eq!(genres(Kind::Movie, "Drama;Thriller"), vec!["Drama".to_string(), "Thriller".to_string()]);
+        assert_eq!(genres(Kind::Series, "Comedy;TV Comedy"), vec!["Comedy".to_string()]);
+        assert_eq!(genres(Kind::Series, "Reality;TV Latest Releases"), vec!["Reality".to_string(), "Latest Releases".to_string()]);
+        assert_eq!(genres(Kind::Movie, "TV Movie"), vec!["TV Movie".to_string()]);
+        assert_eq!(genres(Kind::Live, "News;Sport"), vec!["News;Sport".to_string()]);
+        assert_eq!(genres(Kind::Movie, "  "), vec!["Other".to_string()]);
+    }
+
+    #[test]
+    fn vod_categories_are_single_genres() {
+        let mut lib = Library::default();
+        lib.channels.push(ch("Harbour", "Drama;Thriller", Kind::Movie));
+        lib.channels.push(ch("North S01 E01", "Drama;TV Drama", Kind::Series));
+        lib.channels.push(ch("North S01 E02", "Drama;TV Drama", Kind::Series));
+        lib.channels.push(ch("Quiz S01 E01", "Reality;TV Latest Releases", Kind::Series));
+        lib.channels.push(ch("News", "News;Sport", Kind::Live));
+        lib.finish();
+        let movies: Vec<_> = lib.movie_groups.iter().map(|g| (g.name.as_str(), g.titles)).collect();
+        assert_eq!(movies, vec![("Drama", 1), ("Thriller", 1)]);
+        let shows: Vec<_> = lib.series_groups.iter().map(|g| (g.name.as_str(), g.titles)).collect();
+        assert_eq!(shows, vec![("Latest Releases", 1), ("Drama", 1), ("Reality", 1)]);
+        assert_eq!(lib.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["News;Sport"]);
+    }
 }
 
 pub fn initials(name: &str) -> String {

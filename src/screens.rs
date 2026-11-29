@@ -833,7 +833,7 @@ impl App {
         let (title, all_name) = if kind == Kind::Movie { ("Movies", "All movies") } else { ("TV Shows", "All TV shows") };
         let body = self.header(ui, area, title, &format!("{} title{}", items.len(), if items.len() == 1 { "" } else { "s" }));
         let groups: Vec<(String, usize)> =
-            (if kind == Kind::Movie { &self.lib.movie_groups } else { &self.lib.series_groups }).iter().map(|g| (g.name.clone(), g.channels.len())).collect();
+            (if kind == Kind::Movie { &self.lib.movie_groups } else { &self.lib.series_groups }).iter().map(|g| (g.name.clone(), g.titles)).collect();
         let ring = self.nav.show_focus();
         if items.is_empty() && self.nav.zone == Zone::VodGrid {
             self.nav.zone = Zone::VodCats;
@@ -932,7 +932,9 @@ impl App {
                         let c = &self.lib.channels[ci];
                         widgets::poster(p, r, self.art.get(c.logo.as_deref()), c.hue, &initials(name), 34.0, 12);
                         widgets::gradient_rounded(p, Rect::from_min_max(pos2(r.left(), r.bottom() - 80.0), r.max), 12.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 150), alpha(Color32::BLACK, 150));
-                        p.text(pos2(r.left() + 12.0, r.bottom() - 14.0), Align2::LEFT_BOTTOM, &c.group, t.font(10.5), alpha(Color32::WHITE, 200));
+                        let tag = genre_line(kind, &c.group, self.vod_cat.and_then(|i| groups.get(i).map(|(n, _)| n.as_str())));
+                        let gtag = widgets::fit(p, &tag, t.font(10.5), alpha(Color32::WHITE, 200), r.width() - 24.0);
+                        p.galley(pos2(r.left() + 12.0, r.bottom() - 14.0 - gtag.size().y), gtag, alpha(Color32::WHITE, 200));
                         if ring && gz && k == focus {
                             widgets::focus_ring(p, r, 12.0, &t);
                         } else if self.vod_sel == Some(ci) {
@@ -1006,7 +1008,8 @@ impl App {
         widgets::poster(ui.painter(), pr, self.art.get_fade(c.logo.as_deref(), crate::art::FADE_DETAIL_S), c.hue, &initials(&title), 44.0, 14);
         ui.add_space(12.0);
         ui.label(RichText::new(&title).size(21.0 * t.scale).strong());
-        ui.label(RichText::new(if kind == Kind::Series { format!("{}  ·  {} episode{}", c.group, eps.len(), if eps.len() == 1 { "" } else { "s" }) } else { c.group.clone() }).color(t.dim));
+        let tags = crate::model::genres(kind, &c.group).join(" · ");
+        ui.label(RichText::new(if kind == Kind::Series { format!("{tags}  ·  {} episode{}", eps.len(), if eps.len() == 1 { "" } else { "s" }) } else { tags }).color(t.dim));
         ui.add_space(10.0);
         // Remote order: Play, My list, then each episode.
         let ring = self.nav.show_focus() && self.nav.zone == Zone::VodDetail;
@@ -1284,14 +1287,13 @@ impl App {
 
 /// "Show Name S01 E02" -> "Show Name".
 pub fn show_name(name: &str) -> String {
-    let b = name.as_bytes();
-    for i in 0..b.len() {
-        if (b[i] == b'S' || b[i] == b's') && i + 1 < b.len() && b[i + 1].is_ascii_digit() && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'-' || b[i - 1] == b'.') {
-            let t = name[..i].trim_end_matches([' ', '-', '.', '|']).trim();
-            if !t.is_empty() {
-                return t.to_string();
-            }
-        }
+    crate::model::show_name(name)
+}
+
+/// Genre printed on a poster. The open category wins; otherwise the first genre, so the line fits the card.
+fn genre_line(kind: Kind, group: &str, selected: Option<&str>) -> String {
+    if let Some(name) = selected {
+        return name.to_string();
     }
-    name.to_string()
+    crate::model::genres(kind, group).into_iter().next().unwrap_or_default()
 }

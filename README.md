@@ -4,7 +4,7 @@ IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes 
 
 Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Streams open in Just Player, MX Player, or VLC on the TV. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
 
-The desktop binary is a 960×540 preview of the same screens (`cargo run`). Video plays on the TV.
+`cargo run` opens a 960×540 preview window of the same screens for build checks. Video plays on the TV.
 
 ## Build the TV app
 

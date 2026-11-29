@@ -81,6 +81,7 @@ impl App {
         let title = m.title.clone();
         let items: Vec<String> = m.items.iter().map(|x| x.0.clone()).collect();
         let idx = m.idx;
+        let check = m.check;
         let mut pick = None;
         let resp = egui::Modal::new(egui::Id::unique("options")).show(ctx, |ui| {
             ui.set_width(340.0);
@@ -90,6 +91,13 @@ impl App {
             for (k, label) in items.iter().enumerate() {
                 let (resp, r) = widgets::row(ui, 40.0, k == idx && ring, &t);
                 ui.painter().text(egui::pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, label, t.font(14.0), t.text);
+                if check == Some(k) {
+                    // Tick for the current value (drawn: the TV font has no tick character).
+                    let c = egui::pos2(r.right() - 22.0, r.center().y);
+                    let st = egui::Stroke::new(2.2, t.p.accent_light);
+                    ui.painter().line_segment([c + egui::vec2(-6.0, 0.0), c + egui::vec2(-2.0, 4.5)], st);
+                    ui.painter().line_segment([c + egui::vec2(-2.0, 4.5), c + egui::vec2(6.0, -5.0)], st);
+                }
                 if k == idx && ring {
                     widgets::focus_ring(ui.painter(), r, 8.0, &t);
                 }
@@ -167,7 +175,16 @@ impl App {
         let mut done = false;
         raw.events.retain(|ev| match ev {
             egui::Event::Text(s) => {
-                o.text.push_str(s);
+                if o.target == crate::nav::OskTarget::PinNew {
+                    // PINs: digits only, at most 4.
+                    for c in s.chars().filter(|c| c.is_ascii_digit()) {
+                        if o.text.chars().count() < 4 {
+                            o.text.push(c);
+                        }
+                    }
+                } else {
+                    o.text.push_str(s);
+                }
                 false
             }
             egui::Event::Key { key: egui::Key::Backspace, pressed, .. } => {

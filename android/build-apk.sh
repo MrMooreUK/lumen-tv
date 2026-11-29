@@ -10,7 +10,8 @@ SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/27.2.12479018}"
 BT="$SDK/build-tools/35.0.0"
 JAR="$SDK/platforms/android-35/android.jar"
-TC="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+# The NDK's compilers for whatever computer builds the app (one prebuilt folder per build host).
+TC="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 PASS_FILE="android/keystore.pass"

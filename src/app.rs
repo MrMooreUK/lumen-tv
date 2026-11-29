@@ -25,11 +25,11 @@ pub enum Screen {
 }
 
 pub const NAV: [(Screen, Icon, &str); 7] = [
+    (Screen::Search, Icon::Search, "Search"),
     (Screen::Tv, Icon::Tv, "TV"),
     (Screen::Guide, Icon::Guide, "Guide"),
     (Screen::Movies, Icon::Movie, "Movies"),
     (Screen::Shows, Icon::Shows, "Shows"),
-    (Screen::Search, Icon::Search, "Search"),
     (Screen::Recordings, Icon::Record, "Library"),
     (Screen::Settings, Icon::Settings, "Settings"),
 ];

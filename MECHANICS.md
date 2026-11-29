@@ -15,8 +15,8 @@ Every value below names where it was read. Values marked **estimated** were look
 * **Native code** (`libffmpegJNI.so`, ARM64) was opened with core_target_open and read with
   native_function_pseudocode: `Java_…FfmpegAudioDecoder_ffmpegDecode` @ **0x29e6c** (ev_e8db2cb1) and
   `…_ffmpegInitialize` @ **0x29d8c** (ev_02855248); JNI name list ev_8c147de3. These are only the
-  ExoPlayer ffmpeg *audio* decoder, with no app rules. The desktop build hands playback to mpv/IINA/VLC,
-  which carry their own ffmpeg, so nothing from them is reimplemented.
+  ExoPlayer ffmpeg *audio* decoder, with no app rules. This app hands playback to a player app on the TV
+  (Just Player, MX Player or VLC), which carry their own decoders, so nothing from them is reimplemented.
 
 ## TV guide appearance — `p056.C2310.m5150` (`ʽʾ.ʻᴵ.ʻ()`), one table per font size level
 
@@ -58,7 +58,7 @@ Used for the TV screen channel rows (`screens.rs`).
 * Logo loader `p051.C2210.m5010` (`ʽʽ.ʻʾ`): no logo → show the placeholder drawable directly; with a logo →
   Glide request with the placeholder shown while loading. Placeholder = `p056.C2310.C2311` /
   `C2310.m5151`: drawable 0x7f080124 (TV icon) **tinted 872415231 = 0x33FFFFFF** (white at 20 %).
-  Rebuilt in `widgets::logo` (the built-in sample lineup keeps its generated tiles since it has no logos).
+  Rebuilt in `widgets::logo`. No channels are built in: everything comes from the person's own playlist.
 * View fades `p051.C2210.m5000` (fade in) / `m5002` (fade out): **default 150 ms**. Used for a logo
   arriving (`art::FADE_LOGO_S`).
 * Movie / show detail picture `p089.C3385.m5770`: picture = first image field, falling back to the second if
@@ -67,7 +67,7 @@ Used for the TV screen channel rows (`screens.rs`).
 * Link sources: playlist `tvg-logo` (channels, movies, shows), guide `<channel><icon src>` when the playlist
   has none, guide `<programme><icon src>` for the info strip picture (**estimated**: the M3U/EPG parsers
   are encrypted).
-* Desktop additions: up to 8 downloads at once, newest request first, pictures shrunk to 560 px and cached
+* Additions: up to 8 downloads at once, newest request first, pictures shrunk to 560 px and cached
   on disk (not in the original's readable code).
 
 ## Font size — `p072.SharedPreferencesOnSharedPreferenceChangeListenerC2831`
@@ -156,9 +156,16 @@ Default theme: Blue (**estimated**). Accent 30 % = alpha 0x30, 60 % = alpha 0x60
 ## Player
 
 * Playback speeds 0.25x, 0.5x, 0.75x, Normal, 1.25x, 1.5x, 2x (array 0x7f030000).
-* Desktop: streams open in mpv, IINA or VLC (the original also offers "Use external player").
+* Streams open in a player app on the TV, like the original's "Use external player": Settings → Player app =
+  Automatic (tries Just Player, then MX Player, then VLC), one of those, or "Ask every time". The app is opened
+  directly (no chooser) and told the stream type (`player::mime_for`: HLS, DASH, MPEG-TS, MP4, MKV) so it can
+  pick its hardware decoder without probing first — the quickest start the TV allows.
+* Recording copies the stream to a file: direct streams byte for byte; HLS (`.m3u8`, most IPTV services) by
+  following the playlist, taking the best quality and joining its pieces (byte ranges and fMP4 init pieces
+  included). Stop is immediate. A recording still running when the app closed carries on when it next opens.
+  Record on a channel that is already recording stops it. Encrypted HLS can't be recorded.
 
-## Desktop changes (the person asked for faster/better)
+## Changes (the person asked for faster/better)
 
 * Everything loads on background threads, with playlists and guides fetched in parallel; lists and the guide draw
   only visible rows; schedules use binary search to find "now".
@@ -179,6 +186,23 @@ Default theme: Blue (**estimated**). Accent 30 % = alpha 0x30, 60 % = alpha 0x60
 Zones: rail → groups → channels → buttons → up next (TV); category chips ↔ grid (guide); categories → posters →
 details (movies/shows); search box → channels ↔ programmes; settings list → settings page (Up/Down step through items
 in order). On a 960×540-point TV screen the TV and Movies screens show two columns at a time.
+
+Polish rules (new): Settings / Library pages never wrap from the last item back to the first (or the reverse); Up
+from the first item goes to the tabs; when the focused item is deleted, focus lands on the next one. Pickers open the
+options pop-up with the current value ticked. The keyboard's Done moves on to the next field. A playlist's Delete
+needs a second OK within 5 s. The colour palette is one stop (Left / Right change it live). PINs take digits only.
+Reminders pop up as a Watch now / Dismiss choice the remote can answer. Toasts appear top-right (never over the
+buttons being pressed) and slide in / fade out.
+
+Smooth movement (new): each screen fades in over **220 ms** (ease-out cubic, 14 px rise); the focus ring glides to
+its next item (exponential follow, rate **26 /s**, snaps if the jump is over 700 px); toasts slide in over 220 ms
+and fade out over 250 ms.
+
+## Repeated entries (new) — `loader::dedupe`
+Messy playlists list the same thing many times. Each is shown once: the same stream link (in any playlist); a live
+channel with the same name in the same group; a movie or episode with the same title. The first copy is kept and
+takes any logo, guide id or catch-up the others had. Live channels without their own number are then numbered
+1, 2, 3… with no gaps.
 
 ## Phone link (new) — `src/phone.rs`
 Settings → Playlists shows a QR code. The TV serves a small form on the home network (ports 8090–8099, random

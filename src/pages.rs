@@ -13,11 +13,11 @@ pub const SETTINGS_TABS: [&str; 7] = ["Playlists", "TV guide", "Appearance", "Pl
 use crate::store::{CatchupType, CATCHUP_TYPES, EPG_INTERVALS, PAST_DAYS, PIN_DIGITS, PIN_MODES, POPUP_TIMEOUTS, REC_OFFSETS, RECENT_COUNTS, REMIND_BEFORE, SORTS};
 
 /// Picker over one of the original's fixed option lists (store.rs), labels via `name`.
-fn pick_i64(ui: &mut egui::Ui, id: &str, v: &mut i64, opts: &[i64], name: impl Fn(i64) -> String) -> bool {
+fn pick_i64(ui: &mut egui::Ui, title: &str, v: &mut i64, opts: &[i64], name: impl Fn(i64) -> String) -> bool {
     let labels: Vec<String> = opts.iter().map(|o| name(*o)).collect();
     let refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
     let cur = opts.iter().position(|o| o == v).unwrap_or(0);
-    match choice(ui, id, "Choose", cur, &refs) {
+    match choice(ui, title, title, cur, &refs) {
         Some(i) => {
             *v = opts[i];
             true
@@ -60,11 +60,12 @@ impl App {
         let area = ui.max_rect();
         let body = self.header(ui, area, "Library", "Recordings, reminders and your list");
         let bar = Rect::from_min_size(body.min, vec2(body.width(), 36.0));
+        self.nav.tabs_rect = bar;
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
             let names = [
                 format!("Recordings ({})", self.s.recordings.len()),
                 format!("Reminders ({})", self.s.reminders.len()),
-                format!("My list ({})", self.s.my_list.len()),
+                format!("My list ({})", if self.loading.is_some() { self.s.my_list.len() } else { self.s.my_list.iter().filter(|k| self.lib.by_key.contains_key(*k)).count() }),
             ];
             let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
             let ring = self.nav.zone == Zone::Tabs && self.nav.show_focus();
@@ -264,6 +265,7 @@ impl App {
         card(&p, nav, &t);
         card(&p, content, &t);
         let ring = self.nav.zone == Zone::Tabs && self.nav.show_focus();
+        self.nav.tabs_rect = nav;
         let row_h = if body.height() < 480.0 { 36.0 } else { 40.0 };
         ui.scope_builder(egui::UiBuilder::new().max_rect(nav.shrink(10.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -371,11 +373,33 @@ impl App {
                     ui.label(RichText::new(&pl.name).size(16.0).strong());
                     ui.label(RichText::new(if pl.kind == SourceKind::Xtream { "Xtream Codes" } else { "M3U playlist" }).color(t.faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Delete").clicked() {
-                            del = Some(pl.id);
-                        }
+                        // Remote order: Enabled first, then Delete (which asks for a second OK).
                         if ui.checkbox(&mut pl.enabled, "Enabled").changed() {
                             reload = true;
+                        }
+                        ui.add_space(8.0);
+                        let arm_id = egui::Id::unique(("confirm_playlist_delete", pl.id));
+                        let armed_at = ui.ctx().data(|d| d.get_temp::<f64>(arm_id)).unwrap_or(-100.0);
+                        let armed = now - armed_at < 5.0;
+                        let b = if armed {
+                            egui::Button::new(RichText::new("Press OK again to delete").color(Color32::WHITE)).fill(Color32::from_rgb(160, 40, 38))
+                        } else {
+                            egui::Button::new("Delete")
+                        };
+                        let r = ui.add(b);
+                        if r.clicked() {
+                            if armed {
+                                del = Some(pl.id);
+                                ui.ctx().data_mut(|d| d.insert_temp(arm_id, -100.0f64));
+                            } else {
+                                ui.ctx().data_mut(|d| d.insert_temp(arm_id, now));
+                            }
+                        } else if armed && !r.has_focus() {
+                            // Moving away cancels.
+                            ui.ctx().data_mut(|d| d.insert_temp(arm_id, -100.0f64));
+                        }
+                        if armed {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                         }
                     });
                 });
@@ -540,10 +564,10 @@ impl App {
             ui.label("Past days to keep EPG");
             let pd: Vec<i64> = PAST_DAYS.collect();
             st.past_days = st.past_days.clamp(*PAST_DAYS.start(), *PAST_DAYS.end());
-            pick_i64(ui, "pastdays", &mut st.past_days, &pd, |d| d.to_string());
+            pick_i64(ui, "Past days to keep EPG", &mut st.past_days, &pd, |d| d.to_string());
             ui.end_row();
             ui.label("Update interval");
-            pick_i64(ui, "epgint", &mut st.epg_interval_h, &EPG_INTERVALS, |h| if h == 0 { "Manually".into() } else { format!("{} h", h) });
+            pick_i64(ui, "Update interval", &mut st.epg_interval_h, &EPG_INTERVALS, |h| if h == 0 { "Manually".into() } else { format!("{} h", h) });
             ui.end_row();
             ui.label("Dim past programs");
             ui.checkbox(&mut st.dim_past, "");
@@ -567,31 +591,46 @@ impl App {
 
     fn set_appearance(&mut self, ui: &mut egui::Ui) {
         let t = self.t;
-        section_label(ui, &t, "Color");
-        let cols = 6;
-        let sw = 108.0;
+        section_label(ui, &t, "Color  ·  Left / Right to change");
+        // One remote stop for the whole palette: Left / Right step through the colours (applied
+        // straight away), Up / Down move on to the next setting.
+        let gap = 8.0;
+        let n = THEMES.len();
+        let avail = ui.available_width();
+        let cols = (((avail + gap) / (108.0 + gap)).floor() as usize).clamp(3, n);
+        let sw = ((avail + gap) / cols as f32 - gap).min(130.0);
+        let sh = 56.0;
+        let rows = n.div_ceil(cols);
+        let size = vec2(cols as f32 * (sw + gap) - gap, rows as f32 * (sh + gap) - gap);
+        let (grid, resp) = ui.allocate_exact_size(size, Sense::click());
+        let cell = |i: usize| Rect::from_min_size(grid.min + vec2((i % cols) as f32 * (sw + gap), (i / cols) as f32 * (sh + gap)), vec2(sw, sh));
+        let cur = self.s.settings.theme.min(n - 1);
         let mut pick: Option<usize> = None;
-        for row in THEMES.chunks(cols).enumerate() {
-            ui.horizontal(|ui| {
-                for (k, th) in row.1.iter().enumerate() {
-                    let i = row.0 * cols + k;
-                    let (r, resp) = ui.allocate_exact_size(vec2(sw, 64.0), Sense::click());
-                    let p = ui.painter();
-                    widgets::gradient_rounded(p, r, 12.0, th.light, th.bg, th.bg, th.dark);
-                    p.circle_filled(r.right_top() + vec2(-18.0, 18.0), 8.0, th.accent);
-                    p.text(r.left_bottom() + vec2(10.0, -10.0), Align2::LEFT_BOTTOM, th.name, t.font(12.0), Color32::WHITE);
-                    let on = self.s.settings.theme == i;
-                    if on {
-                        p.rect_stroke(r, CornerRadius::same(12), Stroke::new(2.5, th.accent_light), StrokeKind::Outside);
-                    } else if resp.hovered() {
-                        p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, alpha(Color32::WHITE, 120)), StrokeKind::Outside);
-                    }
-                    if resp.clicked() {
-                        pick = Some(i);
-                    }
-                }
-            });
-            ui.add_space(4.0);
+        if resp.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+            let (l, r) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+            if r && cur + 1 < n {
+                pick = Some(cur + 1);
+                self.nav.page_step = None;
+            } else if l && cur > 0 {
+                pick = Some(cur - 1);
+                self.nav.page_step = None;
+            }
+        }
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                pick = (0..n).find(|&i| cell(i).contains(pos));
+            }
+        }
+        let p = ui.painter();
+        for (i, th) in THEMES.iter().enumerate() {
+            let r = cell(i);
+            widgets::gradient_rounded(p, r, 12.0, th.light, th.bg, th.bg, th.dark);
+            p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);
+            p.text(r.left_bottom() + vec2(10.0, -9.0), Align2::LEFT_BOTTOM, th.name, t.font(12.0), Color32::WHITE);
+            if i == cur {
+                p.rect_stroke(r, CornerRadius::same(12), Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
+            }
         }
         if let Some(i) = pick {
             self.s.settings.theme = i;
@@ -676,16 +715,16 @@ impl App {
             ui.end_row();
             let min = |m: i64| format!("{} min", m);
             ui.label("Start recording before program start");
-            pick_i64(ui, "recb", &mut st.rec_before_min, &REC_OFFSETS, min);
+            pick_i64(ui, "Start recording before program start", &mut st.rec_before_min, &REC_OFFSETS, min);
             ui.end_row();
             ui.label("Stop recording after program end");
-            pick_i64(ui, "reca", &mut st.rec_after_min, &REC_OFFSETS, min);
+            pick_i64(ui, "Stop recording after program end", &mut st.rec_after_min, &REC_OFFSETS, min);
             ui.end_row();
             ui.label("Remind before program start");
-            pick_i64(ui, "remb", &mut st.remind_before_min, &REMIND_BEFORE, min);
+            pick_i64(ui, "Remind before program start", &mut st.remind_before_min, &REMIND_BEFORE, min);
             ui.end_row();
             ui.label("Reminder popup timeout");
-            pick_i64(ui, "popup", &mut st.reminder_popup_s, &POPUP_TIMEOUTS, |s| if s == 0 { "None".into() } else { format!("{} sec", s) });
+            pick_i64(ui, "Reminder popup timeout", &mut st.reminder_popup_s, &POPUP_TIMEOUTS, |s| if s == 0 { "None".into() } else { format!("{} sec", s) });
             ui.end_row();
         });
         if before != serde_json::to_string(st).unwrap_or_default() {
@@ -815,7 +854,7 @@ impl App {
         egui::Grid::new("gen").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
             ui.label("Recent channel count");
             let mut rc = st.recent_count as i64;
-            if pick_i64(ui, "recent", &mut rc, &RECENT_COUNTS, |n| n.to_string()) {
+            if pick_i64(ui, "Recent channel count", &mut rc, &RECENT_COUNTS, |n| n.to_string()) {
                 st.recent_count = rc as usize;
                 self.dirty = true;
             }

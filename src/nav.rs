@@ -148,6 +148,8 @@ pub struct Menu {
     pub idx: usize,
     /// Closes by itself at this time (reminder pop-ups; "Popup timeout, sec").
     pub until: f64,
+    /// Item drawn with a tick (a picker's current value).
+    pub check: Option<usize>,
 }
 
 pub struct Nav {
@@ -172,6 +174,10 @@ pub struct Nav {
     pub page_last: Option<egui::Id>,
     /// Arrow just given to egui on a page: (button, focus before it, frames waited).
     pub page_step: Option<(Btn, Option<egui::Id>, u8)>,
+    /// The keyboard was closed with Done on a page: focus moves on to the next item.
+    pub osk_advance: bool,
+    /// Where the current Library / Settings tabs are drawn.
+    pub tabs_rect: egui::Rect,
     pub had_overlay: bool,
     /// A settings picker's chosen option, handed to the picker next frame.
     pub picked: Option<(egui::Id, usize)>,
@@ -189,7 +195,7 @@ impl Default for Nav {
     fn default() -> Self {
         Nav {
             zone: Zone::Channels,
-            rail: 0,
+            rail: NAV.iter().position(|n| n.0 == Screen::Tv).unwrap_or(0),
             idx: 0,
             vod_focus: 0,
             vod_cols: 1,
@@ -205,6 +211,8 @@ impl Default for Nav {
             seed_page: false,
             page_last: None,
             page_step: None,
+            tabs_rect: egui::Rect::NOTHING,
+            osk_advance: false,
             had_overlay: false,
             picked: None,
             pin_key: 0,
@@ -285,17 +293,26 @@ impl Nav {
                         // egui moves focus itself; if nothing has focus, the first arrow seeds it.
                         if dir.is_some() && nothing_focused && *pressed {
                             self.active = true;
-                            self.seed_page = true;
+                            // Empty page (nothing to land on): Up / Left lead back to the tabs.
+                            if matches!(dir, Some(Btn::Up | Btn::Left)) {
+                                self.pending.push(Btn::Back);
+                            } else {
+                                self.seed_page = true;
+                            }
                             continue;
                         }
                         if dir.is_some() || *key == Key::Enter {
                             self.active = true;
                         }
-                        // Up/Down step through the page in reading order (egui's spatial move
-                        // skips wide text boxes sitting to the right of their labels).
+                        // Arrows move focus to the nearest item in that direction (egui's own
+                        // spatial focus), which stops at the edges instead of wrapping around;
+                        // page_wrap handles leaving the page at its top / left edge.
                         if matches!(key, Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft) && !popup_open && *pressed {
                             self.page_step = dir.map(|b| (b, None, u8::MAX));
                         }
+                        // Up/Down step through the page in reading order (egui's spatial move
+                        // skips the wide text fields to the right of their labels); page_wrap
+                        // stops it wrapping round at either end.
                         if matches!(key, Key::ArrowDown | Key::ArrowUp) && !popup_open {
                             let mut m = *modifiers;
                             m.shift = *key == Key::ArrowUp;
@@ -452,8 +469,8 @@ impl App {
             self.dirty = true;
         }
         if let Some(req) = ctx.data_mut(|d| d.remove_temp::<Option<PickReq>>(pick_req_id())).flatten() {
-            let items = req.labels.iter().enumerate().map(|(i, l)| (if i == req.cur { format!("{l}   ✔") } else { l.clone() }, MenuAct::Pick(req.id, i))).collect();
-            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY });
+            let items = req.labels.iter().enumerate().map(|(i, l)| (l.clone(), MenuAct::Pick(req.id, i))).collect();
+            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY, check: Some(req.cur) });
         }
     }
 
@@ -854,7 +871,7 @@ impl App {
 
     pub fn open_menu(&mut self, title: &str, items: Vec<(String, MenuAct)>) {
         if !items.is_empty() {
-            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY });
+            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY, check: None });
         }
     }
 
@@ -1052,7 +1069,9 @@ impl App {
             OskTarget::RecDir => ("Recordings folder", false),
         };
         let text = self.osk_value(target).clone();
-        self.osk = Some(Osk { target, title: title.into(), text, password, row: 1, key: 0, upper: false });
+        // A PIN starts on the number row; everything else on the letters.
+        let row = if target == OskTarget::PinNew { 0 } else { 1 };
+        self.osk = Some(Osk { target, title: title.into(), text, password, row, key: 0, upper: false });
     }
 
     fn osk_btn(&mut self, b: Btn) {
@@ -1082,6 +1101,11 @@ impl App {
 
     pub fn osk_press(&mut self, label: &str) {
         let Some(o) = self.osk.as_mut() else { return };
+        // PINs: digits only, at most 4.
+        let pin = o.target == OskTarget::PinNew;
+        if pin && !matches!(label, "Delete" | "Done") && !(label.len() == 1 && label.chars().all(|c| c.is_ascii_digit()) && o.text.chars().count() < 4) {
+            return;
+        }
         match label {
             "ABC" => o.upper = !o.upper,
             "Space" => o.text.push(' '),
@@ -1091,6 +1115,7 @@ impl App {
             "Done" => {
                 let (t, text) = (o.target, o.text.clone());
                 self.osk = None;
+                self.nav.osk_advance = self.nav.zone == Zone::Page;
                 *self.osk_value(t) = text;
                 self.osk_done(t);
             }
@@ -1111,10 +1136,22 @@ impl App {
     /// Call just before a page's first widget: puts focus back where it was (or on the first widget).
     pub fn page_seed(&mut self, ui: &mut egui::Ui) {
         let ov = self.osk.is_some() || self.menu.is_some() || self.pin.is_some();
-        if self.nav.had_overlay && !ov && self.nav.zone == Zone::Page {
-            self.nav.seed_page = true;
-        }
+        let closed = self.nav.had_overlay && !ov && self.nav.zone == Zone::Page;
         self.nav.had_overlay = ov;
+        let focused = ui.memory(|m| m.focused());
+        if closed {
+            // Pop-up closed: back to the item that opened it.
+            self.nav.seed_page = true;
+        } else if self.nav.zone == Zone::Page && !ov && self.nav.page_last.is_some() && self.nav.page_step.is_none() && focused.is_none() {
+            // The focused item went away (deleted / removed): land on the first item still there.
+            self.nav.page_last = None;
+            self.nav.seed_page = true;
+        } else if self.nav.osk_advance && !ov && focused.is_some() && focused == self.nav.page_last {
+            // Keyboard closed with Done: move on to the next item (e.g. name → address → Add).
+            self.nav.osk_advance = false;
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
+            return;
+        }
         if self.nav.zone != Zone::Page || !self.nav.seed_page || ov {
             return;
         }
@@ -1161,7 +1198,7 @@ impl App {
             return;
         }
         let cur = ctx.memory(|m| m.focused());
-        if cur == prev && frames < 8 {
+        if (cur == prev || cur.is_none()) && frames < 8 {
             // egui moves focus during the frame that sees the key; give it that frame.
             self.nav.page_step = Some((b, prev, frames + 1));
             ctx.request_repaint();
@@ -1177,6 +1214,11 @@ impl App {
             s.nav.page_last = None;
             ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
         };
+        // Focus moved onto the tabs themselves: switch to tab mode (ring on the current tab).
+        if to.is_some_and(|r| self.nav.tabs_rect.contains(r.center())) {
+            leave(self);
+            return ctx.request_repaint();
+        }
         match b {
             Btn::Up if cur == Some(p) || to.is_some_and(|r| r.top() > pr.top() + 4.0) => {
                 if settings {

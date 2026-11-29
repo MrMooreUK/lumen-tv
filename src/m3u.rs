@@ -66,7 +66,6 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
     let mut grp: Option<String> = None;
     let mut ua: Option<String> = None;
     let mut n = start_number;
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -103,6 +102,7 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
                 playlist,
                 kind: Kind::Live,
                 sched: None,
+                auto_number: number.is_none(),
             });
         } else if let Some(g) = line.strip_prefix("#EXTGRP:") {
             grp = Some(g.trim().to_string());
@@ -131,18 +131,8 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
                     n = n.max(c.number);
                 }
             }
-            // The stream link identifies a channel; a link listed twice (same feed under two
-            // names or groups) gets the name added, so favorites and history stay per channel.
+            // The stream link identifies a channel (repeats are removed in loader::dedupe).
             c.key = format!("{}|{}", playlist, c.url);
-            if !seen.insert(c.key.clone()) {
-                c.key = format!("{}|{}|{}", playlist, c.url, c.name);
-                let base = c.key.clone();
-                let mut k = 2;
-                while !seen.insert(c.key.clone()) {
-                    c.key = format!("{base}|{k}");
-                    k += 1;
-                }
-            }
             grp = None;
             ua = None;
             out.channels.push(c);

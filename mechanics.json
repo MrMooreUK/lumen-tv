@@ -716,6 +716,55 @@
    "value": 150,
    "unit": "pt",
    "estimated": true
+  },
+  {
+   "name": "screen change fade-in",
+   "group": "motion",
+   "value": 220,
+   "unit": "ms",
+   "estimated": true
+  },
+  {
+   "name": "screen change rise",
+   "group": "motion",
+   "value": 14,
+   "unit": "px",
+   "estimated": true
+  },
+  {
+   "name": "focus ring follow rate",
+   "group": "motion",
+   "value": 26,
+   "unit": "1/s",
+   "estimated": true
+  },
+  {
+   "name": "focus ring snap distance",
+   "group": "motion",
+   "value": 700,
+   "unit": "px",
+   "estimated": true
+  },
+  {
+   "name": "toast slide-in",
+   "group": "motion",
+   "value": 220,
+   "unit": "ms",
+   "estimated": true
+  },
+  {
+   "name": "toast fade-out",
+   "group": "motion",
+   "value": 250,
+   "unit": "ms",
+   "estimated": true
+  },
+  {
+   "name": "playlist removal confirm window",
+   "group": "settings",
+   "value": 5,
+   "unit": "s",
+   "estimated": true
   }
  ]
 }

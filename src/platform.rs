@@ -128,7 +128,7 @@ pub fn open_video(_url: &str, _title: &str, _ua: Option<&str>, _mime: &str, _pac
     Err("Video plays on the TV.".into())
 }
 
-/// True on the TV, where an update can be installed. The desktop preview can only check.
+/// True on the TV, where an update can be installed. The preview window can only check.
 pub fn installs_here() -> bool {
     cfg!(target_os = "android")
 }

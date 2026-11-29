@@ -84,6 +84,9 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                 Err(e) => errors.push(format!("Playlist \"{}\": {}", p.name, e)),
             }
         }
+        // Messy playlists list the same thing many times: show each once.
+        lib.channels = dedupe(std::mem::take(&mut lib.channels));
+        renumber(&mut lib.channels);
         // Guides in parallel.
         if !epg_urls.is_empty() {
             let _ = tx.send(Msg::Status(format!("Updating TV guide from {} source(s)…", epg_urls.len())));
@@ -170,5 +173,86 @@ fn apply_catchup_type(chs: &mut [crate::model::Channel], ty: crate::store::Catch
                 c.catchup = Some(crate::model::Catchup { mode: mode.into(), days, source: String::new() });
             }
         }
+    }
+}
+
+/// Remove repeated entries, keeping the first and filling in anything it lacks (logo, guide id,
+/// catch-up) from the copies. Repeats are: the same stream link (in any playlist); a live channel
+/// with the same name in the same group; a movie or episode with the same title (VOD lists often
+/// repeat titles under several categories).
+pub fn dedupe(channels: Vec<crate::model::Channel>) -> Vec<crate::model::Channel> {
+    use crate::model::Kind;
+    let mut out: Vec<crate::model::Channel> = Vec::with_capacity(channels.len());
+    let mut by_url: HashMap<String, usize> = HashMap::with_capacity(channels.len());
+    let mut by_name: HashMap<(Kind, String, String), usize> = HashMap::with_capacity(channels.len());
+    for c in channels {
+        let url = c.url.trim().to_string();
+        let name = norm(&c.name);
+        let group = if c.kind == Kind::Live { norm(&c.group) } else { String::new() };
+        let name_key = (c.kind, name.clone(), group);
+        let hit = by_url.get(&url).copied().or_else(|| if name.is_empty() { None } else { by_name.get(&name_key).copied() });
+        match hit {
+            Some(i) => {
+                let k = &mut out[i];
+                if k.logo.is_none() {
+                    k.logo = c.logo;
+                }
+                if k.tvg_id.is_empty() {
+                    k.tvg_id = c.tvg_id;
+                }
+                if k.catchup.is_none() {
+                    k.catchup = c.catchup;
+                }
+                if k.user_agent.is_none() {
+                    k.user_agent = c.user_agent;
+                }
+                by_url.entry(url).or_insert(i);
+            }
+            None => {
+                let i = out.len();
+                by_url.insert(url, i);
+                if !name.is_empty() {
+                    by_name.insert(name_key, i);
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Live channels without their own number count up in order, with no gaps left by removed
+/// repeats; channels with a number from the playlist keep it.
+pub fn renumber(channels: &mut [crate::model::Channel]) {
+    let mut n = 0;
+    for c in channels.iter_mut().filter(|c| c.kind == crate::model::Kind::Live) {
+        if c.auto_number {
+            n += 1;
+            c.number = n;
+        } else {
+            n = n.max(c.number);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn duplicates_removed() {
+        let text = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"News\",News One\nhttp://a/1.ts\n\
+#EXTINF:-1 group-title=\"News\" tvg-logo=\"http://l/1.png\",News One\nhttp://a/1.ts\n\
+#EXTINF:-1 group-title=\"All\",News One (copy)\nhttp://a/1.ts\n\
+#EXTINF:-1 group-title=\"News\",NEWS ONE\nhttp://b/1.ts\n\
+#EXTINF:-1 group-title=\"Sport\",News One\nhttp://c/1.ts\n\
+#EXTINF:-1 group-title=\"Action\",Quiet Fields (2023)\nhttp://a/movie/u/p/9.mp4\n\
+#EXTINF:-1 group-title=\"New\",Quiet Fields (2023)\nhttp://a/movie/u/p/10.mp4\n";
+        let p = crate::m3u::parse(text, 1, 0);
+        let mut d = super::dedupe(p.channels);
+        super::renumber(&mut d);
+        assert_eq!((d[0].number, d[1].number), (1, 2));
+        let names: Vec<_> = d.iter().map(|c| (c.name.as_str(), c.group.as_str())).collect();
+        assert_eq!(names, vec![("News One", "News"), ("News One", "Sport"), ("Quiet Fields (2023)", "Action")]);
+        assert_eq!(d[0].logo.as_deref(), Some("http://l/1.png"));
     }
 }

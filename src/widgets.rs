@@ -170,14 +170,16 @@ pub fn icon(p: &Painter, c: Pos2, s: f32, which: Icon, col: Color32) {
             p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
         }
         Icon::Shows => {
-            for k in 0..3 {
-                let o = k as f32 * s * 0.13;
-                let r = Rect::from_center_size(c + vec2(o - s * 0.13, s * 0.1 - o), vec2(s * 0.7, s * 0.5));
-                if k == 2 {
-                    p.rect_filled(r, CornerRadius::same(3), alpha(col, 60));
-                }
-                p.rect_stroke(r, CornerRadius::same(3), st, StrokeKind::Middle);
-            }
+            // Two portrait episode posters. The back one peeks up to the right.
+            let card = vec2(s * 0.48, s * 0.72);
+            let back = Rect::from_center_size(c + vec2(s * 0.16, -s * 0.1), card);
+            p.rect_stroke(back, CornerRadius::same(2), st, StrokeKind::Middle);
+            let front = Rect::from_center_size(c + vec2(-s * 0.12, s * 0.08), card);
+            p.rect_filled(front, CornerRadius::same(2), alpha(col, 36));
+            p.rect_stroke(front, CornerRadius::same(2), st, StrokeKind::Middle);
+            let fc = front.center();
+            let tri = vec![pos2(fc.x - s * 0.07, fc.y - s * 0.11), pos2(fc.x + s * 0.11, fc.y), pos2(fc.x - s * 0.07, fc.y + s * 0.11)];
+            p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
         }
         Icon::Search => {
             p.circle_stroke(c - vec2(s * 0.08, s * 0.08), s * 0.32, st);
