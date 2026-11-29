@@ -138,6 +138,8 @@ pub struct Settings {
     pub pin_mode: usize,
     /// "Panels timeout, sec": how long the info banner stays over the video.
     pub panel_timeout_s: i64,
+    /// What Up / Down do while watching TV: index into `UP_DOWN_ACTIONS`.
+    pub up_down: usize,
 }
 
 // Option lists exactly as the original's pickers build them (classes3.dex, jadx class in brackets).
@@ -151,6 +153,11 @@ pub const REMIND_BEFORE: [i64; 10] = [0, 1, 2, 3, 4, 5, 10, 15, 20, 30];
 pub const POPUP_TIMEOUTS: [i64; 7] = [0, 5, 10, 15, 20, 30, 60];
 /// "Panels timeout, sec": 1..=10 then 15, 20, 25, 30 (p072.C2862, built as `listOf(1..10) + [15, 20, 25, 30]`).
 pub const PANEL_TIMEOUTS: [i64; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30];
+/// Up / Down while watching, two of the original's remote-button actions (p067.C2714.m5414):
+/// 3 / 4 "Turn on previous / next channel" and 11 / 12 "Show info panel for previous / next
+/// channel" with "Press OK to turn on channel" (p083.C3193). The original never offers channel
+/// actions for OK, hold OK or Back.
+pub const UP_DOWN_ACTIONS: [&str; 2] = ["Turn on previous / next channel", "Show info panel for previous / next channel"];
 /// "Start recording before / stop after, min" (p077.C3028).
 pub const REC_OFFSETS: [i64; 10] = [0, 1, 2, 3, 4, 5, 10, 15, 20, 30];
 /// "Update interval, hours", 0 = Manually (`ʾˆ.ᵎ` / p084.C3240).
@@ -194,8 +201,35 @@ impl Default for Settings {
             reminder_popup_s: 0,
             pin_mode: 2,
             panel_timeout_s: 5,
+            up_down: 0,
         }
     }
+}
+
+/// A film or episode left in the middle. Live TV is never stored here (it has no length).
+/// `key` is the channel key, or the stream address for catch-up and recordings.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WatchProgress {
+    pub key: String,
+    pub title: String,
+    pub pos_ms: u64,
+    pub dur_ms: u64,
+    /// When it was saved, unix seconds. Newest first in `Saved::progress`.
+    pub at: i64,
+}
+
+/// Ignore the first few seconds, and drop a title that was watched to the end.
+pub const PROGRESS_MIN_MS: i64 = 15_000;
+
+/// Position worth keeping, or nothing if it is too early, finished, or a live stream.
+pub fn kept_position(pos_ms: i64, dur_ms: i64) -> Option<u64> {
+    if dur_ms <= 0 || pos_ms < PROGRESS_MIN_MS {
+        return None;
+    }
+    if pos_ms as f64 >= dur_ms as f64 * 0.95 {
+        return None;
+    }
+    Some(pos_ms as u64)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -214,6 +248,7 @@ pub struct Saved {
     pub recordings: Vec<Recording>,
     pub last_channel: Option<String>,
     pub next_id: u64,
+    pub progress: Vec<WatchProgress>,
 }
 
 pub fn dir() -> PathBuf {
@@ -248,5 +283,13 @@ mod tests {
             Some("http://h:8080/xmltv.php?username=u&password=p")
         );
         assert_eq!(super::xtream_epg_from_playlist("http://h/list.m3u"), None);
+    }
+
+    #[test]
+    fn progress_keeps_the_middle_of_a_film() {
+        assert_eq!(super::kept_position(0, 0), None);
+        assert_eq!(super::kept_position(10_000, 3_600_000), None);
+        assert_eq!(super::kept_position(30 * 60 * 1000, 2 * 3_600_000), Some(30 * 60 * 1000));
+        assert_eq!(super::kept_position(96 * 60 * 1000, 100 * 60 * 1000), None);
     }
 }

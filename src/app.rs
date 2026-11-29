@@ -78,11 +78,28 @@ pub struct Playback {
     pub url: String,
     pub ua: Option<String>,
     /// Live channel being watched (None for films, episodes, catch-up and recordings).
+    /// Live TV is never given a resume point.
     pub channel: Option<usize>,
+    /// Film or episode in the library.
+    pub item: Option<usize>,
+    /// Key in `Saved::progress`: the channel key, or the stream address for catch-up and recordings.
+    pub resume_key: String,
     pub started: f64,
     /// Info banner shown until this time.
     pub banner_until: f64,
     pub status: crate::video::Status,
+    /// Channel whose info is shown by Up / Down in "show info" mode; OK turns it on.
+    pub peek: Option<usize>,
+}
+
+/// One film or show found by Search.
+#[derive(Clone)]
+pub struct SearchTitle {
+    pub kind: Kind,
+    pub title: String,
+    pub ids: Vec<usize>,
+    /// Set when the query matched an episode title rather than the show name.
+    pub blurb: String,
 }
 
 pub struct App {
@@ -109,6 +126,16 @@ pub struct App {
     pub vod_cat: Option<usize>,
     pub vod_sel: Option<usize>,
     pub vod_query: String,
+    /// Season chip on the series page.
+    pub vod_season: usize,
+    /// Show currently open, so changing season does not reset it.
+    pub vod_show: String,
+    /// Next play starts at the beginning and drops the saved position.
+    pub skip_resume: bool,
+    /// egui time of this frame, for resume bookkeeping.
+    pub frame_time: f64,
+    /// Last time a resume position was written.
+    pub progress_tick: i64,
     pub settings_tab: usize,
     pub lib_tab: usize,
     pub forms: Forms,
@@ -133,7 +160,7 @@ pub struct App {
     pub errors: Vec<String>,
     pub pending_offset: Option<f32>,
     pub vod_cache: Option<(u64, Kind, Option<usize>, String, Vec<(String, Vec<usize>)>)>,
-    pub search_cache: Option<(String, u64, Vec<usize>, Vec<(usize, usize)>)>,
+    pub search_cache: Option<(String, u64, Vec<SearchTitle>, Vec<usize>, Vec<(usize, usize)>)>,
     pub nav: Nav,
     pub menu: Option<Menu>,
     pub osk: Option<Osk>,
@@ -193,6 +220,11 @@ impl App {
             vod_cat: None,
             vod_sel: None,
             vod_query: String::new(),
+            vod_season: 0,
+            vod_show: String::new(),
+            skip_resume: false,
+            frame_time: 0.0,
+            progress_tick: 0,
             settings_tab: 0,
             lib_tab: 0,
             forms: Forms::default(),
@@ -416,10 +448,13 @@ impl App {
 
     pub fn play_unlocked(&mut self, i: usize, now: f64) {
         let c = self.lib.channels[i].clone();
-        self.play_url(&c.url.clone(), &c.name, c.user_agent.clone(), now);
-        if c.kind == Kind::Live {
+        let live = c.kind == Kind::Live;
+        let start = if live || self.skip_resume { 0 } else { self.progress_ms(&c.key) };
+        self.play_url_at(&c.url, &c.name, c.user_agent.clone(), now, start);
+        if live {
             if let Some(p) = self.playing.as_mut() {
                 p.channel = Some(i);
+                p.resume_key.clear();
             }
             // Up / Down in the player step through the list this channel was picked from.
             if !self.zap.contains(&i) {
@@ -436,10 +471,77 @@ impl App {
             }
             self.version += 1;
             self.mark();
+        } else if let Some(p) = self.playing.as_mut() {
+            p.item = Some(i);
+            p.resume_key = c.key;
+        }
+    }
+
+    /// Play again from the beginning and forget the saved position.
+    pub fn play_from_start(&mut self, i: usize, now: f64) {
+        self.skip_resume = true;
+        self.play(i, now);
+        self.skip_resume = false;
+        if self.playing.is_some() {
+            if let Some(c) = self.lib.channels.get(i) {
+                let key = c.key.clone();
+                self.s.progress.retain(|p| p.key != key);
+                self.mark();
+            }
+        }
+    }
+
+    /// Saved resume point for a channel key or stream address, in milliseconds.
+    pub fn progress_ms(&self, key: &str) -> i64 {
+        self.s.progress.iter().find(|p| p.key == key).map(|p| p.pos_ms as i64).unwrap_or(0)
+    }
+
+    /// Keep a film or episode position. Live streams (no duration) are left untouched.
+    /// A resume seek that has not landed yet does not wipe the saved point.
+    pub fn store_progress(&mut self, key: &str, title: &str, pos_ms: i64, dur_ms: i64, started: f64) {
+        if key.is_empty() || dur_ms <= 0 {
+            return;
+        }
+        let existing = self.s.progress.iter().find(|p| p.key == key).map(|p| p.pos_ms);
+        let keep = store::kept_position(pos_ms, dur_ms);
+        if keep.is_none() {
+            if let Some(old) = existing {
+                if pos_ms < store::PROGRESS_MIN_MS && old as i64 > pos_ms && self.frame_time - started < 8.0 {
+                    return;
+                }
+            }
+        }
+        self.s.progress.retain(|p| p.key != key);
+        if let Some(pos) = keep {
+            self.s.progress.insert(
+                0,
+                store::WatchProgress { key: key.to_string(), title: title.to_string(), pos_ms: pos, dur_ms: dur_ms as u64, at: self.now },
+            );
+            self.s.progress.truncate(40);
+        }
+        self.mark();
+    }
+
+    /// Continue a film, episode, catch-up stream or recording.
+    pub fn play_resume(&mut self, key: &str, now: f64) {
+        if let Some(&i) = self.lib.by_key.get(key) {
+            self.play(i, now);
+        } else if let Some(p) = self.s.progress.iter().find(|p| p.key == key).cloned() {
+            self.play_url(&p.key, &p.title, None, now);
         }
     }
 
     pub fn play_url(&mut self, url: &str, title: &str, ua: Option<String>, now: f64) {
+        let start = if self.skip_resume { 0 } else { self.progress_ms(url) };
+        self.play_url_at(url, title, ua, now, start);
+        if let Some(p) = self.playing.as_mut() {
+            if p.resume_key.is_empty() {
+                p.resume_key = p.url.clone();
+            }
+        }
+    }
+
+    fn play_url_at(&mut self, url: &str, title: &str, ua: Option<String>, now: f64, start_ms: i64) {
         if self.shot.is_some() {
             return;
         }
@@ -455,15 +557,18 @@ impl App {
                 Err(_) => {}
             }
         }
-        crate::video::open(&url, ua.as_deref());
+        crate::video::open(&url, ua.as_deref(), start_ms);
         self.playing = Some(Playback {
             title: title.to_string(),
             url,
             ua,
             channel: None,
+            item: None,
+            resume_key: String::new(),
             started: now,
             banner_until: now + self.banner_s(),
             status: Default::default(),
+            peek: None,
         });
     }
 
@@ -550,6 +655,7 @@ impl App {
 
     fn tick(&mut self, ctx: &egui::Context) {
         let t = ctx.input(|i| i.time);
+        self.frame_time = t;
         self.now = chrono::Utc::now().timestamp();
         self.update.poll(ctx);
         while let Ok(m) = self.rx.try_recv() {
@@ -575,6 +681,26 @@ impl App {
                         .and_then(|k| self.lib.by_key.get(k).copied())
                         .or_else(|| self.lib.live.first().copied());
                     self.scroll_to_sel = true;
+                    // Screenshot hooks: open a series page, and seed Continue watching.
+                    if self.shot.is_some() && std::env::var("LUMEN_DETAIL").is_ok() {
+                        if let Some(&i) = self.lib.series.first() {
+                            self.screen = Screen::Shows;
+                            self.vod_sel = Some(i);
+                            self.nav.zone = crate::nav::Zone::VodDetail;
+                        }
+                    }
+                    if self.shot.is_some() && std::env::var("LUMEN_PROGRESS").is_ok() {
+                        for &i in self.lib.movies.iter().take(1).chain(self.lib.series.iter().take(1)) {
+                            let c = &self.lib.channels[i];
+                            self.s.progress.push(store::WatchProgress {
+                                key: c.key.clone(),
+                                title: c.name.clone(),
+                                pos_ms: 18 * 60 * 1000,
+                                dur_ms: 90 * 60 * 1000,
+                                at: self.now,
+                            });
+                        }
+                    }
                 }
             }
         }

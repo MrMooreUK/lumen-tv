@@ -44,6 +44,7 @@ pub enum Zone {
     VodGrid,
     VodDetail,
     SearchBox,
+    SearchTitles,
     SearchChannels,
     SearchPrograms,
     Tabs,
@@ -183,6 +184,14 @@ pub struct Nav {
     pub picked: Option<(egui::Id, usize)>,
     pub pin_key: usize,
     pub counts: [usize; 4],
+    /// Search columns: films and shows, channels, programmes.
+    pub search_n: [usize; 3],
+    /// Done on the search keyboard: move to the first result once they are counted.
+    pub search_focus: bool,
+    /// Series page: index of the first episode (buttons sit in front of it). 0 on a film page.
+    pub detail_from: usize,
+    /// Seasons on the open series page.
+    pub seasons: usize,
     ok_down: Option<f64>,
     ok_long: bool,
     back_down: Option<f64>,
@@ -217,6 +226,10 @@ impl Default for Nav {
             picked: None,
             pin_key: 0,
             counts: [0; 4],
+            search_n: [0; 3],
+            search_focus: false,
+            detail_from: 0,
+            seasons: 0,
             ok_down: None,
             ok_long: false,
             back_down: None,
@@ -397,6 +410,14 @@ pub fn follow_offset(pos: usize, step: f32, vis: &std::ops::Range<usize>, view_h
         Some(((pos + 1) as f32 * step - view_h).max(0.0))
     } else {
         None
+    }
+}
+
+fn search_col(z: Zone) -> usize {
+    match z {
+        Zone::SearchTitles => 0,
+        Zone::SearchChannels => 1,
+        _ => 2,
     }
 }
 
@@ -745,47 +766,88 @@ impl App {
             }
             Zone::VodDetail => {
                 let n = self.nav.counts[3].max(1);
-                match b {
-                    Up | Left => self.nav.idx = step(self.nav.idx, n, -1),
-                    Down | Right => self.nav.idx = step(self.nav.idx, n, 1),
-                    Ok => self.nav.fire = Some((Zone::VodDetail, self.nav.idx)),
-                    Back => {
-                        self.vod_sel = None;
-                        self.nav.zone = Zone::VodGrid;
+                let from = self.nav.detail_from;
+                let series = self.screen == Screen::Shows && from > 0;
+                if series {
+                    match b {
+                        Left if self.nav.idx > 0 && self.nav.idx < from => self.nav.idx -= 1,
+                        Right if self.nav.idx + 1 < from => self.nav.idx += 1,
+                        Left if self.nav.idx >= from && self.vod_season > 0 => {
+                            self.vod_season -= 1;
+                            self.nav.idx = from;
+                        }
+                        Right if self.nav.idx >= from && self.vod_season + 1 < self.nav.seasons => {
+                            self.vod_season += 1;
+                            self.nav.idx = from;
+                        }
+                        Up if self.nav.idx > from => self.nav.idx -= 1,
+                        Up if self.nav.idx == from => self.nav.idx = 0,
+                        Down if self.nav.idx + 1 < from => self.nav.idx += 1,
+                        Down if self.nav.idx < from && n > from => self.nav.idx = from,
+                        Down if self.nav.idx >= from && self.nav.idx + 1 < n => self.nav.idx += 1,
+                        Ok => self.nav.fire = Some((Zone::VodDetail, self.nav.idx)),
+                        Back => {
+                            self.vod_sel = None;
+                            self.nav.zone = Zone::VodGrid;
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                    self.nav.list_scroll = true;
+                } else {
+                    match b {
+                        Up | Left => self.nav.idx = step(self.nav.idx, n, -1),
+                        Down | Right => self.nav.idx = step(self.nav.idx, n, 1),
+                        Ok => self.nav.fire = Some((Zone::VodDetail, self.nav.idx)),
+                        Back => {
+                            self.vod_sel = None;
+                            self.nav.zone = Zone::VodGrid;
+                        }
+                        _ => {}
+                    }
                 }
             }
             // ---------------- Search
             Zone::SearchBox => match b {
                 Ok => self.open_osk(OskTarget::Query),
                 Down => {
-                    if self.nav.counts[0] > 0 {
+                    self.nav.idx = 0;
+                    if self.nav.search_n[0] > 0 {
+                        self.nav.zone = Zone::SearchTitles;
+                    } else if self.nav.search_n[1] > 0 {
                         self.nav.zone = Zone::SearchChannels;
-                        self.nav.idx = 0;
-                    } else if self.nav.counts[1] > 0 {
+                    } else if self.nav.search_n[2] > 0 {
                         self.nav.zone = Zone::SearchPrograms;
-                        self.nav.idx = 0;
                     }
                 }
                 Left | Back => self.to_rail(),
                 _ => {}
             },
-            Zone::SearchChannels | Zone::SearchPrograms => {
-                let k = if z == Zone::SearchChannels { 0 } else { 1 };
-                let n = self.nav.counts[k];
+            Zone::SearchTitles | Zone::SearchChannels | Zone::SearchPrograms => {
+                let col = match z {
+                    Zone::SearchTitles => 0,
+                    Zone::SearchChannels => 1,
+                    _ => 2,
+                };
+                let n = self.nav.search_n[col];
+                let cols = [Zone::SearchTitles, Zone::SearchChannels, Zone::SearchPrograms];
+                let prev = cols[..col].iter().rev().find(|c| self.nav.search_n[search_col(**c)] > 0).copied();
+                let next = cols[col + 1..].iter().find(|c| self.nav.search_n[search_col(**c)] > 0).copied();
                 match b {
                     Up if self.nav.idx == 0 => self.nav.zone = Zone::SearchBox,
                     Up | Down => self.nav.idx = step(self.nav.idx, n, if b == Up { -1 } else { 1 }),
-                    Right if k == 0 && self.nav.counts[1] > 0 => {
-                        self.nav.zone = Zone::SearchPrograms;
-                        self.nav.idx = 0;
+                    Right => {
+                        if let Some(nz) = next {
+                            self.nav.zone = nz;
+                            self.nav.idx = 0;
+                        }
                     }
-                    Left if k == 1 && self.nav.counts[0] > 0 => {
-                        self.nav.zone = Zone::SearchChannels;
-                        self.nav.idx = 0;
-                    }
-                    Left => self.to_rail(),
+                    Left => match prev {
+                        Some(nz) => {
+                            self.nav.zone = nz;
+                            self.nav.idx = 0;
+                        }
+                        None => self.to_rail(),
+                    },
                     Ok => self.nav.fire = Some((z, self.nav.idx)),
                     LongOk => self.nav.fire = Some((z, usize::MAX - self.nav.idx)),
                     Back => self.nav.zone = Zone::SearchBox,
@@ -795,7 +857,7 @@ impl App {
             }
             // ---------------- Library / Settings
             Zone::Tabs => {
-                let (n, vertical) = if self.screen == Screen::Settings { (crate::pages::SETTINGS_TABS.len(), true) } else { (3, false) };
+                let (n, vertical) = if self.screen == Screen::Settings { (crate::pages::SETTINGS_TABS.len(), true) } else { (crate::pages::LIB_TABS, false) };
                 let cur = if self.screen == Screen::Settings { &mut self.settings_tab } else { &mut self.lib_tab };
                 let (prev, next, enter) = if vertical { (Up, Down, Right) } else { (Left, Right, Down) };
                 if b == prev || b == next {
@@ -1060,7 +1122,7 @@ impl App {
 
     pub fn open_osk(&mut self, target: OskTarget) {
         let (title, password) = match target {
-            OskTarget::Query => ("Search channels and programs", false),
+            OskTarget::Query => ("Search channels, films, shows and programs", false),
             OskTarget::VodQuery => ("Search titles", false),
             OskTarget::PlName => ("Playlist name", false),
             OskTarget::PlLoc => ("Playlist URL", false),
@@ -1127,10 +1189,10 @@ impl App {
         }
     }
 
-    /// After the keyboard's Done: searches update live; nothing else to do.
+    /// After the keyboard's Done: land on the first search result once this frame has counted them.
     fn osk_done(&mut self, t: OskTarget) {
-        if t == OskTarget::Query && !self.query.is_empty() && self.nav.counts[0] + self.nav.counts[1] > 0 {
-            self.nav.zone = Zone::SearchBox;
+        if t == OskTarget::Query && !self.query.trim().is_empty() {
+            self.nav.search_focus = true;
         }
         self.dirty = true;
     }

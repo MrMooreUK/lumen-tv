@@ -10,7 +10,8 @@ use crate::widgets::{self, Icon};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
 
 pub const SETTINGS_TABS: [&str; 7] = ["Playlists", "TV guide", "Appearance", "Player", "Recordings & reminders", "Parental controls", "General"];
-use crate::store::{CatchupType, CATCHUP_TYPES, EPG_INTERVALS, PAST_DAYS, PIN_DIGITS, PIN_MODES, PANEL_TIMEOUTS, POPUP_TIMEOUTS, REC_OFFSETS, RECENT_COUNTS, REMIND_BEFORE, SORTS};
+pub const LIB_TABS: usize = 4;
+use crate::store::{CatchupType, CATCHUP_TYPES, EPG_INTERVALS, PAST_DAYS, PIN_DIGITS, PIN_MODES, PANEL_TIMEOUTS, POPUP_TIMEOUTS, REC_OFFSETS, RECENT_COUNTS, REMIND_BEFORE, SORTS, UP_DOWN_ACTIONS};
 
 /// Picker over one of the original's fixed option lists (store.rs), labels via `name`.
 fn pick_i64(ui: &mut egui::Ui, title: &str, v: &mut i64, opts: &[i64], name: impl Fn(i64) -> String) -> bool {
@@ -45,6 +46,11 @@ fn tabs(ui: &mut egui::Ui, t: &theme::Ui, sel: &mut usize, names: &[&str], ring:
     });
 }
 
+fn remain_pages(pos: u64, dur: u64) -> String {
+    let left = dur.saturating_sub(pos) / 1000;
+    if left >= 3600 { format!("{}h {:02}m left", left / 3600, left / 60 % 60) } else { format!("{}m left", (left / 60).max(1)) }
+}
+
 fn mb(b: u64) -> String {
     if b >= 1 << 30 {
         format!("{:.1} GB", b as f64 / (1u64 << 30) as f64)
@@ -58,11 +64,12 @@ impl App {
         let t = self.t;
         let now = ui.input(|i| i.time);
         let area = ui.max_rect();
-        let body = self.header(ui, area, "Library", "Recordings, reminders and your list");
+        let body = self.header(ui, area, "Library", "Continue watching, recordings, reminders and your list");
         let bar = Rect::from_min_size(body.min, vec2(body.width(), 36.0));
         self.nav.tabs_rect = bar;
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
             let names = [
+                format!("Continue ({})", self.s.progress.len()),
                 format!("Recordings ({})", self.s.recordings.len()),
                 format!("Reminders ({})", self.s.reminders.len()),
                 format!("My list ({})", if self.loading.is_some() { self.s.my_list.len() } else { self.s.my_list.iter().filter(|k| self.lib.by_key.contains_key(*k)).count() }),
@@ -75,16 +82,81 @@ impl App {
         let p = ui.painter().clone();
         card(&p, r, &t);
         ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(16.0)), |ui| {
-            egui::ScrollArea::vertical().id_salt(("lib", self.lib_tab)).auto_shrink([false, false]).show(ui, |ui| {
-                self.page_seed(ui);
-                match self.lib_tab {
-                    0 => self.recordings_list(ui, now),
-                    1 => self.reminders_list(ui, now),
-                    _ => self.my_list(ui, now),
-                }
-                self.page_follow(ui);
-            });
+            let out = egui::ScrollArea::vertical()
+                .id_salt(("lib", self.lib_tab))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.page_seed(ui);
+                    match self.lib_tab {
+                        0 => self.continue_list(ui, now),
+                        1 => self.recordings_list(ui, now),
+                        2 => self.reminders_list(ui, now),
+                        _ => self.my_list(ui, now),
+                    }
+                    self.page_follow(ui);
+                });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         });
+    }
+
+    fn continue_list(&mut self, ui: &mut egui::Ui, now: f64) {
+        let t = self.t;
+        let rows: Vec<_> = self
+            .s
+            .progress
+            .iter()
+            .filter(|p| self.lib.by_key.contains_key(&p.key) || p.key.contains("://") || p.key.starts_with('/') || p.key.starts_with("file:"))
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            self.empty(ui, "Nothing to continue", "Pause a film or an episode and leave. It will be waiting here.");
+            return;
+        }
+        let mut play: Option<String> = None;
+        let mut drop_key: Option<String> = None;
+        for item in &rows {
+            let (_, r) = widgets::row(ui, 78.0, false, &t);
+            let p = ui.painter();
+            let ci = self.lib.by_key.get(&item.key).copied();
+            let (hue, logo, label, kind) = match ci {
+                Some(i) => {
+                    let c = &self.lib.channels[i];
+                    let kind = match c.kind {
+                        crate::model::Kind::Movie => "Film",
+                        crate::model::Kind::Series => "Episode",
+                        crate::model::Kind::Live => "Catch-up",
+                    };
+                    (c.hue, c.logo.clone(), crate::model::initials(&c.name), kind)
+                }
+                None => (0.58, None, crate::model::initials(&item.title), "Recording"),
+            };
+            let pr = Rect::from_min_size(r.min + vec2(10.0, 8.0), vec2(42.0, 62.0));
+            widgets::poster(p, pr, self.art.get(logo.as_deref()), hue, &label, 13.0, 8);
+            let g = widgets::fit(p, &item.title, t.font(16.0), t.text, r.width() - 280.0);
+            p.galley(r.min + vec2(64.0, 12.0), g, t.text);
+            let sub = format!("{kind}  ·  {}", remain_pages(item.pos_ms, item.dur_ms));
+            p.text(r.min + vec2(64.0, 38.0), Align2::LEFT_TOP, sub, t.font(12.5), t.dim);
+            widgets::progress(p, Rect::from_min_size(r.min + vec2(64.0, 60.0), vec2((r.width() - 300.0).max(80.0), 5.0)), item.pos_ms as f32 / item.dur_ms.max(1) as f32, &t);
+            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 18.0), pos2(r.right() - 8.0, r.bottom() - 18.0));
+            let key = item.key.clone();
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                if ui.button("Remove").clicked() {
+                    drop_key = Some(key.clone());
+                }
+                if ui.button("Play").clicked() {
+                    play = Some(key);
+                }
+            });
+        }
+        if let Some(k) = drop_key {
+            self.s.progress.retain(|p| p.key != k);
+            self.mark();
+            self.toast("Removed from Continue watching", now);
+        }
+        if let Some(k) = play {
+            self.play_resume(&k, now);
+        }
     }
 
     fn empty(&self, ui: &mut egui::Ui, title: &str, hint: &str) {
@@ -685,7 +757,7 @@ impl App {
         );
         ui.add_space(10.0);
         let st = &mut self.s.settings;
-        let before = (st.player, st.user_agent.clone(), st.panel_timeout_s);
+        let before = (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down);
         egui::Grid::new("pl").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
             ui.label("Player app");
             if let Some(i) = choice(ui, "player", "Player app", st.player, &PLAYERS) {
@@ -698,8 +770,13 @@ impl App {
             ui.label("Panels timeout");
             pick_i64(ui, "Panels timeout", &mut st.panel_timeout_s, &PANEL_TIMEOUTS, |s| format!("{} sec", s));
             ui.end_row();
+            ui.label("Up / Down buttons");
+            if let Some(i) = choice(ui, "updown", "Up / Down buttons", st.up_down, &UP_DOWN_ACTIONS) {
+                st.up_down = i;
+            }
+            ui.end_row();
         });
-        if before != (st.player, st.user_agent.clone(), st.panel_timeout_s) {
+        if before != (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down) {
             self.dirty = true;
         }
         if let Some(k) = ask {
@@ -876,6 +953,11 @@ impl App {
                 self.version += 1;
                 self.dirty = true;
                 self.toast("Watch time reset", now);
+            }
+            if soft_button(ui, "Clear continue watching").clicked() {
+                self.s.progress.clear();
+                self.dirty = true;
+                self.toast("Continue watching cleared", now);
             }
         });
         ui.add_space(16.0);

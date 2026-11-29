@@ -6,11 +6,31 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 static DIRS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+/// The on-screen Activity. The Android context handed to Rust is the Application, which cannot
+/// open other screens without FLAG_ACTIVITY_NEW_TASK and has no `moveTaskToBack`; calling those
+/// on it threw ("Java exception was thrown").
+#[cfg(target_os = "android")]
+static SCREEN: OnceLock<usize> = OnceLock::new();
+
+/// The Activity if known, else the app context. `true` when it is the Activity.
+#[cfg(target_os = "android")]
+fn screen() -> (jni::objects::JObject<'static>, bool) {
+    match SCREEN.get() {
+        Some(p) if *p != 0 => (unsafe { jni::objects::JObject::from_raw(*p as jni::sys::jobject) }, true),
+        _ => (unsafe { jni::objects::JObject::from_raw(ndk_context::android_context().context().cast()) }, false),
+    }
+}
+
+/// Intent.FLAG_ACTIVITY_NEW_TASK, needed when only the app context is available.
+#[cfg(target_os = "android")]
+const FLAG_ACTIVITY_NEW_TASK: i32 = 0x1000_0000;
 
 /// Remember the app's private folder and its shared (external) app folder.
 #[cfg(target_os = "android")]
 pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
-    crate::video::set_activity(app.activity_as_ptr() as usize);
+    let screen = app.activity_as_ptr() as usize;
+    let _ = SCREEN.set(screen);
+    crate::video::set_activity(screen);
     let internal = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
     let external = app.external_data_path().unwrap_or_else(|| internal.clone());
     let _ = DIRS.set((internal, external));
@@ -66,7 +86,7 @@ pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let (activity, is_screen) = screen();
     let mut try_open = |pkg: Option<&str>, mime: &str| -> bool {
         let r = (|| -> jni::errors::Result<()> {
             let jurl = env.new_string(url)?;
@@ -93,6 +113,9 @@ pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages
                 env.set_object_array_element(&arr, 1, u)?;
                 let k = env.new_string("headers")?;
                 env.call_method(&intent, "putExtra", "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&k), JValue::Object(&arr)])?;
+            }
+            if !is_screen {
+                env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)])?;
             }
             env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
             Ok(())
@@ -170,8 +193,12 @@ pub fn ensure_install_allowed() -> Result<(), String> {
                 .l()
                 .map_err(|e| e.to_string())?;
             env.call_method(&intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", &[jni::objects::JValue::Object(&uri)]).map_err(|e| e.to_string())?;
-            env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[jni::objects::JValue::Object(&intent)]).map_err(|e| e.to_string())?;
-            if exception_pending(env) {
+            // The context Rust is given is the Application. startActivity on it throws
+            // AndroidRuntimeException unless the intent is a new task. The Activity path
+            // accepts the same flag, and it keeps Settings off this app's own task.
+            env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[jni::objects::JValue::Int(FLAG_ACTIVITY_NEW_TASK)]).map_err(|e| e.to_string())?;
+            let opened = env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[jni::objects::JValue::Object(&intent)]).is_ok();
+            if !opened || exception_pending(env) {
                 return Err("Allow Lumen TV to install unknown apps in the TV's settings, then try again.".into());
             }
             Err("Allow Lumen TV to install unknown apps, then press Download and install again.".into())
@@ -249,14 +276,38 @@ fn exception_pending(env: &mut jni::JNIEnv) -> bool {
 
 #[cfg(target_os = "android")]
 fn with_activity<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Result<T, String>) -> Result<T, String> {
-    use jni::objects::JObject;
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let (activity, _) = screen();
     let result = f(&mut env, &activity);
-    clear_exception(&mut env);
-    result
+    // Say what Android refused instead of a bare "Java exception was thrown".
+    let thrown = java_exception_text(&mut env);
+    match (result, thrown) {
+        (Err(_), Some(text)) => {
+            log::error!("android: {text}");
+            Err(format!("The TV refused this step ({text})."))
+        }
+        (r, _) => r,
+    }
+}
+
+/// Clears a pending Java exception and returns its text (class and message).
+#[cfg(target_os = "android")]
+fn java_exception_text(env: &mut jni::JNIEnv) -> Option<String> {
+    if !env.exception_check().unwrap_or(false) {
+        return None;
+    }
+    let ex = env.exception_occurred().ok();
+    let _ = env.exception_clear();
+    let ex = ex?;
+    let text = env
+        .call_method(&ex, "toString", "()Ljava/lang/String;", &[])
+        .and_then(|v| v.l())
+        .ok()
+        .and_then(|s| env.get_string(&jni::objects::JString::from(s)).ok().map(|s| s.to_string_lossy().into_owned()));
+    let _ = env.exception_clear();
+    Some(text.unwrap_or_else(|| "unknown Android error".into()))
 }
 
 #[cfg(target_os = "android")]
@@ -362,11 +413,11 @@ fn install_session(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, mut 
 pub fn leave_app() {
     #[cfg(target_os = "android")]
     {
-        use jni::objects::{JObject, JValue};
+        use jni::objects::JValue;
         let ctx = ndk_context::android_context();
         if let Ok(vm) = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) } {
             if let Ok(mut env) = vm.attach_current_thread() {
-                let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+                let (activity, _) = screen();
                 let _ = env.call_method(&activity, "moveTaskToBack", "(Z)Z", &[JValue::Bool(1)]);
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_clear();

@@ -43,12 +43,37 @@ impl App {
     }
 
     pub fn close_player(&mut self) {
+        // Pause and Back, or Back on its own: keep the place in a film or episode.
+        self.remember_progress(true);
         video::stop();
         self.playing = None;
     }
 
+    /// Write the current film or episode position. Live TV is skipped. `force` is used when leaving.
+    pub fn remember_progress(&mut self, force: bool) {
+        let Some(p) = self.playing.as_ref() else { return };
+        if p.channel.is_some() || p.resume_key.is_empty() {
+            return;
+        }
+        let st = if force { video::status() } else { p.status };
+        if !force {
+            if self.now - self.progress_tick < 5 {
+                return;
+            }
+            if !matches!(st.state, State::Playing | State::Paused | State::Ended) {
+                return;
+            }
+        }
+        self.progress_tick = self.now;
+        let (key, title, started) = (p.resume_key.clone(), p.title.clone(), p.started);
+        self.store_progress(&key, &title, st.pos_ms, st.dur_ms, started);
+    }
+
+    /// Up / Down: turn on the previous / next channel, or (Settings → Player → Up / Down buttons)
+    /// only show its info panel so OK turns it on, as the original's actions 11 / 12 do.
     fn zap(&mut self, d: i32, now: f64) {
-        let Some(cur) = self.playing.as_ref().and_then(|p| p.channel) else { return };
+        let Some(p) = self.playing.as_ref() else { return };
+        let Some(cur) = p.peek.or(p.channel) else { return };
         let list = if self.zap.contains(&cur) { self.zap.clone() } else { self.lib.live.clone() };
         if list.is_empty() {
             return;
@@ -57,8 +82,26 @@ impl App {
         let next = list[(pos + d).rem_euclid(list.len() as i32) as usize];
         self.sel = Some(next);
         self.scroll_to_sel = true;
+        if self.s.settings.up_down == 1 {
+            let watching = p.channel;
+            if let Some(p) = self.playing.as_mut() {
+                p.peek = (Some(next) != watching).then_some(next);
+            }
+            return;
+        }
         // Blocked channels ask for the PIN first; the current one keeps playing meanwhile.
         self.play(next, now);
+    }
+
+    /// OK on a channel shown by Up / Down in "show info" mode.
+    fn take_peek(&mut self, now: f64) -> bool {
+        match self.playing.as_mut().and_then(|p| p.peek.take()) {
+            Some(ci) => {
+                self.play(ci, now);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Remote keys while the player is on screen.
@@ -71,6 +114,18 @@ impl App {
         let live = p.channel.is_some();
         let seekable = st.dur_ms > 0;
         p.banner_until = now + banner;
+        if p.peek.is_some() {
+            match b {
+                Btn::Ok => {
+                    self.take_peek(now);
+                }
+                Btn::Back => p.peek = None,
+                Btn::Up => self.zap(-1, now),
+                Btn::Down => self.zap(1, now),
+                _ => {}
+            }
+            return;
+        }
         if st.state == State::Error {
             match b {
                 Btn::Ok => video::restart(),
@@ -116,11 +171,23 @@ impl App {
         ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::BLACK);
         let st = video::status();
         if st.state == State::Background {
-            // Back from the Home screen: carry on with the same stream.
-            video::restart();
+            // Home sent the app away and stopped the picture. Save the place, then carry on.
+            if let Some(p) = self.playing.as_ref() {
+                if p.channel.is_none() && !p.resume_key.is_empty() {
+                    let (key, title, started) = (p.resume_key.clone(), p.title.clone(), p.started);
+                    self.store_progress(&key, &title, st.pos_ms, st.dur_ms, started);
+                }
+            }
+            let start = self.playing.as_ref().map(|p| if p.channel.is_some() { 0 } else { self.progress_ms(&p.resume_key) }).unwrap_or(0);
+            video::restart_at(start);
+        }
+        if let Some(p) = self.playing.as_mut() {
+            p.status = st;
+        }
+        if st.state != State::Background {
+            self.remember_progress(false);
         }
         let Some(p) = self.playing.as_mut() else { return };
-        p.status = st;
         if matches!(st.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background) && video::AVAILABLE {
             ui.painter().add(video::callback(video::fit(r, st.width, st.height)));
         }
@@ -128,8 +195,13 @@ impl App {
         ui.ctx().request_repaint();
 
         let title = p.title.clone();
-        let channel = p.channel;
-        let banner = now < p.banner_until || matches!(st.state, State::Loading | State::Paused | State::Ended);
+        if now >= p.banner_until {
+            // The info panel for another channel closes with the panel timeout; nothing changes.
+            p.peek = None;
+        }
+        let peek = p.peek;
+        let channel = peek.or(p.channel);
+        let banner = peek.is_some() || now < p.banner_until || matches!(st.state, State::Loading | State::Paused | State::Ended);
         let painter = ui.painter().clone();
 
         // Connecting / buffering.
@@ -149,7 +221,7 @@ impl App {
             }
         }
         // Error card.
-        if st.state == State::Error {
+        if st.state == State::Error && peek.is_none() {
             let card = Rect::from_center_size(r.center(), vec2(560.0, 170.0));
             painter.rect_filled(card, CornerRadius::same(16), alpha(t.panel, 240));
             painter.rect_stroke(card, CornerRadius::same(16), Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
@@ -198,7 +270,8 @@ impl App {
                         painter.text(pos2(x, top + 32.0), Align2::LEFT_TOP, "No programme information", t.font(16.0), Color32::from_gray(190));
                     }
                 }
-                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "Up / Down  change channel     Hold OK  options     Back  close", t.font(12.5), Color32::from_gray(150));
+                let hint = if peek.is_some() { "OK  turn on this channel     Up / Down  more channels     Back  keep watching" } else { "Up / Down  change channel     Hold OK  options     Back  close" };
+                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), if peek.is_some() { t.p.accent_light } else { Color32::from_gray(150) });
             }
             None => {
                 let g = widgets::fit(&painter, &title, t.font(22.0), Color32::WHITE, right - left - 120.0);
@@ -209,7 +282,7 @@ impl App {
                     painter.text(pos2(left, top + 72.0), Align2::LEFT_TOP, clock(st.pos_ms), t.font(14.0), Color32::from_gray(210));
                     painter.text(pos2(right, top + 72.0), Align2::RIGHT_TOP, format!("-{}", clock(st.dur_ms - st.pos_ms)), t.font(14.0), Color32::from_gray(170));
                 }
-                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Back  close", t.font(12.5), Color32::from_gray(150));
+                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Back  save your place and close", t.font(12.5), Color32::from_gray(150));
             }
         }
     }

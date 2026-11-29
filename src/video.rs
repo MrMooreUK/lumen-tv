@@ -78,10 +78,10 @@ mod imp {
     #[derive(Default)]
     struct Shared {
         player: Option<GlobalRef>,
-        /// Stream to open once the GL texture exists (url, user agent).
-        pending: Option<(String, Option<String>)>,
+        /// Stream to open once the GL texture exists (url, user agent, start position ms).
+        pending: Option<(String, Option<String>, i64)>,
         /// Last stream opened, to start again after the app comes back from the background.
-        last: Option<(String, Option<String>)>,
+        last: Option<(String, Option<String>, i64)>,
         gl: Option<Gl>,
         /// Identity of the GL context the texture belongs to.
         gl_key: usize,
@@ -121,9 +121,9 @@ mod imp {
         with_env(|env| env.call_method(player, name, "()V", &[]).map(|_| ()));
     }
 
-    pub fn open(url: &str, ua: Option<&str>) {
+    pub fn open(url: &str, ua: Option<&str>, start_ms: i64) {
         let mut s = shared().lock().unwrap();
-        let req = (url.to_string(), ua.map(str::to_string));
+        let req = (url.to_string(), ua.map(str::to_string), start_ms.max(0));
         s.last = Some(req.clone());
         s.pending = Some(req);
         s.failed = None;
@@ -140,6 +140,15 @@ mod imp {
 
     pub fn restart() {
         let mut s = shared().lock().unwrap();
+        s.pending = s.last.clone();
+    }
+
+    /// Start the same stream again at `ms` (Home button, after the position was saved).
+    pub fn restart_at(ms: i64) {
+        let mut s = shared().lock().unwrap();
+        if let Some(last) = s.last.as_mut() {
+            last.2 = ms.max(0);
+        }
         s.pending = s.last.clone();
     }
 
@@ -303,11 +312,17 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
             }
         }
         let player = s.player.clone().unwrap();
-        if let Some((url, ua)) = s.pending.take() {
+        if let Some((url, ua, start_ms)) = s.pending.take() {
             with_env(|env| {
                 let u = env.new_string(&url)?;
                 let a = env.new_string(ua.as_deref().unwrap_or(""))?;
-                env.call_method(&player, "open", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&u), JValue::Object(&a)]).map(|_| ())
+                env.call_method(
+                    &player,
+                    "open",
+                    "(Ljava/lang/String;Ljava/lang/String;J)V",
+                    &[JValue::Object(&u), JValue::Object(&a), JValue::Long(start_ms)],
+                )
+                .map(|_| ())
             });
         }
         let m = with_env(|env| {
@@ -347,9 +362,10 @@ mod imp {
     use super::{State, Status};
     use eframe::egui;
 
-    pub fn open(_url: &str, _ua: Option<&str>) {}
+    pub fn open(_url: &str, _ua: Option<&str>, _start_ms: i64) {}
     pub fn stop() {}
     pub fn restart() {}
+    pub fn restart_at(_ms: i64) {}
     pub fn pause() {}
     pub fn resume() {}
     pub fn seek_by(_ms: i32) {}
@@ -362,7 +378,7 @@ mod imp {
     pub const AVAILABLE: bool = false;
 }
 
-pub use imp::{callback, open, pause, restart, resume, seek_by, status, stop, AVAILABLE};
+pub use imp::{callback, open, pause, restart, restart_at, resume, seek_by, status, stop, AVAILABLE};
 #[cfg(target_os = "android")]
 pub use imp::set_activity;
 

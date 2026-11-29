@@ -62,18 +62,165 @@ pub struct Group {
     pub titles: usize,
 }
 
-/// "Show Name S01 E02" -> "Show Name".
+/// Season and episode read from a playlist title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EpMark {
+    pub season: u32,
+    pub episode: u32,
+}
+
+/// "Show Name S01 E02" -> "Show Name". Also `S01E02`, `S1 E2`, `1x02`,
+/// `Season 1 Episode 2` and dotted names such as `Show.Name.S01E02`.
 pub fn show_name(name: &str) -> String {
-    let b = name.as_bytes();
-    for i in 0..b.len() {
-        if (b[i] == b'S' || b[i] == b's') && i + 1 < b.len() && b[i + 1].is_ascii_digit() && (i == 0 || b[i - 1] == b' ' || b[i - 1] == b'-' || b[i - 1] == b'.') {
-            let t = name[..i].trim_end_matches([' ', '-', '.', '|']).trim();
+    match find_ep(name) {
+        Some((_, start, _)) if start > 0 => {
+            let t = name[..start].trim_end_matches(|c: char| matches!(c, ' ' | '-' | '.' | '|' | '_' | ':' | '/')).trim();
             if !t.is_empty() {
                 return t.to_string();
             }
         }
+        _ => {}
     }
     name.to_string()
+}
+
+/// Episode code plus the title that follows it. Films and unmatched names come back as season 0.
+pub fn episode_label(name: &str) -> (EpMark, String) {
+    match find_ep(name) {
+        Some((mark, _, end)) => {
+            let rest = name[end..].trim_matches(|c: char| matches!(c, ' ' | '-' | '.' | '|' | '_' | ':' | '/' | '[' | ']'));
+            let title = if rest.chars().any(|c| c.is_alphabetic()) {
+                if rest.contains(' ') || !rest.contains('.') { rest.to_string() } else { rest.replace('.', " ") }
+            } else {
+                format!("Episode {}", mark.episode)
+            };
+            (mark, title)
+        }
+        None => (EpMark { season: 0, episode: 0 }, name.to_string()),
+    }
+}
+
+fn find_ep(name: &str) -> Option<(EpMark, usize, usize)> {
+    let b: Vec<u8> = name.bytes().map(|c| c.to_ascii_lowercase()).collect();
+    find_season_phrase(&b).or_else(|| find_sxe(&b)).or_else(|| find_nxn(&b))
+}
+
+fn is_sep(c: u8) -> bool {
+    matches!(c, b' ' | b'.' | b'-' | b'_' | b'|' | b'/' | b'[' | b']' | b'(' | b')')
+}
+
+fn boundary(b: &[u8], i: usize) -> bool {
+    i == 0 || is_sep(b[i - 1]) || !b[i - 1].is_ascii_alphanumeric()
+}
+
+/// At most four digits. A longer run (a year, a resolution) is not an episode number.
+fn read_num(b: &[u8], mut i: usize) -> Option<(u32, usize)> {
+    if i >= b.len() || !b[i].is_ascii_digit() {
+        return None;
+    }
+    let mut n: u32 = 0;
+    let mut digits = 0;
+    while i < b.len() && b[i].is_ascii_digit() && digits < 4 {
+        n = n.saturating_mul(10).saturating_add((b[i] - b'0') as u32);
+        i += 1;
+        digits += 1;
+    }
+    if i < b.len() && b[i].is_ascii_digit() {
+        return None;
+    }
+    Some((n, i))
+}
+
+fn skip_seps(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && is_sep(b[i]) {
+        i += 1;
+    }
+    i
+}
+
+fn starts_with_word(b: &[u8], i: usize, word: &[u8]) -> bool {
+    i + word.len() <= b.len() && &b[i..i + word.len()] == word && (i + word.len() == b.len() || !b[i + word.len()].is_ascii_alphanumeric())
+}
+
+fn episode_ok(season: u32, episode: u32) -> bool {
+    (1..=80).contains(&season) && (1..=999).contains(&episode)
+}
+
+fn find_sxe(b: &[u8]) -> Option<(EpMark, usize, usize)> {
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b's' && boundary(b, i) {
+            if let Some((season, j)) = read_num(b, i + 1) {
+                let k = skip_seps(b, j);
+                if k < b.len() && b[k] == b'e' {
+                    if let Some((episode, end)) = read_num(b, k + 1) {
+                        if episode_ok(season, episode) {
+                            return Some((EpMark { season, episode }, i, end));
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_nxn(b: &[u8]) -> Option<(EpMark, usize, usize)> {
+    let mut i = 0;
+    while i < b.len() {
+        if boundary(b, i) {
+            if let Some((season, j)) = read_num(b, i) {
+                if j < b.len() && (b[j] == b'x') {
+                    if let Some((episode, end)) = read_num(b, j + 1) {
+                        if episode_ok(season, episode) {
+                            return Some((EpMark { season, episode }, i, end));
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_season_phrase(b: &[u8]) -> Option<(EpMark, usize, usize)> {
+    let mut i = 0;
+    while i < b.len() {
+        if boundary(b, i) && starts_with_word(b, i, b"season") {
+            let j = skip_seps(b, i + 6);
+            if let Some((season, k)) = read_num(b, j) {
+                let window = (k + 24).min(b.len());
+                let mut p = k;
+                while p < window {
+                    let word = if starts_with_word(b, p, b"episode") {
+                        Some(7)
+                    } else if starts_with_word(b, p, b"ep") {
+                        Some(2)
+                    } else {
+                        None
+                    };
+                    if let Some(wlen) = word {
+                        if boundary(b, p) {
+                            let mut q = skip_seps(b, p + wlen);
+                            if q < b.len() && b[q] == b'.' {
+                                q = skip_seps(b, q + 1);
+                            }
+                            if let Some((episode, end)) = read_num(b, q) {
+                                if episode_ok(season, episode) {
+                                    return Some((EpMark { season, episode }, i, end));
+                                }
+                            }
+                        }
+                    }
+                    p += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Playlist group titles for films and series are several genres joined with `;`
@@ -275,6 +422,28 @@ mod tests {
         let shows: Vec<_> = lib.series_groups.iter().map(|g| (g.name.as_str(), g.titles)).collect();
         assert_eq!(shows, vec![("Latest Releases", 1), ("Drama", 1), ("Reality", 1)]);
         assert_eq!(lib.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["News;Sport"]);
+    }
+
+    #[test]
+    fn episode_titles_cover_the_usual_playlist_shapes() {
+        assert_eq!(show_name("North S01 E01"), "North");
+        assert_eq!(show_name("North S01E02"), "North");
+        assert_eq!(show_name("North S1 E2"), "North");
+        assert_eq!(show_name("North 1x02"), "North");
+        assert_eq!(show_name("North Season 1 Episode 2"), "North");
+        assert_eq!(show_name("North Season 1 Ep. 2"), "North");
+        assert_eq!(show_name("Show.Name.S01E02.Pilot"), "Show.Name");
+        assert_eq!(show_name("Demo 1920x1080"), "Demo 1920x1080");
+        let (m, t) = episode_label("The Office S01 E02 Diversity Day");
+        assert_eq!((m.season, m.episode, t.as_str()), (1, 2, "Diversity Day"));
+        let (m, t) = episode_label("Show.Name.S01E02.Pilot");
+        assert_eq!((m.season, m.episode, t.as_str()), (1, 2, "Pilot"));
+        let (m, t) = episode_label("Quiz Season 3 Episode 4 The Final");
+        assert_eq!((m.season, m.episode, t.as_str()), (3, 4, "The Final"));
+        let (m, t) = episode_label("North 2x05");
+        assert_eq!((m.season, m.episode), (2, 5));
+        assert_eq!(t, "Episode 5");
+        assert_eq!(episode_label("A Film").0.season, 0);
     }
 }
 

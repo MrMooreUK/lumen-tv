@@ -57,6 +57,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private final float[] matrix = new float[16];
     private ExoPlayer exo;
     private String url, userAgent;
+    private long startMs;
     private boolean triedHls;
     private volatile int state = IDLE;
     private volatile int what, extra, width, height;
@@ -80,8 +81,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     // ---- called by Rust (GL thread): hand over to the main thread ----
 
-    /** Start a stream. Returns at once; the engine connects in the background. */
-    public void open(final String url, final String userAgent) {
+    /** Start a stream at `startMs` (0 from the beginning). Returns at once; the engine connects in the background. */
+    public void open(final String url, final String userAgent, final long startMs) {
         state = LOADING;
         buffering = true;
         what = extra = width = height = 0;
@@ -91,6 +92,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             public void run() {
                 VideoPlayer.this.url = url;
                 VideoPlayer.this.userAgent = userAgent;
+                VideoPlayer.this.startMs = Math.max(0, startMs);
                 triedHls = false;
                 start(false);
             }
@@ -232,6 +234,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
         p.setMediaItem(item.build());
         p.setPlayWhenReady(true);
+        // Seek before prepare so a resumed film starts there, instead of flashing the opening.
+        if (startMs > 0) {
+            p.seekTo(startMs);
+        }
         p.prepare();
         keepScreenOn(true);
         main.removeCallbacks(tick);

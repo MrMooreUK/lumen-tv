@@ -129,6 +129,28 @@ fn mix_hue(a: Color32, b: Color32) -> Color32 {
     crate::theme::mix(a, b, 0.5)
 }
 
+/// Position rail for a list the remote scrolls. The stock bar only appears under a pointer,
+/// which a TV never has, so a long list looked endless.
+pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &Ui, place: Option<&str>) {
+    let view_h = view.height();
+    if content_h <= view_h + 8.0 {
+        return;
+    }
+    let track = Rect::from_min_max(pos2(view.right() - 8.0, view.top() + 4.0), pos2(view.right() - 3.0, view.bottom() - 4.0));
+    p.rect_filled(track, CornerRadius::same(2), alpha(Color32::WHITE, 40));
+    let span = (content_h - view_h).max(1.0);
+    let thumb_h = (track.height() * (view_h / content_h)).clamp(24.0, track.height());
+    let travel = (track.height() - thumb_h).max(0.0);
+    let y = track.top() + (offset_y.clamp(0.0, span) / span) * travel;
+    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), thumb_h)), CornerRadius::same(2), t.p.accent_light);
+    if let Some(place) = place {
+        let g = p.layout_no_wrap(place.to_string(), t.font(11.0), t.p.accent_light);
+        let r = Rect::from_min_size(pos2(view.right() - g.size().x - 16.0, view.top() + 2.0), g.size());
+        p.rect_filled(r.expand2(vec2(4.0, 2.0)), CornerRadius::same(4), alpha(t.base, 220));
+        p.galley(r.min, g, t.p.accent_light);
+    }
+}
+
 pub fn progress(p: &Painter, r: Rect, frac: f32, ui: &Ui) {
     let r2 = CornerRadius::same((r.height() / 2.0) as u8);
     p.rect_filled(r, r2, alpha(Color32::WHITE, 30));

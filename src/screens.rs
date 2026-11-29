@@ -1,6 +1,6 @@
 //! Live TV, TV guide, movies & shows, search screens.
 
-use crate::app::{day_label, hm, App, Cat, Screen};
+use crate::app::{day_label, hm, App, Cat, Screen, SearchTitle};
 use crate::nav::Zone;
 use crate::m3u;
 use crate::model::{initials, Kind};
@@ -164,7 +164,7 @@ impl App {
                 return;
             }
             ui.spacing_mut().item_spacing.y = 2.0;
-            let mut sa = egui::ScrollArea::vertical().id_salt(("chlist", self.cat)).auto_shrink([false, false]);
+            let mut sa = egui::ScrollArea::vertical().id_salt(("chlist", self.cat)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]);
             if let Some(o) = self.pending_offset.take() {
                 sa = sa.vertical_scroll_offset(o);
             }
@@ -242,6 +242,8 @@ impl App {
                     self.scroll_to_sel = false;
                 }
             }
+            let place = (z == Zone::Channels).then(|| sel_pos.map(|p| format!("{} of {}", p + 1, list.len()))).flatten();
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, place.as_deref());
         });
         if let Some(i) = play {
             self.sel = Some(i);
@@ -840,6 +842,12 @@ impl App {
         }
         let z = self.nav.zone;
         let has_sel = self.vod_sel.map_or(false, |s| s < self.lib.channels.len() && self.lib.channels[s].kind == kind);
+        if kind == Kind::Series && has_sel {
+            let sel = self.vod_sel.unwrap();
+            let eps = items.iter().find(|(_, e)| e.contains(&sel)).map(|(_, e)| e.clone()).unwrap_or_else(|| vec![sel]);
+            self.series_page(ui, body, &eps, now);
+            return;
+        }
         // TV-sized screen: categories only while choosing one; details replace them.
         let compact = body.width() < 1000.0 && ring;
         let show_cats = !compact || !has_sel;
@@ -847,7 +855,7 @@ impl App {
         let gr = Rect::from_min_size(body.min, vec2(gw, body.height()));
         let dw = if has_sel { (body.width() * 0.3).clamp(if compact { 290.0 } else { 300.0 }, 400.0) } else { 0.0 };
         let dr = Rect::from_min_max(pos2(body.right() - dw, body.top()), body.max);
-        let lr = Rect::from_min_max(pos2(if show_cats { gr.right() + 16.0 } else { body.left() }, body.top()), pos2(if has_sel { dr.left() - 16.0 } else { body.right() }, body.bottom()));
+        let mut lr = Rect::from_min_max(pos2(if show_cats { gr.right() + 16.0 } else { body.left() }, body.top()), pos2(if has_sel { dr.left() - 16.0 } else { body.right() }, body.bottom()));
         let p = ui.painter().clone();
         if show_cats {
             card(&p, gr, &t);
@@ -881,6 +889,13 @@ impl App {
             });
         });
         }
+        // Continue watching sits above the posters. The remote reaches the same list from Library.
+        let resume_row = self.continue_for(kind);
+        if !resume_row.is_empty() {
+            let sr = Rect::from_min_size(lr.min, vec2(lr.width(), 96.0));
+            self.continue_strip(ui, sr, &resume_row, now);
+            lr = Rect::from_min_max(pos2(lr.left(), lr.top() + 108.0), lr.max);
+        }
         // Poster grid.
         let pw = if compact { 128.0 } else { 150.0 };
         let ph = pw * 1.5;
@@ -910,7 +925,7 @@ impl App {
                 return;
             }
             ui.spacing_mut().item_spacing.y = gap;
-            let mut sa = egui::ScrollArea::vertical().id_salt(("vodgrid", title)).auto_shrink([false, false]);
+            let mut sa = egui::ScrollArea::vertical().id_salt(("vodgrid", title)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]);
             if follow {
                 if let Some(o) = crate::nav::follow_offset(focus / cols, ph + 44.0 + gap, &self.nav.vod_vis, lr.height()) {
                     sa = sa.vertical_scroll_offset(o);
@@ -929,6 +944,7 @@ impl App {
                         let r = r.translate(vec2(0.0, -lift));
                         let p = ui.painter();
                         p.rect_filled(r.translate(vec2(0.0, 6.0)), CornerRadius::same(12), alpha(Color32::BLACK, 70));
+                        let frac = self.item_progress(eps);
                         let c = &self.lib.channels[ci];
                         widgets::poster(p, r, self.art.get(c.logo.as_deref()), c.hue, &initials(name), 34.0, 12);
                         widgets::gradient_rounded(p, Rect::from_min_max(pos2(r.left(), r.bottom() - 80.0), r.max), 12.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 150), alpha(Color32::BLACK, 150));
@@ -945,6 +961,9 @@ impl App {
                         if self.s.my_list.contains(&c.key) {
                             widgets::icon(p, r.right_top() + vec2(-16.0, 16.0), 13.0, Icon::Star, t.p.accent_light);
                         }
+                        if let Some(frac) = frac {
+                            widgets::progress(p, Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 9.0), vec2(r.width() - 20.0, 4.0)), frac, &t);
+                        }
                         let g = widgets::fit_rows(p, name, t.font(13.0), t.text, pw, 2);
                         p.galley(pos2(r.left(), r.bottom() + lift + 8.0), g, t.text);
                         if resp.clicked() {
@@ -960,6 +979,8 @@ impl App {
                 }
                 range
             });
+            let place = gz.then(|| format!("{} of {}", focus + 1, items.len()));
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, place.as_deref());
             // Rows drawn, as poster-row indices.
             self.nav.vod_vis = out.inner;
         });
@@ -983,6 +1004,286 @@ impl App {
             let sel = self.vod_sel.unwrap();
             let eps = items.iter().find(|(_, e)| e.contains(&sel)).map(|(_, e)| e.clone()).unwrap_or_else(|| vec![sel]);
             ui.scope_builder(egui::UiBuilder::new().max_rect(dr.shrink(16.0)), |ui| self.vod_detail(ui, sel, &eps, kind, now));
+        }
+    }
+
+    fn continue_for(&self, kind: Kind) -> Vec<crate::store::WatchProgress> {
+        self.s.progress.iter().filter(|p| self.lib.by_key.get(&p.key).is_some_and(|&i| self.lib.channels[i].kind == kind)).cloned().collect()
+    }
+
+    fn item_progress(&self, eps: &[usize]) -> Option<f32> {
+        self.s.progress.iter().find_map(|p| {
+            eps.iter().any(|&i| self.lib.channels.get(i).is_some_and(|c| c.key == p.key)).then_some(p.pos_ms as f32 / p.dur_ms.max(1) as f32)
+        })
+    }
+
+    fn latest_in(&self, eps: &[usize]) -> Option<usize> {
+        self.s.progress.iter().find_map(|p| eps.iter().copied().find(|&i| self.lib.channels.get(i).is_some_and(|c| c.key == p.key)))
+    }
+
+    /// Seasons in order. Titles with no episode code sit in season 0, after the real seasons.
+    fn series_seasons(&self, eps: &[usize]) -> Vec<(u32, Vec<usize>)> {
+        use std::collections::BTreeMap;
+        let mut map: BTreeMap<u32, Vec<(u32, String, usize)>> = BTreeMap::new();
+        for &i in eps {
+            let name = &self.lib.channels[i].name;
+            let (mark, _) = crate::model::episode_label(name);
+            map.entry(mark.season).or_default().push((mark.episode, name.clone(), i));
+        }
+        let mut seasons: Vec<(u32, Vec<usize>)> = map
+            .into_iter()
+            .map(|(s, mut v)| {
+                v.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+                (s, v.into_iter().map(|(_, _, i)| i).collect())
+            })
+            .collect();
+        if seasons.len() > 1 {
+            if let Some(i) = seasons.iter().position(|(s, _)| *s == 0) {
+                let extra = seasons.remove(i);
+                seasons.push(extra);
+            }
+        }
+        if seasons.is_empty() {
+            seasons.push((0, eps.to_vec()));
+        }
+        seasons
+    }
+
+    fn continue_strip(&mut self, ui: &mut egui::Ui, r: Rect, items: &[crate::store::WatchProgress], now: f64) {
+        let t = self.t;
+        let p = ui.painter();
+        p.text(r.left_top(), Align2::LEFT_TOP, "CONTINUE WATCHING", t.font(11.0), t.faint);
+        let mut play: Option<String> = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.left(), r.top() + 16.0), r.max)), |ui| {
+            egui::ScrollArea::horizontal().id_salt("contstrip").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for item in items {
+                        let (card, resp) = ui.allocate_exact_size(vec2(220.0, 72.0), Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(card, CornerRadius::same(12), alpha(t.card, 230));
+                        p.rect_stroke(card, CornerRadius::same(12), Stroke::new(1.0, t.line), StrokeKind::Inside);
+                        let ci = self.lib.by_key.get(&item.key).copied();
+                        let (hue, logo, initials_s) = match ci {
+                            Some(i) => {
+                                let c = &self.lib.channels[i];
+                                (c.hue, c.logo.clone(), initials(&c.name))
+                            }
+                            None => (0.6, None, initials(&item.title)),
+                        };
+                        let pr = Rect::from_min_size(card.min + vec2(8.0, 8.0), vec2(38.0, 56.0));
+                        widgets::poster(p, pr, self.art.get(logo.as_deref()), hue, &initials_s, 12.0, 6);
+                        let g = widgets::fit(p, &item.title, t.font(13.5), t.text, card.width() - 64.0);
+                        p.galley(card.min + vec2(54.0, 10.0), g, t.text);
+                        p.text(card.min + vec2(54.0, 32.0), Align2::LEFT_TOP, remain(item.pos_ms, item.dur_ms), t.font(11.5), t.dim);
+                        widgets::progress(p, Rect::from_min_size(card.min + vec2(54.0, 54.0), vec2(card.width() - 68.0, 4.0)), item.pos_ms as f32 / item.dur_ms.max(1) as f32, &t);
+                        if resp.hovered() {
+                            p.rect_stroke(card, CornerRadius::same(12), Stroke::new(1.5, t.p.accent_light), StrokeKind::Outside);
+                        }
+                        if resp.clicked() {
+                            play = Some(item.key.clone());
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(k) = play {
+            self.play_resume(&k, now);
+        }
+    }
+
+    /// Full-width series page: poster, resume, seasons and episode cards.
+    fn series_page(&mut self, ui: &mut egui::Ui, body: Rect, eps: &[usize], now: f64) {
+        let t = self.t;
+        if eps.is_empty() {
+            return;
+        }
+        let seasons = self.series_seasons(eps);
+        let show = show_name(&self.lib.channels[eps[0]].name);
+        let resume = self.latest_in(eps);
+        if self.vod_show != show {
+            self.vod_show = show.clone();
+            self.vod_season = resume.and_then(|i| seasons.iter().position(|(_, es)| es.contains(&i))).unwrap_or(0);
+            self.nav.idx = 0;
+        }
+        let season_i = self.vod_season.min(seasons.len().saturating_sub(1));
+        self.vod_season = season_i;
+        let season_eps = seasons.get(season_i).map(|(_, e)| e.clone()).unwrap_or_default();
+        let buttons = if resume.is_some() { 3 } else { 2 };
+        self.nav.detail_from = buttons;
+        self.nav.seasons = seasons.len();
+        self.nav.counts[3] = buttons + season_eps.len();
+        let ring = self.nav.show_focus() && self.nav.zone == Zone::VodDetail;
+        let idx = self.nav.idx.min(self.nav.counts[3].saturating_sub(1));
+        let fire = match self.nav.fire {
+            Some((Zone::VodDetail, k)) => Some(k),
+            _ => None,
+        };
+        let rep = resume.unwrap_or(eps[0]);
+        let p = ui.painter().clone();
+        let hero = Rect::from_min_size(body.min, vec2(body.width(), 188.0));
+        let poster = Rect::from_min_size(hero.min + vec2(4.0, 4.0), vec2(120.0, 180.0));
+        p.rect_filled(poster.translate(vec2(0.0, 8.0)), CornerRadius::same(14), alpha(Color32::BLACK, 90));
+        let logo = self.lib.channels[eps[0]].logo.clone();
+        let hue = self.lib.channels[eps[0]].hue;
+        widgets::poster(&p, poster, self.art.get_fade(logo.as_deref(), crate::art::FADE_DETAIL_S), hue, &initials(&show), 36.0, 14);
+        let x = poster.right() + 22.0;
+        let g = widgets::fit(&p, &show, t.font(26.0), t.text, hero.right() - x - 80.0);
+        p.galley(pos2(x, hero.top() + 6.0), g, t.text);
+        let tags = crate::model::genres(Kind::Series, &self.lib.channels[eps[0]].group).join("  ·  ");
+        let n_ep: usize = seasons.iter().map(|(_, e)| e.len()).sum();
+        let meta = format!(
+            "{tags}   ·   {} season{}   ·   {} episode{}",
+            seasons.len(),
+            if seasons.len() == 1 { "" } else { "s" },
+            n_ep,
+            if n_ep == 1 { "" } else { "s" }
+        );
+        let gm = widgets::fit(&p, &meta, t.font(13.5), t.dim, hero.right() - x - 16.0);
+        p.galley(pos2(x, hero.top() + 44.0), gm, t.dim);
+        if let Some(i) = resume {
+            if let Some(pr) = self.s.progress.iter().find(|pr| self.lib.channels.get(i).is_some_and(|c| c.key == pr.key)).cloned() {
+                let (mark, lab) = crate::model::episode_label(&self.lib.channels[i].name);
+                let line = if mark.season > 0 { format!("S{} E{}   {}", mark.season, mark.episode, lab) } else { lab };
+                let gl = widgets::fit(&p, &line, t.font(13.0), t.text, hero.right() - x - 140.0);
+                p.galley(pos2(x, hero.top() + 70.0), gl, t.text);
+                widgets::progress(&p, Rect::from_min_size(pos2(x, hero.top() + 94.0), vec2((hero.right() - x - 24.0).min(420.0), 5.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
+                p.text(pos2(x, hero.top() + 104.0), Align2::LEFT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.faint);
+            }
+        }
+        let close = Rect::from_min_size(pos2(hero.right() - 64.0, hero.top() + 4.0), vec2(60.0, 26.0));
+        let close_r = ui.interact(close, ui.scope_id().with(("series_close", &show)), Sense::click());
+        p.text(close.center(), Align2::CENTER_CENTER, "Close", t.font(13.0), if close_r.hovered() { t.text } else { t.dim });
+        if close_r.clicked() {
+            self.vod_sel = None;
+            self.nav.zone = Zone::VodGrid;
+        }
+        let mut act: Option<usize> = fire.filter(|k| *k < buttons);
+        let btn_r = Rect::from_min_size(pos2(x, hero.top() + 132.0), vec2(hero.right() - x - 8.0, 42.0));
+        let play_label = match resume {
+            Some(i) => {
+                let (m, _) = crate::model::episode_label(&self.lib.channels[i].name);
+                if m.season > 0 { format!("Resume   S{} E{}", m.season, m.episode) } else { "Resume".into() }
+            }
+            None => "Play".into(),
+        };
+        let in_list = self.lib.channels.get(rep).is_some_and(|c| self.s.my_list.contains(&c.key));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(btn_r), |ui| {
+            ui.horizontal(|ui| {
+                let labels: Vec<(String, bool)> = if resume.is_some() {
+                    vec![(play_label, true), ("From start".into(), false), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
+                } else {
+                    vec![(play_label, true), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
+                };
+                for (k, (label, accent)) in labels.into_iter().enumerate() {
+                    let r = if accent { accent_button(ui, &t, &label) } else { soft_button(ui, &label) };
+                    if ring && idx == k {
+                        widgets::focus_ring(ui.painter(), r.rect, 8.0, &t);
+                    }
+                    if r.clicked() {
+                        act = Some(k);
+                    }
+                }
+            });
+        });
+        match act {
+            Some(0) => self.play(resume.unwrap_or(season_eps.first().copied().unwrap_or(eps[0])), now),
+            Some(1) if resume.is_some() => self.play_from_start(resume.unwrap(), now),
+            Some(k) if k + 1 == buttons => {
+                if let Some(c) = self.lib.channels.get(rep) {
+                    let key = c.key.clone();
+                    let added = App::toggle_in(&mut self.s.my_list, &key);
+                    self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
+                    self.mark();
+                }
+            }
+            _ => {}
+        }
+        let chip_y = hero.bottom() + 8.0;
+        let mut chip_x = body.left();
+        let mut season_click: Option<usize> = None;
+        for (i, (n, es)) in seasons.iter().enumerate() {
+            let label = if *n == 0 { format!("Other  ·  {}", es.len()) } else { format!("Season {n}  ·  {}", es.len()) };
+            let g = p.layout_no_wrap(label, t.font(13.0), if i == season_i { Color32::WHITE } else { t.dim });
+            let cr = Rect::from_min_size(pos2(chip_x, chip_y), g.size() + vec2(22.0, 12.0));
+            if cr.right() > body.right() {
+                break;
+            }
+            p.rect_filled(cr, CornerRadius::same(14), if i == season_i { t.sel_strong } else { alpha(Color32::WHITE, 14) });
+            p.galley(cr.min + vec2(11.0, 6.0), g, if i == season_i { Color32::WHITE } else { t.dim });
+            if ring && i == season_i && idx >= buttons {
+                widgets::focus_ring(&p, cr, 14.0, &t);
+            }
+            let resp = ui.interact(cr, ui.scope_id().with(("season", &show, i)), Sense::click());
+            if resp.clicked() {
+                season_click = Some(i);
+            }
+            chip_x = cr.right() + 8.0;
+        }
+        if let Some(i) = season_click {
+            self.vod_season = i;
+            self.nav.idx = buttons;
+            self.nav.list_scroll = true;
+        }
+        let list = Rect::from_min_max(pos2(body.left(), chip_y + 40.0), body.max);
+        card(&p, list, &t);
+        let mut play_ep: Option<usize> = fire.filter(|k| *k >= buttons).and_then(|k| season_eps.get(k - buttons).copied());
+        let here = ring && idx >= buttons;
+        let follow = std::mem::take(&mut self.nav.list_scroll) && here;
+        let list_vis = self.nav.list_vis.clone();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(12.0)), |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let row_h = 78.0;
+            let mut sa = egui::ScrollArea::vertical()
+                .id_salt(("serieseps", &show, season_i))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, false]);
+            if follow {
+                if let Some(o) = crate::nav::follow_offset(idx - buttons, row_h + 8.0, &list_vis, ui.available_height()) {
+                    sa = sa.vertical_scroll_offset(o);
+                }
+            }
+            let place = here.then(|| format!("{} of {}", idx - buttons + 1, season_eps.len()));
+            let out = sa.show_rows(ui, row_h, season_eps.len(), |ui, range| {
+                for k in range.clone() {
+                    let e = season_eps[k];
+                    let (resp, r) = widgets::row(ui, row_h, false, &t);
+                    let focused = ring && idx == k + buttons;
+                    if focused {
+                        widgets::focus_ring(ui.painter(), r, 12.0, &t);
+                    }
+                    let name = self.lib.channels[e].name.clone();
+                    let key = self.lib.channels[e].key.clone();
+                    let (mark, label) = crate::model::episode_label(&name);
+                    let prog = self.s.progress.iter().find(|pr| pr.key == key).cloned();
+                    let p = ui.painter();
+                    let badge = Rect::from_min_size(r.min + vec2(8.0, 10.0), vec2(64.0, 58.0));
+                    p.rect_filled(badge, CornerRadius::same(10), if focused { t.p.accent } else { alpha(t.p.accent, 46) });
+                    let code = if mark.season > 0 { format!("S{:02}", mark.season) } else { "EP".into() };
+                    let num = if mark.episode > 0 { format!("E{:02}", mark.episode) } else { format!("{:02}", k + 1) };
+                    p.text(pos2(badge.center().x, badge.top() + 16.0), Align2::CENTER_CENTER, code, t.font(11.0), alpha(Color32::WHITE, 210));
+                    p.text(pos2(badge.center().x, badge.top() + 38.0), Align2::CENTER_CENTER, num, t.font(16.0), Color32::WHITE);
+                    let tw = r.width() - 200.0;
+                    let g = widgets::fit(p, &label, t.font(16.0), t.text, tw);
+                    p.galley(r.min + vec2(84.0, 14.0), g, t.text);
+                    if let Some(pr) = &prog {
+                        p.text(pos2(r.right() - 16.0, r.top() + 18.0), Align2::RIGHT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.p.accent_light);
+                        widgets::progress(p, Rect::from_min_size(r.min + vec2(84.0, 48.0), vec2(r.width() - 110.0, 5.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
+                    } else {
+                        p.text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, "Play", t.font(12.5), t.faint);
+                    }
+                    if resp.clicked() {
+                        play_ep = Some(e);
+                    }
+                }
+                range
+            });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, place.as_deref());
+            self.nav.list_vis = out.inner;
+        });
+        if let Some(e) = play_ep {
+            self.vod_sel = Some(e);
+            self.play(e, now);
         }
     }
 
@@ -1010,37 +1311,59 @@ impl App {
         ui.label(RichText::new(&title).size(21.0 * t.scale).strong());
         let tags = crate::model::genres(kind, &c.group).join(" · ");
         ui.label(RichText::new(if kind == Kind::Series { format!("{tags}  ·  {} episode{}", eps.len(), if eps.len() == 1 { "" } else { "s" }) } else { tags }).color(t.dim));
+        let saved = self.s.progress.iter().find(|p| p.key == c.key).cloned();
+        if let Some(pr) = &saved {
+            ui.add_space(8.0);
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(220.0), 6.0), Sense::hover());
+            widgets::progress(ui.painter(), bar, pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
+            ui.label(RichText::new(remain(pr.pos_ms, pr.dur_ms)).color(t.dim).size(12.0));
+        }
         ui.add_space(10.0);
-        // Remote order: Play, My list, then each episode.
+        // Remote order: Resume or Play, From start when there is a saved place, My list, then episodes.
         let ring = self.nav.show_focus() && self.nav.zone == Zone::VodDetail;
         let fire = match self.nav.fire {
             Some((Zone::VodDetail, k)) => Some(k),
             _ => None,
         };
         let show_eps = kind == Kind::Series && eps.len() > 1;
-        self.nav.counts[3] = 2 + if show_eps { eps.len() } else { 0 };
+        let resume = saved.is_some();
+        let nbtn = if resume { 3 } else { 2 };
+        self.nav.detail_from = 0;
+        self.nav.seasons = 0;
+        self.nav.counts[3] = nbtn + if show_eps { eps.len() } else { 0 };
         let idx = self.nav.idx;
-        let mut hit = fire.filter(|k| *k < 2);
+        let mut hit = fire.filter(|k| *k < nbtn);
         ui.horizontal(|ui| {
-            let r = accent_button(ui, &t, "Play");
+            let r = accent_button(ui, &t, if resume { "Resume" } else { "Play" });
             if ring && idx == 0 {
                 widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
             }
             if r.clicked() {
                 hit = Some(0);
             }
+            if resume {
+                let r = soft_button(ui, "From start");
+                if ring && idx == 1 {
+                    widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+                }
+                if r.clicked() {
+                    hit = Some(1);
+                }
+            }
+            let my = nbtn - 1;
             let inlist = self.s.my_list.contains(&c.key);
             let r = soft_button(ui, if inlist { "In My list" } else { "Add to My list" });
-            if ring && idx == 1 {
+            if ring && idx == my {
                 widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
             }
             if r.clicked() {
-                hit = Some(1);
+                hit = Some(my);
             }
         });
         match hit {
             Some(0) => self.play(ci, now),
-            Some(1) => {
+            Some(1) if resume => self.play_from_start(ci, now),
+            Some(k) if k + 1 == nbtn => {
                 let added = App::toggle_in(&mut self.s.my_list, &c.key);
                 self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
                 self.dirty = true;
@@ -1050,12 +1373,12 @@ impl App {
         if show_eps {
             ui.add_space(12.0);
             section_label(ui, &t, "Episodes");
-            let mut play: Option<usize> = fire.filter(|k| *k >= 2).and_then(|k| eps.get(k - 2).copied());
+            let mut play: Option<usize> = fire.filter(|k| *k >= nbtn).and_then(|k| eps.get(k - nbtn).copied());
             egui::ScrollArea::vertical().id_salt(("eps", ci)).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (k, &e) in eps.iter().enumerate() {
                     let (resp, r) = widgets::row(ui, 36.0, false, &t);
-                    if ring && idx == k + 2 {
+                    if ring && idx == k + nbtn {
                         widgets::focus_ring(ui.painter(), r, 8.0, &t);
                         if !ui.clip_rect().contains_rect(r) {
                             ui.scroll_to_rect(r, None);
@@ -1082,7 +1405,7 @@ impl App {
         let t = self.t;
         let now = ui.input(|i| i.time);
         let area = ui.max_rect();
-        let body = self.header(ui, area, "Search", "Channels and programs");
+        let body = self.header(ui, area, "Search", "Channels, films, shows and programs");
         let bar = Rect::from_min_size(body.min, vec2(body.width().min(720.0), 46.0));
         let ring = self.nav.show_focus();
         let z = self.nav.zone;
@@ -1094,7 +1417,7 @@ impl App {
                 p.rect_filled(r, CornerRadius::same(10), theme::mix(t.base, Color32::BLACK, 0.25));
                 p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, t.line), StrokeKind::Inside);
                 widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Search, t.dim);
-                let (s, col) = if self.query.is_empty() { ("Press OK to search channels and programs", t.faint) } else { (self.query.as_str(), t.text) };
+                let (s, col) = if self.query.is_empty() { ("Press OK, type a name, then Done", t.faint) } else { (self.query.as_str(), t.text) };
                 p.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, s, t.font(17.0), col);
                 if ring && z == Zone::SearchBox {
                     widgets::focus_ring(p, r, 10.0, &t);
@@ -1108,16 +1431,51 @@ impl App {
         let q = self.query.trim().to_lowercase();
         let rest = Rect::from_min_max(pos2(body.left(), bar.bottom() + 16.0), body.max);
         if q.is_empty() {
-            self.nav.counts[0] = 0;
-            self.nav.counts[1] = 0;
+            self.nav.search_n = [0; 3];
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
                 ui.add_space(30.0);
-                ui.label(RichText::new("Press OK and type a channel name or a program title.").color(t.dim));
+                ui.label(RichText::new("Press OK, type a channel, film, show or programme, then Done.").color(t.dim));
             });
             return;
         }
-        let fresh = self.search_cache.as_ref().map_or(true, |(qq, v, _, _)| *qq != q || *v != self.version);
+        let fresh = self.search_cache.as_ref().map_or(true, |(qq, v, _, _, _)| *qq != q || *v != self.version);
         if fresh {
+            let mut titles: Vec<SearchTitle> = vec![];
+            let mut seen: std::collections::HashMap<(Kind, String), usize> = std::collections::HashMap::new();
+            for kind in [Kind::Movie, Kind::Series] {
+                let list = if kind == Kind::Movie { &self.lib.movies } else { &self.lib.series };
+                for &i in list {
+                    let name = &self.lib.channels[i].name;
+                    let show = if kind == Kind::Series { show_name(name) } else { name.clone() };
+                    let (_, episode) = crate::model::episode_label(name);
+                    let show_l = show.to_lowercase();
+                    let episode_l = episode.to_lowercase();
+                    if !show_l.contains(&q) && !name.to_lowercase().contains(&q) && !episode_l.contains(&q) {
+                        continue;
+                    }
+                    let matched_episode = kind == Kind::Series && !show_l.contains(&q) && episode_l.contains(&q);
+                    match seen.get(&(kind, show.clone())) {
+                        Some(&k) => {
+                            titles[k].ids.push(i);
+                            if titles[k].blurb.is_empty() && matched_episode {
+                                titles[k].blurb = episode.clone();
+                            }
+                        }
+                        None => {
+                            if titles.len() >= 80 {
+                                continue;
+                            }
+                            seen.insert((kind, show.clone()), titles.len());
+                            titles.push(SearchTitle {
+                                kind,
+                                title: show,
+                                ids: vec![i],
+                                blurb: if matched_episode { episode } else { String::new() },
+                            });
+                        }
+                    }
+                }
+            }
             let chans: Vec<usize> = self.lib.live.iter().copied().filter(|i| self.lib.channels[*i].name.to_lowercase().contains(&q)).take(200).collect();
             let mut progs = vec![];
             'outer: for &ci in &self.lib.live {
@@ -1126,31 +1484,47 @@ impl App {
                 for (k, pg) in s.iter().enumerate().skip(from) {
                     if pg.title.to_lowercase().contains(&q) {
                         progs.push((ci, k));
-                        if progs.len() >= 300 {
+                        if progs.len() >= 200 {
                             break 'outer;
                         }
                     }
                 }
             }
             progs.sort_by_key(|(ci, k)| self.lib.schedule(*ci)[*k].start);
-            self.search_cache = Some((q.clone(), self.version, chans, progs));
+            self.search_cache = Some((q.clone(), self.version, titles, chans, progs));
         }
-        let (_, _, chans, progs) = self.search_cache.clone().unwrap();
-        let half = (rest.width() - 16.0) / 2.0;
-        let lr = Rect::from_min_size(rest.min, vec2(half, rest.height()));
-        let rr = Rect::from_min_max(pos2(lr.right() + 16.0, rest.top()), rest.max);
+        let (_, _, titles, chans, progs) = self.search_cache.clone().unwrap();
+        self.nav.search_n = [titles.len(), chans.len(), progs.len()];
+        if std::mem::take(&mut self.nav.search_focus) {
+            self.nav.idx = 0;
+            self.nav.zone = if !titles.is_empty() {
+                Zone::SearchTitles
+            } else if !chans.is_empty() {
+                Zone::SearchChannels
+            } else if !progs.is_empty() {
+                Zone::SearchPrograms
+            } else {
+                Zone::SearchBox
+            };
+        }
+        let z = self.nav.zone;
+        let gap = 12.0;
+        let col_w = (rest.width() - gap * 2.0) / 3.0;
+        let cols_r = [0.0, 1.0, 2.0].map(|i| Rect::from_min_size(pos2(rest.left() + i * (col_w + gap), rest.top()), vec2(col_w, rest.height())));
         let p = ui.painter().clone();
-        card(&p, lr, &t);
-        card(&p, rr, &t);
+        for r in &cols_r {
+            card(&p, *r, &t);
+        }
         let mut play: Option<usize> = None;
         let mut goto: Option<usize> = None;
+        let mut open_title: Option<usize> = None;
         let mut menu_for: Option<usize> = None;
         let mut remind: Option<(usize, usize)> = None;
-        self.nav.counts[0] = chans.len();
-        self.nav.counts[1] = progs.len();
         let idx = self.nav.idx;
         let follow = std::mem::take(&mut self.nav.list_scroll);
         match self.nav.fire {
+            Some((Zone::SearchTitles, k)) if k < titles.len() => open_title = Some(k),
+            Some((Zone::SearchTitles, k)) if usize::MAX - k < titles.len() => menu_for = Some(titles[usize::MAX - k].ids[0]),
             Some((Zone::SearchChannels, k)) if k < chans.len() => goto = Some(chans[k]),
             Some((Zone::SearchChannels, k)) if usize::MAX - k < chans.len() => menu_for = Some(chans[usize::MAX - k]),
             // Hold OK on a program: its options (remind, record, watch from start…).
@@ -1171,14 +1545,64 @@ impl App {
         }
         let list_vis = self.nav.list_vis.clone();
         let mut new_vis = None;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(lr.shrink(12.0)), |ui| {
+        // Films and shows.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(cols_r[0].shrink(10.0)), |ui| {
+            section_label(ui, &t, &format!("Films & shows · {}", titles.len()));
+            if titles.is_empty() {
+                ui.label(RichText::new("Nothing found").color(t.faint));
+            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let here = z == Zone::SearchTitles;
+            let mut sa = egui::ScrollArea::vertical().id_salt("sti").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]);
+            if follow && here {
+                if let Some(o) = crate::nav::follow_offset(idx, 58.0, &list_vis, ui.available_height()) {
+                    sa = sa.vertical_scroll_offset(o);
+                }
+            }
+            let out = sa.show_rows(ui, 56.0, titles.len(), |ui, range| {
+                for k in range.clone() {
+                    let hit = &titles[k];
+                    let (resp, r) = widgets::row(ui, 56.0, false, &t);
+                    if ring && here && k == idx {
+                        widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                    }
+                    let ci = hit.ids[0];
+                    let c = &self.lib.channels[ci];
+                    let p = ui.painter();
+                    let pr = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(30.0, 44.0));
+                    widgets::poster(p, pr, self.art.get(c.logo.as_deref()), c.hue, &initials(&hit.title), 11.0, 5);
+                    let kind_s = if hit.kind == Kind::Movie { "Film" } else { "Show" };
+                    let sub = if !hit.blurb.is_empty() {
+                        hit.blurb.clone()
+                    } else if hit.kind == Kind::Series {
+                        format!("{kind_s}  ·  {} episode{}", hit.ids.len(), if hit.ids.len() == 1 { "" } else { "s" })
+                    } else {
+                        kind_s.into()
+                    };
+                    let g = widgets::fit(p, &hit.title, t.font(14.0), t.text, r.width() - 52.0);
+                    p.galley(r.min + vec2(44.0, 8.0), g, t.text);
+                    let g2 = widgets::fit(p, &sub, t.font(12.0), t.dim, r.width() - 52.0);
+                    p.galley(r.min + vec2(44.0, 30.0), g2, t.dim);
+                    if resp.clicked() {
+                        open_title = Some(k);
+                    }
+                }
+                range
+            });
+            let place = here.then(|| format!("{} of {}", idx + 1, titles.len().max(1)));
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, place.as_deref());
+            if here {
+                new_vis = Some(out.inner);
+            }
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(cols_r[1].shrink(10.0)), |ui| {
             section_label(ui, &t, &format!("Channels · {}", chans.len()));
             if chans.is_empty() {
                 ui.label(RichText::new("Nothing found").color(t.faint));
             }
             ui.spacing_mut().item_spacing.y = 2.0;
             let here = z == Zone::SearchChannels;
-            let mut sa = egui::ScrollArea::vertical().id_salt("sch").auto_shrink([false, false]);
+            let mut sa = egui::ScrollArea::vertical().id_salt("sch").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]);
             if follow && here {
                 if let Some(o) = crate::nav::follow_offset(idx, 54.0, &list_vis, ui.available_height()) {
                     sa = sa.vertical_scroll_offset(o);
@@ -1208,18 +1632,20 @@ impl App {
                 }
                 range
             });
+            let place = here.then(|| format!("{} of {}", idx + 1, chans.len().max(1)));
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, place.as_deref());
             if here {
                 new_vis = Some(out.inner);
             }
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rr.shrink(12.0)), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(cols_r[2].shrink(10.0)), |ui| {
             section_label(ui, &t, &format!("Programs · {}", progs.len()));
             if progs.is_empty() {
                 ui.label(RichText::new("Nothing found").color(t.faint));
             }
             ui.spacing_mut().item_spacing.y = 2.0;
             let here = z == Zone::SearchPrograms;
-            let mut sa = egui::ScrollArea::vertical().id_salt("spr").auto_shrink([false, false]);
+            let mut sa = egui::ScrollArea::vertical().id_salt("spr").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]);
             if follow && here {
                 if let Some(o) = crate::nav::follow_offset(idx, 54.0, &list_vis, ui.available_height()) {
                     sa = sa.vertical_scroll_offset(o);
@@ -1235,16 +1661,12 @@ impl App {
                     }
                     let p = ui.painter();
                     let live = pg.start <= self.now;
-                    p.text(r.min + vec2(10.0, 10.0), Align2::LEFT_TOP, if live { "Now".to_string() } else { hm(pg.start) }, t.font(12.5), t.p.accent_light);
-                    p.text(r.min + vec2(10.0, 30.0), Align2::LEFT_TOP, day_label(pg.start, self.now), t.font(10.5), t.faint);
-                    let g = widgets::fit(p, &pg.title, t.font(14.0), t.text, r.width() - 120.0);
-                    p.galley(r.min + vec2(86.0, 8.0), g, t.text);
-                    let g2 = widgets::fit(p, &self.lib.channels[ci].name, t.font(12.0), t.dim, r.width() - 120.0);
-                    p.galley(r.min + vec2(86.0, 28.0), g2, t.dim);
-                    if !live {
-                        let on = self.has_reminder(ci, pg.start);
-                        widgets::icon(p, pos2(r.right() - 18.0, r.center().y), 14.0, Icon::Bell, if on { t.p.accent_light } else { t.faint });
-                    }
+                    p.text(r.min + vec2(8.0, 10.0), Align2::LEFT_TOP, if live { "Now".to_string() } else { hm(pg.start) }, t.font(12.0), t.p.accent_light);
+                    p.text(r.min + vec2(8.0, 30.0), Align2::LEFT_TOP, day_label(pg.start, self.now), t.font(10.5), t.faint);
+                    let g = widgets::fit(p, &pg.title, t.font(13.5), t.text, r.width() - 78.0);
+                    p.galley(r.min + vec2(62.0, 8.0), g, t.text);
+                    let g2 = widgets::fit(p, &self.lib.channels[ci].name, t.font(12.0), t.dim, r.width() - 78.0);
+                    p.galley(r.min + vec2(62.0, 28.0), g2, t.dim);
                     if resp.clicked() {
                         if live {
                             goto = Some(ci);
@@ -1258,6 +1680,8 @@ impl App {
                 }
                 range
             });
+            let place = here.then(|| format!("{} of {}", idx + 1, progs.len().max(1)));
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, place.as_deref());
             if here {
                 new_vis = Some(out.inner);
             }
@@ -1267,6 +1691,22 @@ impl App {
         }
         if let Some(ci) = menu_for {
             self.channel_menu(ci);
+        }
+        if let Some(k) = open_title {
+            let hit = titles[k].clone();
+            let mut ci = hit.ids[0];
+            if hit.kind == Kind::Series && !hit.blurb.is_empty() {
+                if let Some(i) = hit.ids.iter().copied().find(|&i| crate::model::episode_label(&self.lib.channels[i].name).1 == hit.blurb) {
+                    ci = i;
+                }
+            }
+            self.vod_cat = None;
+            self.vod_query.clear();
+            self.vod_show.clear();
+            self.vod_sel = Some(ci);
+            self.go_screen(if hit.kind == Kind::Movie { Screen::Movies } else { Screen::Shows });
+            self.nav.zone = Zone::VodDetail;
+            self.nav.idx = 0;
         }
         if let Some(ci) = goto {
             self.cat = Cat::All;
@@ -1283,6 +1723,11 @@ impl App {
             self.remind(ci, pg.start, pg.stop, &pg.title, now);
         }
     }
+}
+
+fn remain(pos: u64, dur: u64) -> String {
+    let left = dur.saturating_sub(pos) / 1000;
+    if left >= 3600 { format!("{}h {:02}m left", left / 3600, left / 60 % 60) } else { format!("{}m left", (left / 60).max(1)) }
 }
 
 /// "Show Name S01 E02" -> "Show Name".
