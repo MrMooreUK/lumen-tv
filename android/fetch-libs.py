@@ -16,6 +16,9 @@ import xml.etree.ElementTree as ET
 ROOTS = [
     ("androidx.media3", "media3-exoplayer", "1.5.1"),
     ("androidx.media3", "media3-exoplayer-hls", "1.5.1"),
+    ("androidx.media3", "media3-exoplayer-dash", "1.5.1"),
+    ("androidx.media3", "media3-exoplayer-rtsp", "1.5.1"),
+    ("androidx.media3", "media3-exoplayer-smoothstreaming", "1.5.1"),
     # Software sound decoders (AC3, E-AC3, DTS, TrueHD, MP3, AAC...) for TVs whose chips lack them,
     # like the original's libffmpegJNI.so. Prebuilt by the Jellyfin project (open source).
     ("org.jellyfin.media3", "media3-ffmpeg-decoder", "1.5.0+1"),

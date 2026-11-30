@@ -28,17 +28,37 @@ pub fn candidates(choice: usize) -> Vec<&'static str> {
 
 /// Stream type from the address, so the player can pick its decoder without probing.
 pub fn mime_for(url: &str) -> &'static str {
-    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    let lower = url.to_ascii_lowercase();
+    let scheme = lower.split("://").next().unwrap_or("");
+    if scheme == "rtsp" || scheme == "rtsps" {
+        return "application/x-rtsp";
+    }
+    if scheme == "udp" || scheme == "rtp" {
+        return "video/mp2t";
+    }
+    let path = lower.split(['?', '#']).next().unwrap_or(&lower);
     if path.ends_with(".m3u8") || path.contains("/hls/") {
         "application/x-mpegURL"
     } else if path.ends_with(".mpd") {
         "application/dash+xml"
-    } else if path.ends_with(".ts") || path.contains("/live/") {
+    } else if path.ends_with(".ism") || path.ends_with(".isml") || path.contains(".ism/manifest") {
+        "application/vnd.ms-sstr+xml"
+    } else if path.ends_with(".ts") || path.ends_with(".m2ts") || path.ends_with(".mts") || path.contains("/live/") {
         "video/mp2t"
-    } else if path.ends_with(".mp4") || path.ends_with(".m4v") {
+    } else if path.ends_with(".mp4") || path.ends_with(".m4v") || path.ends_with(".mov") {
         "video/mp4"
     } else if path.ends_with(".mkv") {
         "video/x-matroska"
+    } else if path.ends_with(".webm") {
+        "video/webm"
+    } else if path.ends_with(".avi") {
+        "video/x-msvideo"
+    } else if path.ends_with(".flv") {
+        "video/x-flv"
+    } else if path.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if path.ends_with(".aac") {
+        "audio/aac"
     } else {
         "video/*"
     }
@@ -302,6 +322,11 @@ mod tests {
         assert_eq!(mime_for("https://x/a/index.m3u8?token=1"), "application/x-mpegURL");
         assert_eq!(mime_for("http://x/movie/u/p/9.mkv"), "video/x-matroska");
         assert_eq!(mime_for("http://x/stream"), "video/*");
+        assert_eq!(mime_for("http://x/live/u/p/12"), "video/mp2t");
+        assert_eq!(mime_for("https://x/manifest.mpd?t=1"), "application/dash+xml");
+        assert_eq!(mime_for("rtsp://cam/stream"), "application/x-rtsp");
+        assert_eq!(mime_for("udp://@239.1.1.1:1234"), "video/mp2t");
+        assert_eq!(mime_for("http://x/film.webm"), "video/webm");
         assert_eq!(candidates(3), vec!["org.videolan.vlc"]);
         assert!(candidates(4).is_empty());
         assert_eq!(candidates(0).len(), 4);

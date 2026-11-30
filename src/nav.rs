@@ -69,6 +69,8 @@ pub enum Zone {
     GuideGrid,
     VodCats,
     VodGrid,
+    /// Continue watching, the row above the posters.
+    VodResume,
     VodDetail,
     SearchBox,
     SearchTitles,
@@ -219,6 +221,9 @@ pub struct Nav {
     pub detail_from: usize,
     /// Seasons on the open series page.
     pub seasons: usize,
+    /// Continue watching row: focused card, and how many cards were drawn last frame.
+    pub resume_i: usize,
+    pub resume_n: usize,
     ok_down: Option<f64>,
     ok_long: bool,
     back_down: Option<f64>,
@@ -257,6 +262,8 @@ impl Default for Nav {
             search_focus: false,
             detail_from: 0,
             seasons: 0,
+            resume_i: 0,
+            resume_n: 0,
             ok_down: None,
             ok_long: false,
             back_down: None,
@@ -577,6 +584,14 @@ impl App {
             let target = match z {
                 Zone::GuideGrid => self.guide_sel.map(|g| g.0),
                 Zone::VodGrid | Zone::VodDetail => self.vod_sel,
+                Zone::VodResume => {
+                    let kind = if self.screen == Screen::Movies { Kind::Movie } else { Kind::Series };
+                    let rows = self.continue_for(kind);
+                    if let Some(p) = rows.get(self.nav.resume_i.min(rows.len().saturating_sub(1))) {
+                        self.play_resume(&p.key, now);
+                    }
+                    return;
+                }
                 _ => self.sel,
             };
             if let Some(i) = target {
@@ -803,7 +818,12 @@ impl App {
                     Left if f % cols == 0 => self.nav.zone = Zone::VodCats,
                     Left => self.nav.vod_focus = f - 1,
                     Right => self.nav.vod_focus = step(f, n, 1),
-                    Up if f < cols => {}
+                    Up if f < cols => {
+                        if self.nav.resume_n > 0 {
+                            self.nav.zone = Zone::VodResume;
+                            self.nav.resume_i = self.nav.resume_i.min(self.nav.resume_n - 1);
+                        }
+                    }
                     Up => self.nav.vod_focus = f - cols,
                     Down if f + cols < n => self.nav.vod_focus = f + cols,
                     Down => {}
@@ -819,6 +839,23 @@ impl App {
                     _ => {}
                 }
                 self.nav.list_scroll = true;
+            }
+            Zone::VodResume => {
+                let n = self.nav.resume_n;
+                if n == 0 {
+                    self.nav.zone = Zone::VodGrid;
+                } else {
+                    let i = self.nav.resume_i.min(n - 1);
+                    match b {
+                        Left if i == 0 => self.nav.zone = Zone::VodCats,
+                        Left => self.nav.resume_i = i - 1,
+                        Right => self.nav.resume_i = step(i, n, 1),
+                        Down => self.nav.zone = Zone::VodGrid,
+                        Ok => self.nav.fire = Some((Zone::VodResume, i)),
+                        Back => self.nav.zone = Zone::VodGrid,
+                        _ => {}
+                    }
+                }
             }
             Zone::VodDetail => {
                 let n = self.nav.counts[3].max(1);

@@ -2,13 +2,16 @@
 <!-- Lumen TV for Google TV / Android TV. A NativeActivity runs the Rust app (liblumen_tv.so). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="tv.lumen.player"
-    android:versionCode="5"
-    android:versionName="1.4">
+    android:versionCode="6"
+    android:versionName="1.5">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Keep the network up while a stream is playing, and join UDP multicast channels. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Settings → General → Download and install. Android still asks the user to confirm. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

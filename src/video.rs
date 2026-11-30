@@ -209,9 +209,10 @@ mod imp {
 
     unsafe fn build_gl(gl: &glow::Context) -> Result<Gl, String> {
         unsafe {
+            // highp: mediump cannot address every texel of a 1080p or 4K frame, so the picture softens.
             let vs_src = "#version 300 es
 uniform mat4 u_tex;
-out vec2 v_uv;
+out highp vec2 v_uv;
 void main() {
     vec2 p = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
     v_uv = (u_tex * vec4(p, 0.0, 1.0)).xy;
@@ -219,9 +220,9 @@ void main() {
 }";
             let fs_src = "#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
-precision mediump float;
+precision highp float;
 uniform samplerExternalOES u_s;
-in vec2 v_uv;
+in highp vec2 v_uv;
 out vec4 o;
 void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
             let program = gl.create_program()?;

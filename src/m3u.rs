@@ -44,6 +44,15 @@ fn title(line: &str) -> String {
     last.map(|i| line[i + 1..].trim().to_string()).unwrap_or_default()
 }
 
+/// Seconds after `#EXTINF:`. Live lines use -1, which is not a runtime.
+fn extinf_runtime(rest: &str) -> u32 {
+    let n: String = rest.trim_start().chars().take_while(|c| *c == '-' || c.is_ascii_digit()).collect();
+    match n.parse::<i64>() {
+        Ok(s) if s > 0 => u32::try_from(s).unwrap_or(0),
+        _ => 0,
+    }
+}
+
 pub fn kind_of(url: &str, group: &str) -> Kind {
     let u = url.to_ascii_lowercase();
     if u.contains("/series/") {
@@ -87,6 +96,7 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
                 source: attr(rest, "catchup-source").unwrap_or_default(),
             });
             let number = attr(rest, "tvg-chno").and_then(|v| v.parse().ok());
+            let rating = attr(rest, "rating").or_else(|| attr(rest, "tvg-rating")).unwrap_or_default();
             pending = Some(Channel {
                 key: String::new(),
                 hue: hue_of(&display),
@@ -103,6 +113,8 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
                 kind: Kind::Live,
                 sched: None,
                 auto_number: number.is_none(),
+                rating,
+                runtime_s: extinf_runtime(rest),
             });
         } else if let Some(g) = line.strip_prefix("#EXTGRP:") {
             grp = Some(g.trim().to_string());
@@ -220,6 +232,10 @@ mod tests {
         assert_eq!(p.channels[1].group, "Sport");
         assert_eq!(p.channels[1].user_agent.as_deref(), Some("UA1"));
         assert_eq!(p.channels[2].kind, crate::model::Kind::Movie);
+        assert_eq!(p.channels[0].runtime_s, 0);
+        let film = super::parse("#EXTINF:5400 group-title=\"Drama\" rating=\"7.8\",Quiet Fields\nhttp://s/movie/u/p/9.mp4\n", 1, 0);
+        assert_eq!(film.channels[0].runtime_s, 5400);
+        assert_eq!(film.channels[0].rating, "7.8");
     }
 
     #[test]

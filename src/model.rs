@@ -36,6 +36,10 @@ pub struct Channel {
     pub kind: Kind,
     /// Colour seed for the generated logo tile.
     pub hue: f32,
+    /// Star rating from the playlist (`rating` or `tvg-rating`), when the line has one.
+    pub rating: String,
+    /// Length in seconds from `#EXTINF`, when that number is a real duration and not -1.
+    pub runtime_s: u32,
     /// Index into `Library::schedules`.
     pub sched: Option<usize>,
     /// Number given in order (the playlist had no tvg-chno), so it can be renumbered once
@@ -395,6 +399,8 @@ mod tests {
             hue: 0.0,
             sched: None,
             auto_number: false,
+            rating: String::new(),
+            runtime_s: 0,
         }
     }
 

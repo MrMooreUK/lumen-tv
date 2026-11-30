@@ -161,19 +161,29 @@ Default theme: Blue (**estimated**). Accent 30 % = alpha 0x30, 60 % = alpha 0x60
 * **Built-in player (default).** The original plays inside the app on ExoPlayer: it ships
   `libffmpegJNI.so`, ExoPlayer's FFmpeg audio extension (`ffmpegDecode` 0x29e6c, `ffmpegInitialize` 0x29d8c).
   Lumen TV does the same with AndroidX Media3 ExoPlayer 1.5.1 (open source; `android/java/.../VideoPlayer.java`,
-  fetched and checksum-pinned by `android/fetch-libs.py`, shrunk by R8 to ~1.2 MB of code). It plays live MPEG-TS
-  over HTTP, HLS (TS and fMP4), MP4 and MKV on the TV's hardware decoders. Frames go into a SurfaceTexture that
-  `src/video.rs` draws full screen inside the UI with one shader (no frame copies, no second window), so the
-  banner, menus and PIN prompt draw over live video.
+  fetched and checksum-pinned by `android/fetch-libs.py`, shrunk by R8). It plays live MPEG-TS over HTTP,
+  HLS (TS and fMP4), DASH, SmoothStreaming, RTSP, UDP/RTP multicast, and MP4 / MKV / WebM on the TV's hardware
+  video decoders (software video decoders are skipped). Frames go into a SurfaceTexture that `src/video.rs`
+  draws full screen inside the UI with one shader (no frame copies, no second window), so the banner, menus
+  and PIN prompt draw over live video. A new frame is latched only when the decoder has one.
   * Original's engine (decompiled): ExoPlayer 2 (`com.google.android.exoplayer2`, 380 classes). Its builder
     `p137/C4081.C4083` makes the load control `p137/C4133` with `new C4850(true, 65536)` (64 KB allocator) and
     `(minBufferMs 50000, maxBufferMs 50000, bufferForPlaybackMs 2500, bufferForPlaybackAfterRebufferMs 5000)`,
     and no other code replaces it. Live speed correction `C4130(0.97, 1.03, 1000 ms, …, 20 ms, 500 ms, 0.999)`
     = library defaults. HTTP source `upstream/C1121` builder: connect 8000 ms, read 8000 ms.
-  * Lumen TV uses the same: 64 KB allocator, 50 s ahead, 5 s after a stall, 8 s connect / read timeouts.
-    Films, episodes and recordings wait for the original's 2.5 s before the first picture
-    (`VideoPlayer.isFilm`: Xtream `/movie/` and `/series/` addresses, local files, .mp4/.mkv/.avi/.mov). One
-    deliberate change for the faster zapping the person asked for: live channels start after 1 s.
+  * Lumen TV keeps the 64 KB allocator. Films still wait 2.5 s, then hold 30–50 s
+    (`VideoPlayer.isFilm`: Xtream `/movie/` and `/series/` addresses, local files, .mp4/.mkv/.avi/.mov).
+    Live channels start after 2 s (a 1 s start stalled on the first network hiccup) and hold 15–30 s.
+    Time is preferred over the byte cap, so a high-bitrate channel is not left with a sliver of buffer.
+    Connect timeout is 10 s, read timeout 20 s. A raw live stream that runs thin plays at 0.96× to refill
+    without stopping; HLS and DASH sit 12 s behind the live edge and drift between 0.97× and 1.04× instead.
+    A stall under half a second does not show the spinner.
+  * Adaptive streams (HLS, DASH, SmoothStreaming) open on the highest rendition the screen and the
+    hardware decoder can show. The first bandwidth guess is 25 Mb/s, kept and updated across channel
+    changes; the picture steps up in about 4 s and steps down only when the buffer runs thin. There
+    is no SD or bitrate cap. The screen's current mode is the resolution cap, so a 1080p mode does
+    not decode a 4K rung it cannot display. Surround sound stays eligible when the television reports
+    a stereo mixer. The shader samples the frame at high precision so a 1080p or 4K picture is not softened.
   * Sound decoders: the original ships `libffmpegJNI.so`, ExoPlayer's FFmpeg extension, loaded by the renderer
     factory `p137/C4138` ("Loaded FfmpegAudioRenderer"). Its decoders (`.dynstr`): aac, ac3, dca (DTS), eac3, mlp,
     mp3, truehd. `ffmpegInitialize` (0x29e6c) finds the decoder by name (logs "Codec not found." otherwise) and
@@ -217,9 +227,9 @@ Default theme: Blue (**estimated**). Accent 30 % = alpha 0x30, 60 % = alpha 0x60
 | PIN entry | on-screen 3×4 number pad; checks at 4 digits | `C2345.m5231` |
 | Text entry | on-screen keyboard (with `http://`, `https://`, `.m3u` keys) | new for TV |
 
-Zones: rail → groups → channels → buttons → up next (TV); category chips ↔ grid (guide); categories → posters →
-details (movies/shows); search box → channels ↔ programmes; settings list → settings page (Up/Down step through items
-in order). On a 960×540-point TV screen the TV and Movies screens show two columns at a time.
+Zones: rail → groups → channels → buttons → up next (TV); category chips ↔ grid (guide); categories → continue
+watching → posters → details (movies/shows); search box → channels ↔ programmes; settings list → settings page
+(Up/Down step through items in order). On a 960×540-point TV screen the TV and Movies screens show two columns at a time.
 
 Polish rules (new): Settings / Library pages never wrap from the last item back to the first (or the reverse); Up
 from the first item goes to the tabs; when the focused item is deleted, focus lands on the next one. Pickers open the

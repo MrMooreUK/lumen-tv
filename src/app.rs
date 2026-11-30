@@ -7,7 +7,7 @@ use crate::player::{self, RecHandle};
 use crate::store::{self, RecState, Recording, Reminder, Saved};
 use crate::theme::{self, alpha};
 use crate::widgets::{self, Icon};
-use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, Rect, Sense};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -88,6 +88,8 @@ pub struct Playback {
     /// Info banner shown until this time.
     pub banner_until: f64,
     pub status: crate::video::Status,
+    /// When the current stall started, so a blink of buffering does not flash the spinner.
+    pub buffer_since: Option<f64>,
     /// Channel whose info is shown by Up / Down in "show info" mode; OK turns it on.
     pub peek: Option<usize>,
 }
@@ -172,6 +174,12 @@ pub struct App {
     /// Screen-change fade: which screen is on show and since when.
     pub shown_screen: Option<Screen>,
     pub screen_since: f64,
+    /// First frame of the launch splash.
+    splash_at: Option<f64>,
+    /// The first playlist and guide load has finished.
+    boot_loaded: bool,
+    /// When the launch splash started fading out.
+    splash_leave: Option<f64>,
     pub update: crate::updater::Update,
 }
 
@@ -259,6 +267,9 @@ impl App {
             ring: Default::default(),
             shown_screen: None,
             screen_since: 0.0,
+            splash_at: None,
+            boot_loaded: false,
+            splash_leave: None,
             update: crate::updater::Update::default(),
             s,
         };
@@ -568,6 +579,7 @@ impl App {
             started: now,
             banner_until: now + self.banner_s(),
             status: Default::default(),
+            buffer_since: None,
             peek: None,
         });
     }
@@ -664,6 +676,7 @@ impl App {
                 Msg::Done(lib, errors) => {
                     self.lib = *lib;
                     self.loading = None;
+                    self.boot_loaded = true;
                     self.version += 1;
                     let n = self.lib.live.len();
                     if !errors.is_empty() {
@@ -966,6 +979,116 @@ impl App {
         }
         self.loading = None;
     }
+
+    /// Advance the launch splash. It covers the window until the first playlist update
+    /// has finished and the mark has had time to play, then fades out.
+    fn splash_advance(&mut self, now: f64) -> Splash {
+        if self.shot.is_some() {
+            return Splash::Off;
+        }
+        let started = *self.splash_at.get_or_insert(now);
+        let (phase, leave) = splash_phase(now, started, self.boot_loaded, self.splash_leave);
+        self.splash_leave = leave;
+        phase
+    }
+
+    fn splash_blocks_input(&self, now: f64) -> bool {
+        if self.shot.is_some() {
+            return false;
+        }
+        let Some(started) = self.splash_at else {
+            return true;
+        };
+        !matches!(splash_phase(now, started, self.boot_loaded, self.splash_leave).0, Splash::Off)
+    }
+
+    fn paint_splash(&self, ui: &mut egui::Ui, now: f64, opacity: f32) {
+        let started = self.splash_at.unwrap_or(now);
+        let local = (now - started).max(0.0) as f32;
+        let win = ui.ctx().content_rect();
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("lumen_splash"));
+        let p = ui.ctx().layer_painter(layer).with_clip_rect(win);
+        let shade = |c: Color32, o: f32| c.gamma_multiply((opacity * o).clamp(0.0, 1.0));
+        let intro = (local / 0.7).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - intro).powi(3);
+        let breathe = 1.0 + (local * 1.7).sin() * 0.018 * ease;
+        let bg = Color32::from_rgb(8, 15, 26);
+        let top = Color32::from_rgb(23, 48, 74);
+        let accent = Color32::from_rgb(33, 150, 243);
+        let glow = Color32::from_rgb(144, 202, 249);
+        p.rect_filled(win, CornerRadius::ZERO, shade(bg, 1.0));
+        widgets::gradient(&p, win, shade(top, 1.0), shade(theme::mix(top, bg, 0.45), 1.0), shade(theme::mix(top, bg, 0.55), 1.0), shade(bg, 1.0));
+        let drift = vec2((local * 0.35).cos(), (local * 0.27).sin()) * 28.0;
+        for (i, rad) in [0.62_f32, 0.46, 0.32, 0.18].iter().enumerate() {
+            p.circle_filled(win.center() + drift, win.height() * rad, shade(Color32::from_rgb(28, 96, 160), 0.04 + i as f32 * 0.035));
+        }
+        let s = (win.height() * 0.22).clamp(92.0, 148.0) * (0.84 + 0.16 * ease) * breathe;
+        let center = win.center() - vec2(0.0, win.height() * 0.06) + vec2(0.0, (1.0 - ease) * 16.0);
+        p.circle_filled(center, s * 0.92, shade(accent, 0.16 * ease));
+        p.circle_stroke(center, s * 0.78, egui::Stroke::new(1.4, shade(glow, 0.45 * ease)));
+        for k in 0..3 {
+            let a = local * 1.45 + k as f32 * std::f32::consts::TAU / 3.0;
+            let q = center + vec2(a.cos(), a.sin()) * s * 0.78;
+            let w = 0.45 + 0.55 * ((a * 0.5).sin() * 0.5 + 0.5);
+            p.circle_filled(q, 3.4, shade(glow, ease * w));
+        }
+        let mark = Rect::from_center_size(center, vec2(s, s));
+        widgets::gradient_rounded(&p, mark, s * 0.28, shade(glow, ease), shade(accent, ease), shade(accent, ease), shade(theme::mix(accent, Color32::BLACK, 0.3), ease));
+        widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, shade(Color32::WHITE, ease));
+        let title_a = ((local - 0.18) / 0.4).clamp(0.0, 1.0);
+        p.text(pos2(center.x, center.y + s * 0.78), Align2::CENTER_CENTER, "Lumen TV", self.t.font(32.0), shade(Color32::WHITE, title_a));
+        let status = self.loading.as_deref().filter(|_| self.s.playlists.iter().any(|pl| pl.enabled));
+        let status_a = ((local - 0.32) / 0.35).clamp(0.0, 1.0);
+        if let Some(status) = status {
+            let g = widgets::fit(&p, status, self.t.font(15.0), shade(Color32::from_rgb(186, 210, 230), status_a), (win.width() - 80.0).max(120.0));
+            let y = center.y + s * 0.78 + 36.0;
+            p.galley(pos2(center.x - g.size().x / 2.0, y), g, shade(Color32::from_rgb(186, 210, 230), status_a));
+            let track = Rect::from_center_size(pos2(center.x, y + 28.0), vec2(220.0, 3.0));
+            p.rect_filled(track, CornerRadius::same(2), shade(Color32::WHITE, 0.16 * status_a));
+            let travel = track.width() + 72.0;
+            let x = (local * 160.0) % travel - 72.0;
+            let seg = Rect::from_min_size(pos2(track.left() + x, track.top()), vec2(72.0, track.height())).intersect(track);
+            if seg.is_positive() {
+                p.rect_filled(seg, CornerRadius::same(2), shade(glow, status_a));
+            }
+        }
+    }
+}
+
+/// How long the launch splash stays up after the playlists are ready, so the animation can finish.
+const SPLASH_MIN_S: f64 = 1.7;
+/// Fade into the app once the splash is done.
+const SPLASH_FADE_S: f64 = 0.55;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Splash {
+    /// Full-screen, input held.
+    Cover,
+    /// App visible underneath. The value is the splash's remaining opacity.
+    Fade(f32),
+    Off,
+}
+
+/// `leave` is when the fade began. The splash stays up while the first load is still running,
+/// and for at least [`SPLASH_MIN_S`] after the app opened.
+fn splash_phase(now: f64, started: f64, loaded: bool, leave: Option<f64>) -> (Splash, Option<f64>) {
+    let elapsed = (now - started).max(0.0);
+    let leave = match leave {
+        Some(t) => Some(t),
+        None if loaded && elapsed >= SPLASH_MIN_S => Some(now),
+        None => None,
+    };
+    match leave {
+        None => (Splash::Cover, None),
+        Some(t) => {
+            let k = ((now - t) / SPLASH_FADE_S).clamp(0.0, 1.0);
+            if k >= 1.0 {
+                (Splash::Off, Some(t))
+            } else {
+                (Splash::Fade((1.0 - k * k) as f32), Some(t))
+            }
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -978,15 +1101,24 @@ impl eframe::App for App {
         } else {
         self.tick(&ctx);
         self.art.pump();
-        self.pick_poll(&ctx);
-        self.nav_step(&ctx);
-        self.page_wrap(&ctx);
-        self.phone_poll(&ctx);
+        let now = ui.input(|i| i.time);
+        let phase = self.splash_advance(now);
+        if matches!(phase, Splash::Cover) {
+            self.paint_splash(ui, now, 1.0);
+        } else {
+        if matches!(phase, Splash::Off) {
+            self.pick_poll(&ctx);
+            self.nav_step(&ctx);
+            self.page_wrap(&ctx);
+            self.phone_poll(&ctx);
+        }
         let t = self.t;
         if self.playing.is_some() {
             // Watching: the video fills the screen; menus, PIN pad and messages still show on top.
             egui::CentralPanel::no_frame().show(ui, |ui| self.player_screen(ui));
-            self.overlays(&ctx);
+            if matches!(phase, Splash::Off) {
+                self.overlays(&ctx);
+            }
             self.nav.fire = None;
         } else {
         egui::Panel::left("rail")
@@ -1009,7 +1141,7 @@ impl eframe::App for App {
             if k < 1.0 && self.shot.is_none() {
                 ui.ctx().request_repaint();
             }
-            let ease = if self.shot.is_some() { 1.0 } else { ease };
+            let ease = if self.shot.is_some() || !matches!(phase, Splash::Off) { 1.0 } else { ease };
             let inner = r.shrink2(vec2(24.0, 18.0)).translate(vec2(0.0, (1.0 - ease) * 14.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                 ui.multiply_opacity(ease);
@@ -1024,11 +1156,20 @@ impl eframe::App for App {
                 }
             });
         });
-        self.overlays(&ctx);
-        self.page_ring(&ctx);
-        let t = self.t;
-        self.ring.paint(&ctx, &t);
+        if matches!(phase, Splash::Off) {
+            self.overlays(&ctx);
+            self.page_ring(&ctx);
+            let t = self.t;
+            self.ring.paint(&ctx, &t);
+        }
         self.nav.fire = None;
+        }
+        if let Splash::Fade(opacity) = phase {
+            self.paint_splash(ui, now, opacity);
+        }
+        }
+        if !matches!(phase, Splash::Off) {
+            ctx.request_repaint();
         }
         }
 
@@ -1069,6 +1210,11 @@ impl eframe::App for App {
         if self.shot.is_some() && std::env::var("LUMEN_KEYS").is_err() {
             return;
         }
+        if self.splash_blocks_input(ctx.input(|i| i.time)) {
+            self.nav.capture(raw, Capture::All, false, true);
+            self.nav.pending.clear();
+            return;
+        }
         if self.osk.is_some() {
             self.osk_type(raw);
         }
@@ -1097,5 +1243,32 @@ impl eframe::App for App {
         for h in self.recs.values() {
             h.stop.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod splash_tests {
+    use super::{splash_phase, Splash, SPLASH_FADE_S, SPLASH_MIN_S};
+
+    #[test]
+    fn splash_stays_up_until_playlists_finish() {
+        let (phase, leave) = splash_phase(5.0, 0.0, false, None);
+        assert_eq!(phase, Splash::Cover);
+        assert_eq!(leave, None);
+
+        let (phase, leave) = splash_phase(SPLASH_MIN_S - 0.1, 0.0, true, None);
+        assert_eq!(phase, Splash::Cover);
+        assert_eq!(leave, None);
+
+        let (phase, leave) = splash_phase(SPLASH_MIN_S, 0.0, true, None);
+        assert!(matches!(phase, Splash::Fade(a) if a > 0.95));
+        assert_eq!(leave, Some(SPLASH_MIN_S));
+
+        let (phase, _) = splash_phase(SPLASH_MIN_S + 0.2, 0.0, true, Some(SPLASH_MIN_S));
+        assert!(matches!(phase, Splash::Fade(a) if a < 1.0 && a > 0.0));
+
+        let (phase, leave) = splash_phase(SPLASH_MIN_S + SPLASH_FADE_S, 0.0, true, Some(SPLASH_MIN_S));
+        assert_eq!(phase, Splash::Off);
+        assert_eq!(leave, Some(SPLASH_MIN_S));
     }
 }

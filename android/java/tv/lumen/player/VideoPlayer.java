@@ -4,9 +4,11 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Surface;
 import android.view.WindowManager;
 
@@ -15,49 +17,79 @@ import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
+import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.SeekParameters;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
+import androidx.media3.extractor.ts.TsExtractor;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The built-in player, on the open-source Media3 ExoPlayer engine (the same engine family serious
- * IPTV apps use): live MPEG-TS over HTTP, HLS (TS and fMP4), MP4 / MKV films, adaptive quality,
- * and the TV's hardware video decoders. Frames go straight into a GL texture that the Rust app
- * draws full screen, so no frame is ever copied. Rust drives it over JNI (src/video.rs) from its
- * GL thread; every engine call is handed to the main thread, and {@link #status()} reads values
- * the main thread keeps up to date.
+ * IPTV apps use). It plays live MPEG-TS over HTTP, HLS (TS and fMP4), DASH, SmoothStreaming, RTSP,
+ * UDP and RTP multicast, and MP4 / MKV / WebM films, on the TV's hardware video decoders. Sound the
+ * chip cannot do (AC3, E-AC3, DTS, TrueHD, MP3, AAC) falls back to FFmpeg. A stream with several
+ * qualities opens on the best picture the screen and the decoder can show, and steps down only when
+ * the link cannot keep that picture up. Frames go straight into a GL texture that the Rust app
+ * draws full screen, so no frame is ever copied.
+ *
+ * <p>Rust drives it over JNI (src/video.rs) from its GL thread; every engine call is handed to the
+ * main thread, and {@link #status()} reads values the main thread keeps up to date.
  */
-public final class VideoPlayer implements Player.Listener, Application.ActivityLifecycleCallbacks {
+public final class VideoPlayer implements Player.Listener, Application.ActivityLifecycleCallbacks, SurfaceTexture.OnFrameAvailableListener {
 
     // States shared with src/video.rs.
     static final int IDLE = 0, LOADING = 1, PLAYING = 2, PAUSED = 3, ENDED = 4, ERROR = 5, STOPPED_IN_BACKGROUND = 6;
 
-    // Buffering, from the original's player (ExoPlayer builder p137/C4081.C4083, load control
-    // p137/C4133): keep 50 s ahead, 64 KB allocator pieces, and after a stall wait for 5 s so it
-    // does not stutter on and off. Films and episodes wait for the original's 2.5 s before the first
-    // picture; live channels start after 1 s so zapping is faster than the original.
-    static final int MIN_BUFFER_MS = 50_000, MAX_BUFFER_MS = 50_000, RESTART_MS = 5_000;
-    static final int FILM_START_MS = 2500, LIVE_START_MS = 1_000;
-    // The original's HTTP source (upstream/C1121 builder): 8 s to connect, 8 s per read.
-    static final int CONNECT_TIMEOUT_MS = 8_000, READ_TIMEOUT_MS = 8_000;
+    // A live channel starts once a couple of seconds are in hand (fast zapping, enough to hide one
+    // network hiccup) and then keeps 15–30 s ahead. Films keep the original's deeper buffer.
+    // Time wins over a byte cap, so a high-bitrate channel is not cut off with only a sliver stored.
+    static final int LIVE_MIN_MS = 15_000, LIVE_MAX_MS = 30_000, LIVE_START_MS = 2_000, LIVE_RESTART_MS = 4_000;
+    static final int FILM_MIN_MS = 30_000, FILM_MAX_MS = 50_000, FILM_START_MS = 2_500, FILM_RESTART_MS = 5_000;
+    static final int TARGET_BYTES = 32 * 1024 * 1024;
+    static final int CONNECT_TIMEOUT_MS = 10_000, READ_TIMEOUT_MS = 20_000;
+    // While a raw live stream is thin, play a touch slower so the cushion refills without a stall.
+    // While it is deep, play a touch faster so the delay does not grow. HLS and DASH do this themselves.
+    static final float PACE_SLOW = 0.96f, PACE_FAST = 1.03f;
+    static final long PACE_EVERY_MS = 2_000, PACE_AFTER_MS = 3_000;
+    // Opening guess for a television on ethernet: high enough that the first picture is the top
+    // rendition the screen can show. The meter then replaces it with the measured speed of the link.
+    static final long INITIAL_BITRATE = 25_000_000L;
+    static final int QUALITY_UP_MS = 4_000, QUALITY_DOWN_MS = 25_000, QUALITY_KEEP_MS = 15_000;
+    static final float BANDWIDTH_FRACTION = 0.9f;
 
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
+    // One meter for the process. Channel changes keep the measured speed instead of guessing again.
+    private static volatile DefaultBandwidthMeter bandwidth;
     private volatile Activity activity;
     private final SurfaceTexture texture;
     private final Surface surface;
     private final float[] matrix = new float[16];
+    private volatile boolean frameReady;
     private ExoPlayer exo;
     private String url, userAgent;
-    private long startMs;
+    private long startMs, openedAt, lastPaceMs;
     private boolean triedHls;
     private volatile int state = IDLE;
     private volatile int what, extra, width, height;
@@ -72,6 +104,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         this.context = context.getApplicationContext();
         this.activity = screen instanceof Activity ? (Activity) screen : null;
         texture = new SurfaceTexture(textureName);
+        texture.setOnFrameAvailableListener(this);
         surface = new Surface(texture);
         android.opengl.Matrix.setIdentityM(matrix, 0);
         if (this.context instanceof Application) {
@@ -166,12 +199,21 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     /** Latch the newest frame into the texture (call on the GL thread) and return its UV matrix. */
     public float[] frame() {
-        try {
-            texture.updateTexImage();
-            texture.getTransformMatrix(matrix);
-        } catch (RuntimeException ignored) {
+        if (frameReady) {
+            frameReady = false;
+            try {
+                texture.updateTexImage();
+                texture.getTransformMatrix(matrix);
+            } catch (RuntimeException ignored) {
+                // No new picture since the last latch. The previous one stays on screen.
+            }
         }
         return matrix;
+    }
+
+    @Override
+    public void onFrameAvailable(SurfaceTexture surfaceTexture) {
+        frameReady = true;
     }
 
     /** The GL texture is going away (new GL context): free everything. */
@@ -196,41 +238,80 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         releasePlayer();
         state = LOADING;
         buffering = true;
+        openedAt = SystemClock.elapsedRealtime();
+        lastPaceMs = 0;
+        boolean film = isFilm(url);
         HttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(userAgent != null && !userAgent.isEmpty() ? userAgent : "Lumen TV")
                 .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
                 .setReadTimeoutMs(READ_TIMEOUT_MS)
-                .setAllowCrossProtocolRedirects(true);
+                .setAllowCrossProtocolRedirects(true)
+                .setKeepPostFor302Redirects(true);
         // Live MPEG-TS from IPTV panels often starts mid-picture and marks keyframes loosely.
+        // One programme per channel, and a longer search for the clock, so timestamps do not jump.
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS)
-                .setConstantBitrateSeekingEnabled(true);
-        DefaultMediaSourceFactory sources = new DefaultMediaSourceFactory(new DefaultDataSource.Factory(context, http), extractors);
-        // The TV's own chips decode first; the FFmpeg sound decoders (as in the original's
-        // libffmpegJNI.so: AC3, E-AC3, DTS, TrueHD, MLP, MP3, AAC) take over when a chip can't.
+                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                        | DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
+                .setTsExtractorMode(film ? TsExtractor.MODE_MULTI_PMT : TsExtractor.MODE_SINGLE_PMT)
+                .setTsExtractorTimestampSearchBytes(TsExtractor.TS_PACKET_SIZE * 2500)
+                .setConstantBitrateSeekingEnabled(film);
+        DataSource.Factory sources = new DataSource.Factory() {
+            @Override
+            public DataSource createDataSource() {
+                DataSource httpSource = new DefaultDataSource.Factory(context, http).createDataSource();
+                return new SchemeSource(context, httpSource);
+            }
+        };
+        DefaultMediaSourceFactory media = new DefaultMediaSourceFactory(sources, extractors)
+                .setLiveTargetOffsetMs(12_000)
+                .setLiveMinOffsetMs(3_000)
+                .setLiveMaxOffsetMs(30_000)
+                .setLiveMinSpeed(0.97f)
+                .setLiveMaxSpeed(1.04f)
+                .setLoadErrorHandlingPolicy(new Retry());
+        // The TV's own chips decode the picture. Software video decoders are skipped: on a 32-bit
+        // television they play, but they stutter. FFmpeg still covers sound the chip cannot do.
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
                 .setEnableDecoderFallback(true)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setMediaCodecSelector(new HardwareVideo())
+                .forceEnableMediaCodecAsynchronousQueueing()
+                .setEnableAudioTrackPlaybackParams(true);
         DefaultLoadControl load = new DefaultLoadControl.Builder()
                 .setAllocator(new androidx.media3.exoplayer.upstream.DefaultAllocator(true, 65_536))
-                .setBufferDurationsMs(MIN_BUFFER_MS, MAX_BUFFER_MS, isFilm(url) ? FILM_START_MS : LIVE_START_MS, RESTART_MS)
+                .setBufferDurationsMs(
+                        film ? FILM_MIN_MS : LIVE_MIN_MS,
+                        film ? FILM_MAX_MS : LIVE_MAX_MS,
+                        film ? FILM_START_MS : LIVE_START_MS,
+                        film ? FILM_RESTART_MS : LIVE_RESTART_MS)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setTargetBufferBytes(TARGET_BYTES)
+                .setBackBuffer(film ? 20_000 : 0, true)
                 .build();
         ExoPlayer p = new ExoPlayer.Builder(context, renderers)
-                .setMediaSourceFactory(sources)
+                .setMediaSourceFactory(media)
                 .setLoadControl(load)
+                .setTrackSelector(tracks())
+                .setBandwidthMeter(bandwidth(context))
                 .setLooper(Looper.getMainLooper())
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
                 .build();
         exo = p;
         p.setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(), true);
+        if (!film) {
+            p.setSeekParameters(SeekParameters.CLOSEST_SYNC);
+        }
         p.setVideoSurface(surface);
         p.addListener(this);
         MediaItem.Builder item = new MediaItem.Builder().setUri(url);
-        if (asHls) {
-            item.setMimeType(MimeTypes.APPLICATION_M3U8);
+        String mime = asHls ? MimeTypes.APPLICATION_M3U8 : mimeFor(url);
+        if (mime != null) {
+            item.setMimeType(mime);
         }
         p.setMediaItem(item.build());
         p.setPlayWhenReady(true);
@@ -244,6 +325,52 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         main.post(tick);
     }
 
+    /** Measured link speed. Kept across channel changes, and not reset when the network type flaps. */
+    private static DefaultBandwidthMeter bandwidth(Context context) {
+        DefaultBandwidthMeter meter = bandwidth;
+        if (meter == null) {
+            synchronized (VideoPlayer.class) {
+                meter = bandwidth;
+                if (meter == null) {
+                    meter = new DefaultBandwidthMeter.Builder(context.getApplicationContext())
+                            .setInitialBitrateEstimate(INITIAL_BITRATE)
+                            .setResetOnNetworkTypeChange(false)
+                            .build();
+                    bandwidth = meter;
+                }
+            }
+        }
+        return meter;
+    }
+
+    /**
+     * Highest picture and sound the television can actually play. The size cap is the screen, not a
+     * fixed SD limit. A weak link can still step down: locking the top rung would bring the stalls back.
+     */
+    private DefaultTrackSelector tracks() {
+        AdaptiveTrackSelection.Factory adaptive = new AdaptiveTrackSelection.Factory(
+                QUALITY_UP_MS, QUALITY_DOWN_MS, QUALITY_KEEP_MS, BANDWIDTH_FRACTION);
+        DefaultTrackSelector selector = new DefaultTrackSelector(context, adaptive);
+        selector.setParameters(selector.buildUponParameters()
+                .clearVideoSizeConstraints()
+                .setMaxVideoBitrate(Integer.MAX_VALUE)
+                .setMaxVideoFrameRate(Integer.MAX_VALUE)
+                .setViewportSizeToPhysicalDisplaySize(context, true)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowVideoNonSeamlessAdaptiveness(true)
+                .setAllowVideoMixedDecoderSupportAdaptiveness(true)
+                .setForceHighestSupportedBitrate(false)
+                .setForceLowestBitrate(false)
+                .setMaxAudioBitrate(Integer.MAX_VALUE)
+                .setConstrainAudioChannelCountToDeviceCapabilities(false)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedSampleRateAdaptiveness(true)
+                .setAllowAudioMixedChannelCountAdaptiveness(true)
+                .setAllowAudioMixedDecoderSupportAdaptiveness(true)
+                .build());
+        return selector;
+    }
+
     /** Films, episodes and recordings (Xtream /movie/ and /series/ addresses, or plain video files). */
     static boolean isFilm(String url) {
         String u = url.toLowerCase();
@@ -251,6 +378,77 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         String path = q >= 0 ? u.substring(0, q) : u;
         return path.contains("/movie/") || path.contains("/series/") || path.startsWith("file:") || path.startsWith("/")
                 || path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".avi") || path.endsWith(".mov");
+    }
+
+    /** Container when the address says so. Null lets the engine sniff (Xtream live URLs have no suffix). */
+    static String mimeFor(String url) {
+        String u = url.toLowerCase();
+        String scheme = "";
+        int sep = u.indexOf("://");
+        if (sep > 0) {
+            scheme = u.substring(0, sep);
+        }
+        if ("rtsp".equals(scheme) || "rtsps".equals(scheme)) {
+            return MimeTypes.APPLICATION_RTSP;
+        }
+        if ("udp".equals(scheme) || "rtp".equals(scheme)) {
+            return MimeTypes.VIDEO_MP2T;
+        }
+        int q = u.indexOf('?');
+        String path = q >= 0 ? u.substring(0, q) : u;
+        int h = path.indexOf('#');
+        if (h >= 0) {
+            path = path.substring(0, h);
+        }
+        if (path.endsWith(".m3u8") || path.contains("/hls/")) {
+            return MimeTypes.APPLICATION_M3U8;
+        }
+        if (path.endsWith(".mpd")) {
+            return MimeTypes.APPLICATION_MPD;
+        }
+        if (path.endsWith(".ism") || path.endsWith(".isml") || path.contains(".ism/manifest")) {
+            return MimeTypes.APPLICATION_SS;
+        }
+        if (path.endsWith(".ts") || path.endsWith(".m2ts") || path.endsWith(".mts")) {
+            return MimeTypes.VIDEO_MP2T;
+        }
+        if (path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".mov")) {
+            return MimeTypes.VIDEO_MP4;
+        }
+        if (path.endsWith(".mkv")) {
+            return MimeTypes.VIDEO_MATROSKA;
+        }
+        if (path.endsWith(".webm")) {
+            return MimeTypes.VIDEO_WEBM;
+        }
+        if (path.endsWith(".avi")) {
+            return MimeTypes.VIDEO_AVI;
+        }
+        if (path.endsWith(".flv")) {
+            return MimeTypes.VIDEO_FLV;
+        }
+        if (path.endsWith(".mp3")) {
+            return MimeTypes.AUDIO_MPEG;
+        }
+        if (path.endsWith(".aac")) {
+            return MimeTypes.AUDIO_AAC;
+        }
+        if (path.endsWith(".m4a")) {
+            return MimeTypes.AUDIO_MP4;
+        }
+        if (path.endsWith(".ogg") || path.endsWith(".opus")) {
+            return MimeTypes.AUDIO_OGG;
+        }
+        if (path.endsWith(".flac")) {
+            return MimeTypes.AUDIO_FLAC;
+        }
+        if (path.endsWith(".ac3")) {
+            return MimeTypes.AUDIO_AC3;
+        }
+        if (path.endsWith(".ec3") || path.endsWith(".eac3")) {
+            return MimeTypes.AUDIO_E_AC3;
+        }
+        return null;
     }
 
     private void releasePlayer() {
@@ -263,12 +461,13 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
     }
 
-    /** Position for the progress bar, refreshed 4 times a second while a stream is open. */
+    /** Position for the progress bar, and the live cushion, refreshed 4 times a second. */
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             if (exo != null) {
                 update();
+                pace();
                 main.postDelayed(this, 250);
             }
         }
@@ -293,6 +492,36 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             state = p.getPlayWhenReady() ? PLAYING : PAUSED;
         }
         buffering = ps == Player.STATE_BUFFERING;
+    }
+
+    /** Refill a thin raw-live cushion by drifting the speed, instead of stopping to buffer. */
+    private void pace() {
+        ExoPlayer p = exo;
+        if (p == null || isFilm(url) || p.isCurrentMediaItemLive() || !p.isPlaying()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (now - openedAt < PACE_AFTER_MS || now - lastPaceMs < PACE_EVERY_MS) {
+            return;
+        }
+        long buffered = p.getTotalBufferedDuration();
+        float cur = p.getPlaybackParameters().speed;
+        // Wide bands, so the speed does not flip back and forth around one threshold.
+        float want = cur;
+        if (buffered < 2_000) {
+            want = PACE_SLOW;
+        } else if (buffered > 6_000 && cur < 1f) {
+            want = 1f;
+        } else if (buffered > 18_000) {
+            want = PACE_FAST;
+        } else if (buffered < 12_000 && cur > 1f) {
+            want = 1f;
+        }
+        if (Math.abs(cur - want) < 0.005f) {
+            return;
+        }
+        lastPaceMs = now;
+        p.setPlaybackParameters(new PlaybackParameters(want));
     }
 
     private void keepScreenOn(final boolean on) {
@@ -330,6 +559,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         if (v.width > 0 && v.height > 0) {
             width = Math.round(v.width * (v.pixelWidthHeightRatio > 0 ? v.pixelWidthHeightRatio : 1f));
             height = v.height;
+            texture.setDefaultBufferSize(v.width, v.height);
         }
     }
 
@@ -406,5 +636,94 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     @Override
     public void onActivityDestroyed(Activity a) {
+    }
+
+    /** Picture: hardware decoders only, unless the television has nothing else. */
+    static final class HardwareVideo implements MediaCodecSelector {
+        @Override
+        public List<MediaCodecInfo> getDecoderInfos(String mime, boolean secure, boolean tunneling)
+                throws MediaCodecUtil.DecoderQueryException {
+            List<MediaCodecInfo> all = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling);
+            if (mime == null || !mime.startsWith("video/")) {
+                return all;
+            }
+            List<MediaCodecInfo> hw = new ArrayList<MediaCodecInfo>();
+            for (int i = 0; i < all.size(); i++) {
+                if (all.get(i).hardwareAccelerated) {
+                    hw.add(all.get(i));
+                }
+            }
+            return hw.isEmpty() ? all : hw;
+        }
+    }
+
+    /** A dropped packet is retried a few times, quickly, so a blip does not become an error card. */
+    static final class Retry extends DefaultLoadErrorHandlingPolicy {
+        Retry() {
+            super(8);
+        }
+
+        @Override
+        public long getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo info) {
+            long delay = super.getRetryDelayMsFor(info);
+            if (delay == C.TIME_UNSET) {
+                return delay;
+            }
+            return Math.min(delay, 1000L * Math.min(info.errorCount, 5));
+        }
+    }
+
+    /** HTTP and files go to the engine's source. udp:// and rtp:// are read as MPEG-TS datagrams. */
+    static final class SchemeSource implements DataSource {
+        private final Context context;
+        private final DataSource http;
+        private final List<androidx.media3.datasource.TransferListener> listeners = new ArrayList<androidx.media3.datasource.TransferListener>();
+        private DataSource active;
+
+        SchemeSource(Context context, DataSource http) {
+            this.context = context;
+            this.http = http;
+        }
+
+        @Override
+        public void addTransferListener(androidx.media3.datasource.TransferListener transferListener) {
+            http.addTransferListener(transferListener);
+            listeners.add(transferListener);
+            if (active != null && active != http) {
+                active.addTransferListener(transferListener);
+            }
+        }
+
+        @Override
+        public long open(androidx.media3.datasource.DataSpec dataSpec) throws java.io.IOException {
+            String scheme = dataSpec.uri.getScheme();
+            if ("udp".equalsIgnoreCase(scheme) || "rtp".equalsIgnoreCase(scheme)) {
+                UdpDataSource udp = new UdpDataSource(context);
+                for (int i = 0; i < listeners.size(); i++) {
+                    udp.addTransferListener(listeners.get(i));
+                }
+                active = udp;
+            } else {
+                active = http;
+            }
+            return active.open(dataSpec);
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws java.io.IOException {
+            return active.read(buffer, offset, length);
+        }
+
+        @Override
+        public Uri getUri() {
+            return active != null ? active.getUri() : null;
+        }
+
+        @Override
+        public void close() throws java.io.IOException {
+            if (active != null) {
+                active.close();
+            }
+        }
     }
 }

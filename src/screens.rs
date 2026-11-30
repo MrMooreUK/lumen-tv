@@ -837,6 +837,12 @@ impl App {
         let groups: Vec<(String, usize)> =
             (if kind == Kind::Movie { &self.lib.movie_groups } else { &self.lib.series_groups }).iter().map(|g| (g.name.clone(), g.titles)).collect();
         let ring = self.nav.show_focus();
+        // Count is read by the next remote press. nav_step runs before this draw.
+        let resume_row = self.continue_for(kind);
+        self.nav.resume_n = resume_row.len();
+        if resume_row.is_empty() && self.nav.zone == Zone::VodResume {
+            self.nav.zone = Zone::VodGrid;
+        }
         if items.is_empty() && self.nav.zone == Zone::VodGrid {
             self.nav.zone = Zone::VodCats;
         }
@@ -889,11 +895,11 @@ impl App {
             });
         });
         }
-        // Continue watching sits above the posters. The remote reaches the same list from Library.
-        let resume_row = self.continue_for(kind);
+        // Continue watching sits above the posters. Up from the first poster row moves into it.
         if !resume_row.is_empty() {
             let sr = Rect::from_min_size(lr.min, vec2(lr.width(), 96.0));
-            self.continue_strip(ui, sr, &resume_row, now);
+            let focus = (ring && z == Zone::VodResume).then(|| self.nav.resume_i.min(resume_row.len() - 1));
+            self.continue_strip(ui, sr, &resume_row, now, focus, title);
             lr = Rect::from_min_max(pos2(lr.left(), lr.top() + 108.0), lr.max);
         }
         // Poster grid.
@@ -909,10 +915,15 @@ impl App {
         self.nav.vod_cols = cols;
         let focus = self.nav.vod_focus.min(items.len().saturating_sub(1));
         let gz = z == Zone::VodGrid;
+        let mut resume_key: Option<String> = None;
         match self.nav.fire {
             Some((Zone::VodGrid, k)) if k < items.len() => clicked = Some(items[k].1[0]),
             Some((Zone::VodGrid, k)) if usize::MAX - k < items.len() => menu_for = Some(items[usize::MAX - k].1[0]),
+            Some((Zone::VodResume, k)) => resume_key = resume_row.get(k).map(|p| p.key.clone()),
             _ => {}
+        }
+        if let Some(key) = resume_key {
+            self.play_resume(&key, now);
         }
         let follow = std::mem::take(&mut self.nav.list_scroll) && gz;
         ui.scope_builder(egui::UiBuilder::new().max_rect(lr), |ui| {
@@ -947,10 +958,6 @@ impl App {
                         let frac = self.item_progress(eps);
                         let c = &self.lib.channels[ci];
                         widgets::poster(p, r, self.art.get(c.logo.as_deref()), c.hue, &initials(name), 34.0, 12);
-                        widgets::gradient_rounded(p, Rect::from_min_max(pos2(r.left(), r.bottom() - 80.0), r.max), 12.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 150), alpha(Color32::BLACK, 150));
-                        let tag = genre_line(kind, &c.group, self.vod_cat.and_then(|i| groups.get(i).map(|(n, _)| n.as_str())));
-                        let gtag = widgets::fit(p, &tag, t.font(10.5), alpha(Color32::WHITE, 200), r.width() - 24.0);
-                        p.galley(pos2(r.left() + 12.0, r.bottom() - 14.0 - gtag.size().y), gtag, alpha(Color32::WHITE, 200));
                         if ring && gz && k == focus {
                             widgets::focus_ring(p, r, 12.0, &t);
                         } else if self.vod_sel == Some(ci) {
@@ -962,6 +969,7 @@ impl App {
                             widgets::icon(p, r.right_top() + vec2(-16.0, 16.0), 13.0, Icon::Star, t.p.accent_light);
                         }
                         if let Some(frac) = frac {
+                            widgets::gradient_rounded(p, Rect::from_min_max(pos2(r.left(), r.bottom() - 18.0), r.max), 12.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 160), alpha(Color32::BLACK, 160));
                             widgets::progress(p, Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 9.0), vec2(r.width() - 20.0, 4.0)), frac, &t);
                         }
                         let g = widgets::fit_rows(p, name, t.font(13.0), t.text, pw, 2);
@@ -1007,7 +1015,7 @@ impl App {
         }
     }
 
-    fn continue_for(&self, kind: Kind) -> Vec<crate::store::WatchProgress> {
+    pub(crate) fn continue_for(&self, kind: Kind) -> Vec<crate::store::WatchProgress> {
         self.s.progress.iter().filter(|p| self.lib.by_key.get(&p.key).is_some_and(|&i| self.lib.channels[i].kind == kind)).cloned().collect()
     }
 
@@ -1049,16 +1057,27 @@ impl App {
         seasons
     }
 
-    fn continue_strip(&mut self, ui: &mut egui::Ui, r: Rect, items: &[crate::store::WatchProgress], now: f64) {
+    fn continue_strip(&mut self, ui: &mut egui::Ui, r: Rect, items: &[crate::store::WatchProgress], now: f64, focus: Option<usize>, salt: &str) {
         let t = self.t;
         let p = ui.painter();
         p.text(r.left_top(), Align2::LEFT_TOP, "CONTINUE WATCHING", t.font(11.0), t.faint);
         let mut play: Option<String> = None;
+        let stride = 232.0;
         ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.left(), r.top() + 16.0), r.max)), |ui| {
-            egui::ScrollArea::horizontal().id_salt("contstrip").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            let mut sa = egui::ScrollArea::horizontal()
+                .id_salt(("contstrip", salt))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, false]);
+            if let Some(i) = focus {
+                let view = r.width().max(220.0);
+                let max_off = (items.len() as f32 * stride - view).max(0.0);
+                let target = (i as f32 * stride - (view - 220.0) * 0.5).clamp(0.0, max_off);
+                sa = sa.horizontal_scroll_offset(target);
+            }
+            sa.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    for item in items {
+                    for (n, item) in items.iter().enumerate() {
                         let (card, resp) = ui.allocate_exact_size(vec2(220.0, 72.0), Sense::click());
                         let p = ui.painter();
                         p.rect_filled(card, CornerRadius::same(12), alpha(t.card, 230));
@@ -1077,7 +1096,9 @@ impl App {
                         p.galley(card.min + vec2(54.0, 10.0), g, t.text);
                         p.text(card.min + vec2(54.0, 32.0), Align2::LEFT_TOP, remain(item.pos_ms, item.dur_ms), t.font(11.5), t.dim);
                         widgets::progress(p, Rect::from_min_size(card.min + vec2(54.0, 54.0), vec2(card.width() - 68.0, 4.0)), item.pos_ms as f32 / item.dur_ms.max(1) as f32, &t);
-                        if resp.hovered() {
+                        if focus == Some(n) {
+                            widgets::focus_ring(p, card, 12.0, &t);
+                        } else if resp.hovered() {
                             p.rect_stroke(card, CornerRadius::same(12), Stroke::new(1.5, t.p.accent_light), StrokeKind::Outside);
                         }
                         if resp.clicked() {
@@ -1121,45 +1142,76 @@ impl App {
         };
         let rep = resume.unwrap_or(eps[0]);
         let p = ui.painter().clone();
-        let hero = Rect::from_min_size(body.min, vec2(body.width(), 188.0));
-        let poster = Rect::from_min_size(hero.min + vec2(4.0, 4.0), vec2(120.0, 180.0));
+        let poster = Rect::from_min_size(body.min + vec2(4.0, 4.0), vec2(120.0, 180.0));
         p.rect_filled(poster.translate(vec2(0.0, 8.0)), CornerRadius::same(14), alpha(Color32::BLACK, 90));
         let logo = self.lib.channels[eps[0]].logo.clone();
         let hue = self.lib.channels[eps[0]].hue;
         widgets::poster(&p, poster, self.art.get_fade(logo.as_deref(), crate::art::FADE_DETAIL_S), hue, &initials(&show), 36.0, 14);
         let x = poster.right() + 22.0;
-        let g = widgets::fit(&p, &show, t.font(26.0), t.text, hero.right() - x - 80.0);
-        p.galley(pos2(x, hero.top() + 6.0), g, t.text);
-        let tags = crate::model::genres(Kind::Series, &self.lib.channels[eps[0]].group).join("  ·  ");
+        let text_w = (body.right() - x - 80.0).max(40.0);
+        let g = widgets::fit(&p, &show, t.font(26.0), t.text, text_w);
+        let mut y = body.top() + 6.0;
+        let gh = g.size().y;
+        p.galley(pos2(x, y), g, t.text);
+        y += gh + 8.0;
+        let rating = resume
+            .and_then(|i| rating_text(&self.lib.channels[i].rating))
+            .or_else(|| eps.iter().find_map(|&i| rating_text(&self.lib.channels[i].rating)))
+            .unwrap_or_default();
+        let runtime = resume
+            .map(|i| channel_runtime(&self.lib.channels[i], &self.s.progress))
+            .filter(|s| *s > 0)
+            .or_else(|| {
+                eps.iter().find_map(|&i| {
+                    let s = channel_runtime(&self.lib.channels[i], &self.s.progress);
+                    (s > 0).then_some(s)
+                })
+            })
+            .unwrap_or(0);
+        let tags = crate::model::genres(Kind::Series, &self.lib.channels[eps[0]].group).join(" · ");
+        let facts = join_facts(&[rating, tags, clock_len(runtime)]);
+        let line_w = (body.right() - x - 16.0).max(40.0);
+        if !facts.is_empty() {
+            let gm = widgets::fit(&p, &facts, t.font(13.5), t.dim, line_w);
+            let mh = gm.size().y;
+            p.galley(pos2(x, y), gm, t.dim);
+            y += mh + 6.0;
+        }
         let n_ep: usize = seasons.iter().map(|(_, e)| e.len()).sum();
-        let meta = format!(
-            "{tags}   ·   {} season{}   ·   {} episode{}",
+        let counts = format!(
+            "{} season{}   ·   {} episode{}",
             seasons.len(),
             if seasons.len() == 1 { "" } else { "s" },
             n_ep,
             if n_ep == 1 { "" } else { "s" }
         );
-        let gm = widgets::fit(&p, &meta, t.font(13.5), t.dim, hero.right() - x - 16.0);
-        p.galley(pos2(x, hero.top() + 44.0), gm, t.dim);
+        let gc = widgets::fit(&p, &counts, t.font(13.5), t.dim, line_w);
+        let ch = gc.size().y;
+        p.galley(pos2(x, y), gc, t.dim);
+        y += ch + 8.0;
         if let Some(i) = resume {
             if let Some(pr) = self.s.progress.iter().find(|pr| self.lib.channels.get(i).is_some_and(|c| c.key == pr.key)).cloned() {
                 let (mark, lab) = crate::model::episode_label(&self.lib.channels[i].name);
                 let line = if mark.season > 0 { format!("S{} E{}   {}", mark.season, mark.episode, lab) } else { lab };
-                let gl = widgets::fit(&p, &line, t.font(13.0), t.text, hero.right() - x - 140.0);
-                p.galley(pos2(x, hero.top() + 70.0), gl, t.text);
-                widgets::progress(&p, Rect::from_min_size(pos2(x, hero.top() + 94.0), vec2((hero.right() - x - 24.0).min(420.0), 5.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
-                p.text(pos2(x, hero.top() + 104.0), Align2::LEFT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.faint);
+                let gl = widgets::fit(&p, &line, t.font(13.0), t.text, (body.right() - x - 140.0).max(40.0));
+                let lh = gl.size().y;
+                p.galley(pos2(x, y), gl, t.text);
+                y += lh + 6.0;
+                widgets::progress(&p, Rect::from_min_size(pos2(x, y), vec2((body.right() - x - 24.0).min(420.0), 5.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
+                y += 14.0;
+                p.text(pos2(x, y), Align2::LEFT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.faint);
+                y += 18.0;
             }
         }
-        let close = Rect::from_min_size(pos2(hero.right() - 64.0, hero.top() + 4.0), vec2(60.0, 26.0));
+        let close = Rect::from_min_size(pos2(body.right() - 64.0, body.top() + 4.0), vec2(60.0, 26.0));
         let close_r = ui.interact(close, ui.scope_id().with(("series_close", &show)), Sense::click());
         p.text(close.center(), Align2::CENTER_CENTER, "Close", t.font(13.0), if close_r.hovered() { t.text } else { t.dim });
         if close_r.clicked() {
             self.vod_sel = None;
             self.nav.zone = Zone::VodGrid;
         }
+        y += 10.0;
         let mut act: Option<usize> = fire.filter(|k| *k < buttons);
-        let btn_r = Rect::from_min_size(pos2(x, hero.top() + 132.0), vec2(hero.right() - x - 8.0, 42.0));
         let play_label = match resume {
             Some(i) => {
                 let (m, _) = crate::model::episode_label(&self.lib.channels[i].name);
@@ -1168,24 +1220,19 @@ impl App {
             None => "Play".into(),
         };
         let in_list = self.lib.channels.get(rep).is_some_and(|c| self.s.my_list.contains(&c.key));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(btn_r), |ui| {
-            ui.horizontal(|ui| {
-                let labels: Vec<(String, bool)> = if resume.is_some() {
-                    vec![(play_label, true), ("From start".into(), false), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
-                } else {
-                    vec![(play_label, true), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
-                };
-                for (k, (label, accent)) in labels.into_iter().enumerate() {
-                    let r = if accent { accent_button(ui, &t, &label) } else { soft_button(ui, &label) };
-                    if ring && idx == k {
-                        widgets::focus_ring(ui.painter(), r.rect, 8.0, &t);
-                    }
-                    if r.clicked() {
-                        act = Some(k);
-                    }
-                }
-            });
-        });
+        let labels: Vec<(String, bool)> = if resume.is_some() {
+            vec![(play_label, true), ("From start".into(), false), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
+        } else {
+            vec![(play_label, true), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
+        };
+        let btn_w = (body.right() - x - 8.0).max(88.0);
+        let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
+        let btn_h = action_block_height(&action_widths(&p, &t, &texts, btn_w), btn_w);
+        let btn_r = Rect::from_min_size(pos2(x, y), vec2(btn_w, btn_h));
+        let focus = (ring && idx < buttons).then_some(idx);
+        if let Some(k) = action_row(ui, &t, btn_r, &labels, focus, ui.scope_id().with(("series_actions", show.clone()))) {
+            act = Some(k);
+        }
         match act {
             Some(0) => self.play(resume.unwrap_or(season_eps.first().copied().unwrap_or(eps[0])), now),
             Some(1) if resume.is_some() => self.play_from_start(resume.unwrap(), now),
@@ -1199,7 +1246,7 @@ impl App {
             }
             _ => {}
         }
-        let chip_y = hero.bottom() + 8.0;
+        let chip_y = poster.bottom().max(btn_r.bottom()) + 12.0;
         let mut chip_x = body.left();
         let mut season_click: Option<usize> = None;
         for (i, (n, es)) in seasons.iter().enumerate() {
@@ -1299,26 +1346,13 @@ impl App {
             });
         });
         let w = ui.available_width();
-        // Shows need room for their episode list, so the poster shrinks to fit.
-        let series = kind == Kind::Series && eps.len() > 1;
-        let max_h = if series { ui.available_height() * 0.30 } else { ui.available_height() * 0.55 };
-        let pw = (w * 0.55).min(200.0).min(max_h / 1.5).max(70.0);
-        let (r, _) = ui.allocate_exact_size(vec2(w, pw * 1.5), Sense::hover());
-        let pr = Rect::from_center_size(r.center(), vec2(pw, pw * 1.5));
-        ui.painter().rect_filled(pr.translate(vec2(0.0, 8.0)), CornerRadius::same(14), alpha(Color32::BLACK, 80));
-        widgets::poster(ui.painter(), pr, self.art.get_fade(c.logo.as_deref(), crate::art::FADE_DETAIL_S), c.hue, &initials(&title), 44.0, 14);
-        ui.add_space(12.0);
-        ui.label(RichText::new(&title).size(21.0 * t.scale).strong());
-        let tags = crate::model::genres(kind, &c.group).join(" · ");
-        ui.label(RichText::new(if kind == Kind::Series { format!("{tags}  ·  {} episode{}", eps.len(), if eps.len() == 1 { "" } else { "s" }) } else { tags }).color(t.dim));
         let saved = self.s.progress.iter().find(|p| p.key == c.key).cloned();
-        if let Some(pr) = &saved {
-            ui.add_space(8.0);
-            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(220.0), 6.0), Sense::hover());
-            widgets::progress(ui.painter(), bar, pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
-            ui.label(RichText::new(remain(pr.pos_ms, pr.dur_ms)).color(t.dim).size(12.0));
+        let tags = crate::model::genres(kind, &c.group).join(" · ");
+        let mut parts = vec![rating_label(&c.rating), tags, clock_len(runtime_secs(c.runtime_s, saved.as_ref().map(|p| p.dur_ms)))];
+        if kind == Kind::Series {
+            parts.push(format!("{} episode{}", eps.len(), if eps.len() == 1 { "" } else { "s" }));
         }
-        ui.add_space(10.0);
+        let facts = join_facts(&parts);
         // Remote order: Resume or Play, From start when there is a saved place, My list, then episodes.
         let ring = self.nav.show_focus() && self.nav.zone == Zone::VodDetail;
         let fire = match self.nav.fire {
@@ -1333,33 +1367,53 @@ impl App {
         self.nav.counts[3] = nbtn + if show_eps { eps.len() } else { 0 };
         let idx = self.nav.idx;
         let mut hit = fire.filter(|k| *k < nbtn);
-        ui.horizontal(|ui| {
-            let r = accent_button(ui, &t, if resume { "Resume" } else { "Play" });
-            if ring && idx == 0 {
-                widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
-            }
-            if r.clicked() {
-                hit = Some(0);
-            }
-            if resume {
-                let r = soft_button(ui, "From start");
-                if ring && idx == 1 {
-                    widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
-                }
-                if r.clicked() {
-                    hit = Some(1);
-                }
-            }
-            let my = nbtn - 1;
-            let inlist = self.s.my_list.contains(&c.key);
-            let r = soft_button(ui, if inlist { "In My list" } else { "Add to My list" });
-            if ring && idx == my {
-                widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
-            }
-            if r.clicked() {
-                hit = Some(my);
-            }
-        });
+        let inlist = self.s.my_list.contains(&c.key);
+        let labels: Vec<(String, bool)> = if resume {
+            vec![("Resume".into(), true), ("From start".into(), false), ((if inlist { "In My list" } else { "Add to My list" }).into(), false)]
+        } else {
+            vec![("Play".into(), true), ((if inlist { "In My list" } else { "Add to My list" }).into(), false)]
+        };
+        let p = ui.painter().clone();
+        let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
+        let btn_h = action_block_height(&action_widths(&p, &t, &texts, w), w);
+        let title_g = widgets::fit_rows(&p, &title, t.font(21.0), t.text, w, 2);
+        let fact_g = if facts.is_empty() { None } else { Some(widgets::fit_rows(&p, &facts, t.font(13.5), t.dim, w, 2)) };
+        let title_h = title_g.size().y;
+        let fact_h = fact_g.as_ref().map(|g| g.size().y + 6.0).unwrap_or(0.0);
+        let prog_h = if saved.is_some() { 36.0 } else { 0.0 };
+        let area_h = ui.available_height();
+        let chrome = title_h + 8.0 + fact_h + prog_h + btn_h;
+        let poster_budget = (area_h - chrome - 12.0).max(0.0);
+        let poster_h = if poster_budget >= 72.0 { poster_budget.min(200.0) } else { 0.0 };
+        let used_gap = if poster_h > 0.0 { 12.0 } else { 0.0 };
+        let packed = (poster_h + used_gap + chrome).min(area_h.max(1.0));
+        let (block, _) = ui.allocate_exact_size(vec2(w, packed), Sense::hover());
+        let mut y = block.top();
+        if poster_h >= 72.0 {
+            let pw = (poster_h / 1.5).min(w * 0.62).min(w).max(1.0);
+            let ph = (pw * 1.5).min(poster_h);
+            let pr = Rect::from_center_size(pos2(block.center().x, y + poster_h / 2.0), vec2(pw, ph));
+            p.rect_filled(pr.translate(vec2(0.0, 6.0)), CornerRadius::same(14), alpha(Color32::BLACK, 80));
+            widgets::poster(&p, pr, self.art.get_fade(c.logo.as_deref(), crate::art::FADE_DETAIL_S), c.hue, &initials(&title), 36.0, 14);
+            y += poster_h + used_gap;
+        }
+        p.galley(pos2(block.left(), y), title_g, t.text);
+        y += title_h + 8.0;
+        if let Some(g) = fact_g {
+            p.galley(pos2(block.left(), y), g, t.dim);
+            y += fact_h;
+        }
+        if let Some(pr) = &saved {
+            widgets::progress(&p, Rect::from_min_size(pos2(block.left(), y), vec2(w.min(220.0), 6.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
+            p.text(pos2(block.left(), y + 10.0), Align2::LEFT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.dim);
+            y += prog_h;
+        }
+        let btn_y = y.min(block.bottom() - btn_h).max(block.top());
+        let btn_r = Rect::from_min_size(pos2(block.left(), btn_y), vec2(w, btn_h));
+        let focus = (ring && idx < nbtn).then_some(idx);
+        if let Some(k) = action_row(ui, &t, btn_r, &labels, focus, ui.scope_id().with(("vod_actions", ci))) {
+            hit = Some(k);
+        }
         match hit {
             Some(0) => self.play(ci, now),
             Some(1) if resume => self.play_from_start(ci, now),
@@ -1735,10 +1789,153 @@ pub fn show_name(name: &str) -> String {
     crate::model::show_name(name)
 }
 
-/// Genre printed on a poster. The open category wins; otherwise the first genre, so the line fits the card.
-fn genre_line(kind: Kind, group: &str, selected: Option<&str>) -> String {
-    if let Some(name) = selected {
-        return name.to_string();
+const ACTION_H: f32 = 36.0;
+const ACTION_GAP: f32 = 8.0;
+const ACTION_PAD: f32 = 16.0;
+
+/// "7.8" reads as a star rating. A word such as "PG-13" stays as written.
+fn rating_label(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
     }
-    crate::model::genres(kind, group).into_iter().next().unwrap_or_default()
+    let numeric = s.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',');
+    if numeric { format!("★ {s}") } else { s.to_string() }
+}
+
+fn rating_text(raw: &str) -> Option<String> {
+    let s = rating_label(raw);
+    if s.is_empty() { None } else { Some(s) }
+}
+
+/// Hours and minutes. Empty when the length is unknown.
+fn clock_len(secs: u32) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    let m = secs / 60;
+    if m >= 60 {
+        let h = m / 60;
+        let rm = m % 60;
+        if rm == 0 { format!("{h}h") } else { format!("{h}h {rm}m") }
+    } else {
+        format!("{}m", m.max(1))
+    }
+}
+
+fn runtime_secs(runtime_s: u32, dur_ms: Option<u64>) -> u32 {
+    if runtime_s > 0 {
+        runtime_s
+    } else {
+        dur_ms.map(|ms| (ms / 1000).min(u64::from(u32::MAX)) as u32).filter(|s| *s > 0).unwrap_or(0)
+    }
+}
+
+fn channel_runtime(ch: &crate::model::Channel, progress: &[crate::store::WatchProgress]) -> u32 {
+    let dur = progress.iter().find(|pr| pr.key == ch.key).map(|pr| pr.dur_ms);
+    runtime_secs(ch.runtime_s, dur)
+}
+
+fn join_facts(parts: &[String]) -> String {
+    parts.iter().filter(|s| !s.is_empty()).map(|s| s.as_str()).collect::<Vec<_>>().join("   ·   ")
+}
+
+fn action_widths(p: &egui::Painter, t: &theme::Ui, labels: &[String], max_w: f32) -> Vec<f32> {
+    let cap = max_w.max(1.0);
+    let min_w = 88.0_f32.min(cap);
+    labels
+        .iter()
+        .map(|label| {
+            let g = p.layout_no_wrap(label.clone(), t.font(14.0), Color32::WHITE);
+            (g.size().x + ACTION_PAD * 2.0).clamp(min_w, cap)
+        })
+        .collect()
+}
+
+fn action_rows(widths: &[f32], max_w: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut x = 0.0;
+    for (i, w) in widths.iter().enumerate() {
+        if rows.is_empty() || (x > 0.0 && x + w > max_w + 0.5) {
+            rows.push(vec![i]);
+            x = w + ACTION_GAP;
+        } else {
+            rows.last_mut().unwrap().push(i);
+            x += w + ACTION_GAP;
+        }
+    }
+    rows
+}
+
+fn action_block_height(widths: &[f32], max_w: f32) -> f32 {
+    if widths.is_empty() {
+        return 0.0;
+    }
+    let n = action_rows(widths, max_w).len() as f32;
+    n * ACTION_H + (n - 1.0).max(0.0) * ACTION_GAP
+}
+
+/// Paint Play / From start / My list inside `area`. A button that does not fit moves to the next row.
+/// Indices stay in label order, which is what the remote already walks.
+fn action_row(ui: &mut egui::Ui, t: &theme::Ui, area: Rect, labels: &[(String, bool)], focus: Option<usize>, id: egui::Id) -> Option<usize> {
+    let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
+    let widths = action_widths(ui.painter(), t, &texts, area.width());
+    let rows = action_rows(&widths, area.width());
+    let mut clicked = None;
+    let mut y = area.top();
+    for row in rows {
+        let mut x = area.left();
+        for i in row {
+            let w = widths[i];
+            let r = Rect::from_min_size(pos2(x, y), vec2(w, ACTION_H));
+            let (label, accent) = &labels[i];
+            let p = ui.painter();
+            if *accent {
+                p.rect_filled(r, CornerRadius::same(8), t.p.accent);
+            } else {
+                p.rect_filled(r, CornerRadius::same(8), alpha(Color32::WHITE, 16));
+                p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, t.line), StrokeKind::Inside);
+            }
+            let g = widgets::fit(p, label, t.font(14.0), Color32::WHITE, (w - ACTION_PAD * 2.0).max(1.0));
+            p.galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            if focus == Some(i) {
+                widgets::focus_ring(p, r, 8.0, t);
+            }
+            let resp = ui.interact(r, id.with(i), Sense::click());
+            if resp.hovered() && focus != Some(i) {
+                p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5, alpha(Color32::WHITE, 90)), StrokeKind::Outside);
+            }
+            if resp.clicked() {
+                clicked = Some(i);
+            }
+            x += w + ACTION_GAP;
+        }
+        y += ACTION_H + ACTION_GAP;
+    }
+    clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label};
+
+    #[test]
+    fn clock_and_facts_skip_blanks() {
+        assert_eq!(clock_len(0), "");
+        assert_eq!(clock_len(45), "1m");
+        assert_eq!(clock_len(3600), "1h");
+        assert_eq!(clock_len(5400), "1h 30m");
+        assert_eq!(rating_label(""), "");
+        assert_eq!(rating_label("7.8"), "★ 7.8");
+        assert_eq!(rating_label("PG-13"), "PG-13");
+        assert_eq!(join_facts(&[String::new(), "Drama".into(), "1h 30m".into()]), "Drama   ·   1h 30m");
+    }
+
+    #[test]
+    fn action_buttons_wrap_inside_the_row() {
+        let widths = vec![120.0, 110.0, 150.0];
+        assert_eq!(action_rows(&widths, 258.0), vec![vec![0, 1], vec![2]]);
+        assert_eq!(action_rows(&widths, 700.0), vec![vec![0, 1, 2]]);
+        assert!((action_block_height(&widths, 258.0) - (36.0 * 2.0 + 8.0)).abs() < 0.1);
+    }
 }

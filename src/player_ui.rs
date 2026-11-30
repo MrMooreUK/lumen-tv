@@ -20,6 +20,8 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Stroke
 pub const BANNER_S: f64 = 5.0;
 /// Jump for Left / Right on films and recordings.
 pub const SEEK_MS: i32 = 10_000;
+/// A stall shorter than this is ridden out by the player's cushion, so the spinner stays hidden.
+const BUFFER_SPINNER_S: f64 = 0.45;
 
 fn clock(ms: i64) -> String {
     let s = (ms / 1000).max(0);
@@ -182,8 +184,16 @@ impl App {
             video::restart_at(start);
         }
         if let Some(p) = self.playing.as_mut() {
+            if st.state == State::Loading || st.buffering {
+                if p.buffer_since.is_none() {
+                    p.buffer_since = Some(now);
+                }
+            } else {
+                p.buffer_since = None;
+            }
             p.status = st;
         }
+        let buffer_since = self.playing.as_ref().and_then(|p| p.buffer_since);
         if st.state != State::Background {
             self.remember_progress(false);
         }
@@ -204,8 +214,9 @@ impl App {
         let banner = peek.is_some() || now < p.banner_until || matches!(st.state, State::Loading | State::Paused | State::Ended);
         let painter = ui.painter().clone();
 
-        // Connecting / buffering.
-        if st.state != State::Error && (st.state == State::Loading || st.buffering) {
+        // Connecting, or a stall that has already lasted long enough to be worth showing.
+        let stalled = st.buffering && buffer_since.is_some_and(|t| now - t >= BUFFER_SPINNER_S);
+        if st.state != State::Error && (st.state == State::Loading || stalled) {
             let c = r.center();
             ui.put(Rect::from_center_size(c, vec2(56.0, 56.0)), egui::Spinner::new().size(52.0).color(t.p.accent_light));
             if st.state == State::Loading {

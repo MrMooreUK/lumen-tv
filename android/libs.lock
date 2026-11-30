@@ -15,7 +15,10 @@ androidx.media3:media3-database:1.5.1:aar 13bf4ccce6bc9e8ef8e04a62e90fa6c1589b89
 androidx.media3:media3-datasource:1.5.1:aar b86cfb137a94bf471d6b2802415edd4fe66038dab6986682133786ca7dd43de2
 androidx.media3:media3-decoder:1.5.1:aar 6cd78cad4c1ef8aa16876fcd923eefc3894b538960798698a891cc7f419b8b34
 androidx.media3:media3-exoplayer:1.5.1:aar 11bb9687acd2c0bdd0a99a32006c8ac632ac138ffd996ae7293f375514721b51
+androidx.media3:media3-exoplayer-dash:1.5.1:aar 4cf70e6f0bea18cf30baa055c6ed0af9193426a6d62421a093da2c30a8a48c9f
 androidx.media3:media3-exoplayer-hls:1.5.1:aar 8c3ebcc8f7b285aade63cdd61721256db6f392e97d09c6c613196f8885c8bc0d
+androidx.media3:media3-exoplayer-rtsp:1.5.1:aar 6fc1ce8d7acaf981cc0c09c4eb97e59f9ca772c28645f09d52bd540d1fe12009
+androidx.media3:media3-exoplayer-smoothstreaming:1.5.1:aar a96bdb5a331f8d6371655d0cece736a370925b2b51a324ffd0ac97317654d2b9
 androidx.media3:media3-extractor:1.5.1:aar f2a146209e040409ed2cea3daa74932011c3b4ac451427f1738569821b21d084
 androidx.versionedparcelable:versionedparcelable:1.1.1:aar 57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4
 com.google.guava:failureaccess:1.0.2:jar 8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064
