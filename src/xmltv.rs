@@ -72,6 +72,10 @@ enum Field {
 pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Guide {
     let mut g = Guide::default();
     let mut r = Reader::from_reader(src);
+    // Real guides often carry a bare "&" ("Tom & Jerry") or a mistyped closing tag. Strict
+    // parsing stops at the first one and drops every programme after it, so read past both.
+    r.config_mut().allow_dangling_amp = true;
+    r.config_mut().check_end_names = false;
     let mut buf = Vec::with_capacity(4096);
     let mut cur: Option<(String, Program)> = None;
     let mut cur_ch: Option<String> = None;
@@ -208,5 +212,17 @@ mod tests {
         assert_eq!(p.start, super::parse_time("20261128090000 +0000").unwrap());
         assert_eq!(g.names["a.uk"], vec!["A HD"]);
         assert_eq!(g.icons["a.uk"], "http://i/a.png");
+    }
+
+    #[test]
+    fn a_bare_ampersand_does_not_end_the_guide() {
+        let x = r#"<tv><programme start="20261128100000 +0000" stop="20261128110000 +0000" channel="a"><title>Tom & Jerry</title></programme>
+<programme start="20261128110000 +0000" stop="20261128120000 +0000" channel="a"><title>News</titel></programme>
+<programme start="20261128120000 +0000" stop="20261128130000 +0000" channel="a"><title>Later &amp; more</title></programme></tv>"#;
+        let g = super::parse(x.as_bytes(), 0, i64::MAX, 0);
+        let titles: Vec<_> = g.programs["a"].iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles.len(), 3);
+        assert_eq!(titles[0], "Tom & Jerry");
+        assert_eq!(titles[2], "Later & more");
     }
 }
