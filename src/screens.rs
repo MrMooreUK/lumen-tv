@@ -156,10 +156,13 @@ impl App {
                 section_label(ui, &t, &format!("{} · {}", self.cat_name(self.cat), list.len()));
             });
             if list.is_empty() {
+                let (head, hint) = empty_list_text(self.cat, self.loading.as_deref(), &self.errors, self.lib.live.is_empty());
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(if self.cat == Cat::Favorites { "No favorites yet" } else { "No channels" }).size(16.0).color(t.dim));
-                    ui.label(RichText::new("Hold OK on a channel to add it to Favorites.").color(t.faint));
+                    ui.label(RichText::new(head).size(16.0).color(t.dim));
+                    if !hint.is_empty() {
+                        ui.label(RichText::new(hint).color(t.faint));
+                    }
                 });
                 return;
             }
@@ -1973,9 +1976,30 @@ fn action_row(ui: &mut egui::Ui, t: &theme::Ui, area: Rect, labels: &[(String, b
     clicked
 }
 
+/// Headline and hint for an empty channel list. It says why the list is empty: still loading,
+/// the playlist failed (with the reason), no live channels at all, or just an empty group.
+fn empty_list_text(cat: Cat, loading: Option<&str>, errors: &[String], no_live: bool) -> (String, String) {
+    match cat {
+        Cat::Favorites => return ("No favorites yet".into(), "Hold OK on a channel to add it to Favorites.".into()),
+        Cat::History => return ("Nothing watched yet".into(), "Channels you watch show up here.".into()),
+        _ => {}
+    }
+    if no_live {
+        if let Some(status) = loading {
+            return ("Loading channels…".into(), status.to_string());
+        }
+        // Guide failures do not empty the list; a playlist failure does.
+        if let Some(e) = errors.iter().find(|e| e.starts_with("Playlist")).or(errors.first()) {
+            return ("The playlist could not be loaded".into(), format!("{e}\nCheck its address and login in Settings > Playlists."));
+        }
+        return ("No live channels".into(), "This playlist has no live TV channels. Films and shows are under Movies and TV Shows.".into());
+    }
+    ("No channels".into(), String::new())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label};
+    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label, empty_list_text};
 
     #[test]
     fn clock_and_facts_skip_blanks() {
@@ -1995,5 +2019,21 @@ mod tests {
         assert_eq!(action_rows(&widths, 258.0), vec![vec![0, 1], vec![2]]);
         assert_eq!(action_rows(&widths, 700.0), vec![vec![0, 1, 2]]);
         assert!((action_block_height(&widths, 258.0) - (36.0 * 2.0 + 8.0)).abs() < 0.1);
+    }
+
+    #[test]
+    fn empty_list_says_why() {
+        use crate::app::Cat;
+        let err = vec!["TV guide e.xml: timeout".to_string(), "Playlist \"Home\": http status: 404".to_string()];
+        assert_eq!(empty_list_text(Cat::Favorites, None, &[], false).0, "No favorites yet");
+        assert_eq!(empty_list_text(Cat::History, None, &[], false).0, "Nothing watched yet");
+        let (h, hint) = empty_list_text(Cat::All, Some("Loading 1 playlist(s)…"), &[], true);
+        assert_eq!((h.as_str(), hint.as_str()), ("Loading channels…", "Loading 1 playlist(s)…"));
+        let (h, hint) = empty_list_text(Cat::All, None, &err, true);
+        assert_eq!(h, "The playlist could not be loaded");
+        assert!(hint.starts_with("Playlist \"Home\": http status: 404\n"));
+        assert_eq!(empty_list_text(Cat::All, None, &[], true).0, "No live channels");
+        // Channels exist elsewhere: an empty group is just empty, with no Favorites hint.
+        assert_eq!(empty_list_text(Cat::Group(0), None, &err, false), ("No channels".to_string(), String::new()));
     }
 }
