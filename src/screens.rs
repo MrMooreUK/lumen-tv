@@ -7,6 +7,7 @@ use crate::model::{initials, Kind};
 use crate::theme::{self, alpha, INFO_CHANNEL_TEXT, INFO_DESC_TEXT, INFO_TITLE_TEXT};
 use crate::widgets::{self, Icon};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
+use std::rc::Rc;
 
 // MECHANICS.md "TV guide geometry". Row height, logo, text and time-line sizes come from
 // theme::GUIDE_LOOK (TvGuideAppearance per font level, p056.C2310.m5150).
@@ -793,37 +794,17 @@ impl App {
 
     // ------------------------------------------------------------------ Movies & shows
 
-    fn vod_items(&mut self, kind: Kind) -> Vec<(String, Vec<usize>)> {
-        let key_ok = |c: &Option<(u64, Kind, Option<usize>, String, Vec<(String, Vec<usize>)>)>| {
+    /// Titles in the Movies / TV Shows grid. Built once per library, genre and search, then
+    /// shared: the grid draws every frame, and a large VOD list is tens of thousands of titles.
+    fn vod_items(&mut self, kind: Kind) -> Rc<Vec<(String, Vec<usize>)>> {
+        let key_ok = |c: &Option<(u64, Kind, Option<usize>, String, Rc<Vec<(String, Vec<usize>)>>)>| {
             c.as_ref().map_or(false, |(v, k, cat, q, _)| *v == self.version && *k == kind && *cat == self.vod_cat && *q == self.vod_query)
         };
         if key_ok(&self.vod_cache) {
-            return self.vod_cache.as_ref().unwrap().4.clone();
+            return Rc::clone(&self.vod_cache.as_ref().unwrap().4);
         }
-        let groups = if kind == Kind::Movie { &self.lib.movie_groups } else { &self.lib.series_groups };
-        let all = if kind == Kind::Movie { &self.lib.movies } else { &self.lib.series };
-        let src: Vec<usize> = match self.vod_cat {
-            Some(g) if g < groups.len() => groups[g].channels.clone(),
-            _ => all.clone(),
-        };
-        let q = self.vod_query.to_lowercase();
-        let mut out: Vec<(String, Vec<usize>)> = vec![];
-        let mut idx: std::collections::HashMap<String, usize> = Default::default();
-        for i in src {
-            let name = &self.lib.channels[i].name;
-            if !q.is_empty() && !name.to_lowercase().contains(&q) {
-                continue;
-            }
-            let title = if kind == Kind::Series { show_name(name) } else { name.clone() };
-            match idx.get(&title) {
-                Some(&k) if kind == Kind::Series => out[k].1.push(i),
-                _ => {
-                    idx.insert(title.clone(), out.len());
-                    out.push((title, vec![i]));
-                }
-            }
-        }
-        self.vod_cache = Some((self.version, kind, self.vod_cat, self.vod_query.clone(), out.clone()));
+        let out = Rc::new(vod_titles(&self.lib, kind, self.vod_cat, &self.vod_query));
+        self.vod_cache = Some((self.version, kind, self.vod_cat, self.vod_query.clone(), Rc::clone(&out)));
         out
     }
 
@@ -1973,9 +1954,38 @@ fn action_row(ui: &mut egui::Ui, t: &theme::Ui, area: Rect, labels: &[(String, b
     clicked
 }
 
+/// Titles for the Movies / TV Shows grid: one per film, or one per show with its episodes,
+/// in genre `cat` (None = all) whose names contain `query`.
+fn vod_titles(lib: &crate::model::Library, kind: Kind, cat: Option<usize>, query: &str) -> Vec<(String, Vec<usize>)> {
+    let groups = if kind == Kind::Movie { &lib.movie_groups } else { &lib.series_groups };
+    let all = if kind == Kind::Movie { &lib.movies } else { &lib.series };
+    let src: &[usize] = match cat {
+        Some(g) if g < groups.len() => &groups[g].channels,
+        _ => all,
+    };
+    let q = query.to_lowercase();
+    let mut out: Vec<(String, Vec<usize>)> = vec![];
+    let mut idx: std::collections::HashMap<String, usize> = Default::default();
+    for &i in src {
+        let name = &lib.channels[i].name;
+        if !q.is_empty() && !name.to_lowercase().contains(&q) {
+            continue;
+        }
+        let title = if kind == Kind::Series { show_name(name) } else { name.clone() };
+        match idx.get(&title) {
+            Some(&k) if kind == Kind::Series => out[k].1.push(i),
+            _ => {
+                idx.insert(title.clone(), out.len());
+                out.push((title, vec![i]));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label};
+    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label, vod_titles};
 
     #[test]
     fn clock_and_facts_skip_blanks() {
@@ -1995,5 +2005,24 @@ mod tests {
         assert_eq!(action_rows(&widths, 258.0), vec![vec![0, 1], vec![2]]);
         assert_eq!(action_rows(&widths, 700.0), vec![vec![0, 1, 2]]);
         assert!((action_block_height(&widths, 258.0) - (36.0 * 2.0 + 8.0)).abs() < 0.1);
+    }
+
+    #[test]
+    fn vod_titles_group_episodes_and_filter() {
+        use crate::model::Kind;
+        let text = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Drama\",North S01E01\nhttp://s/series/u/p/1.mkv\n\
+#EXTINF:-1 group-title=\"Drama\",North S01E02\nhttp://s/series/u/p/2.mkv\n\
+#EXTINF:-1 group-title=\"Drama\",South S01E01\nhttp://s/series/u/p/3.mkv\n\
+#EXTINF:-1 group-title=\"Films\",Quiet Fields\nhttp://s/movie/u/p/9.mp4\n";
+        let mut lib = crate::model::Library::default();
+        lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        lib.finish();
+        let shows = vod_titles(&lib, Kind::Series, None, "");
+        let names: Vec<_> = shows.iter().map(|(n, e)| (n.as_str(), e.len())).collect();
+        assert_eq!(names, vec![("North", 2), ("South", 1)]);
+        assert_eq!(vod_titles(&lib, Kind::Series, None, "sou").len(), 1);
+        assert_eq!(vod_titles(&lib, Kind::Movie, None, "").len(), 1);
+        assert!(vod_titles(&lib, Kind::Movie, None, "north").is_empty());
     }
 }
