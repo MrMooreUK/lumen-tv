@@ -192,7 +192,8 @@ pub struct App {
     pub applied_style: (usize, usize),
     pub errors: Vec<String>,
     pub pending_offset: Option<f32>,
-    pub vod_cache: Option<(u64, Kind, Option<usize>, String, Vec<(String, Vec<usize>)>)>,
+    /// Movies / shows grid for (version, kind, genre, search). Shared, not copied, each frame.
+    pub vod_cache: Option<(u64, Kind, Option<usize>, String, std::rc::Rc<Vec<(String, Vec<usize>)>>)>,
     pub search_cache: Option<(String, u64, Vec<SearchTitle>, Vec<usize>, Vec<(usize, usize)>)>,
     pub nav: Nav,
     pub menu: Option<Menu>,
