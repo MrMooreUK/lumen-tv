@@ -57,11 +57,13 @@ impl PlaylistSource {
     pub fn playlist_url(&self) -> String {
         match self.kind {
             SourceKind::M3u | SourceKind::Stalker => self.location.clone(),
+            // The login is percent-encoded: a password with "&", "#", "+" or a space would
+            // otherwise cut the link short or be read as another parameter by the server.
             SourceKind::Xtream => format!(
                 "{}/get.php?username={}&password={}&type=m3u_plus&output=ts",
-                self.location.trim_end_matches('/'),
-                self.username,
-                self.password
+                self.location.trim().trim_end_matches('/'),
+                crate::xtream::enc(&self.username),
+                crate::xtream::enc(&self.password)
             ),
         }
     }
@@ -324,6 +326,26 @@ mod tests {
             Some("http://h:8080/xmltv.php?username=u&password=p")
         );
         assert_eq!(super::xtream_epg_from_playlist("http://h/list.m3u"), None);
+    }
+
+    #[test]
+    fn xtream_login_is_encoded_in_links() {
+        let pl = super::PlaylistSource {
+            id: 1,
+            name: "X".into(),
+            kind: super::SourceKind::Xtream,
+            location: " http://h:8080/ ".into(),
+            username: "me@home".into(),
+            password: "p&x#1 +=".into(),
+            enabled: true,
+            epg: vec![],
+            catchup: super::CatchupType::Auto,
+        };
+        assert_eq!(pl.playlist_url(), "http://h:8080/get.php?username=me%40home&password=p%26x%231%20%2B%3D&type=m3u_plus&output=ts");
+        assert_eq!(pl.epg_urls(), vec!["http://h:8080/xmltv.php?username=me%40home&password=p%26x%231%20%2B%3D".to_string()]);
+        // Plain logins are unchanged.
+        let plain = super::PlaylistSource { username: "u".into(), password: "p".into(), location: "http://h".into(), ..pl };
+        assert_eq!(plain.playlist_url(), "http://h/get.php?username=u&password=p&type=m3u_plus&output=ts");
     }
 
     #[test]
