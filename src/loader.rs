@@ -7,17 +7,43 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::mpsc::Sender;
 use std::thread;
+use std::time::Duration;
 
 pub enum Msg {
     Status(String),
     Done(Box<Library>, Vec<String>),
 }
 
+/// Seconds to look up and connect to a server.
+const CONNECT_S: u64 = 15;
+/// Seconds a server may stay silent (waiting for the reply, or between pieces of it).
+const IDLE_S: u64 = 30;
+
+/// HTTP client for playlists, guides and recordings. Without limits, a server that takes the
+/// connection and then goes quiet holds the loading screen, or a recording, forever. There is
+/// no cap on the total time, so a large guide on a slow link still finishes.
+pub(crate) fn http() -> ureq::Agent {
+    http_with(Duration::from_secs(CONNECT_S), Duration::from_secs(IDLE_S))
+}
+
+fn http_with(connect: Duration, idle: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_resolve(Some(connect))
+        .timeout_connect(Some(connect))
+        .timeout_per_read(Some(idle))
+        .build()
+        .into()
+}
+
 fn open(loc: &str, ua: &str) -> Result<Box<dyn Read + Send>, String> {
+    open_with(&http(), loc, ua)
+}
+
+fn open_with(agent: &ureq::Agent, loc: &str, ua: &str) -> Result<Box<dyn Read + Send>, String> {
     let loc = loc.trim();
     if loc.starts_with("http://") || loc.starts_with("https://") {
         let ua = if ua.is_empty() { "LumenTV/1.0" } else { ua };
-        let resp = ureq::get(loc).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
+        let resp = agent.get(loc).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
         Ok(Box::new(resp.into_body().into_reader()))
     } else {
         let p = loc.strip_prefix("file://").unwrap_or(loc);
@@ -273,5 +299,39 @@ mod tests {
         let names: Vec<_> = d.iter().map(|c| (c.name.as_str(), c.group.as_str())).collect();
         assert_eq!(names, vec![("News One", "News"), ("News One", "Sport"), ("Quiet Fields (2023)", "Action")]);
         assert_eq!(d[0].logo.as_deref(), Some("http://l/1.png"));
+    }
+
+    /// A server that answers `head` (possibly nothing) and then goes quiet.
+    fn silent_server(head: &'static [u8]) -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut req = [0u8; 1024];
+                let _ = s.read(&mut req);
+                let _ = s.write_all(head);
+                std::thread::sleep(std::time::Duration::from_secs(20));
+            }
+        });
+        format!("http://{addr}/list.m3u")
+    }
+
+    #[test]
+    fn a_silent_server_gives_up_instead_of_hanging() {
+        use std::io::Read;
+        use std::time::{Duration, Instant};
+        let agent = super::http_with(Duration::from_secs(2), Duration::from_secs(1));
+        // No reply at all.
+        let t = Instant::now();
+        assert!(super::open_with(&agent, &silent_server(b""), "").is_err());
+        assert!(t.elapsed() < Duration::from_secs(10));
+        // Headers, part of the playlist, then nothing.
+        let url = silent_server(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n#EXTM3U\n");
+        let t = Instant::now();
+        let mut text = String::new();
+        let res = super::open_with(&agent, &url, "").and_then(|r| super::maybe_gz(r).read_to_string(&mut text).map_err(|e| e.to_string()));
+        assert!(res.is_err());
+        assert!(t.elapsed() < Duration::from_secs(10));
     }
 }
