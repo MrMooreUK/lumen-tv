@@ -312,7 +312,7 @@ mod imp {
         let s = shared().lock().unwrap();
         let Some(slot) = s.slots.get(slot) else { return Status::default() };
         if let Some(e) = &slot.failed {
-            log::error!("video: {e}");
+            log::error!("video: {}", crate::redact::redact_urls(e));
             return Status { state: State::Error, what: -2, ..Default::default() };
         }
         if slot.pending.is_some() {

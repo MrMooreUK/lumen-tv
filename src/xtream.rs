@@ -296,8 +296,9 @@ fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)]) -> Res
         url.push_str(&enc(v));
     }
     let agent = if ua.is_empty() { "LumenTV/1.0" } else { ua };
-    let resp = ureq::get(&url).header("User-Agent", agent).config().timeout_global(Some(Duration::from_secs(40))).build().call().map_err(|e| e.to_string())?;
-    let body = resp.into_body().read_to_string().map_err(|e| e.to_string())?;
+    let resp = ureq::get(&url).header("User-Agent", agent).config().timeout_global(Some(Duration::from_secs(40))).build().call().map_err(|e| crate::redact::redact_urls(&e.to_string()))?;
+    let mut body = resp.into_body();
+    let body = body.with_config().limit(crate::loader::API_MAX).read_to_string().map_err(|e| crate::redact::redact_urls(&e.to_string()))?;
     serde_json::from_str(&body).map_err(|_| "The provider's series list could not be read.".to_string())
 }
 

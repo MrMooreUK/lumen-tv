@@ -249,10 +249,15 @@ pub fn day_label(t: i64, now: i64) -> String {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<String>) -> Self {
+        Self::build(&cc.egui_ctx, shot)
+    }
+
+    /// `new` without the window: tests build the app from a bare egui context.
+    pub(crate) fn build(ctx: &egui::Context, shot: Option<String>) -> Self {
         let screenshot = shot.is_some();
         let s = if screenshot { Saved::default() } else { store::load() };
         let t = theme::Ui::new(s.settings.theme, s.settings.font_size);
-        t.apply(&cc.egui_ctx);
+        t.apply(ctx);
         let (tx, rx) = channel();
         let now = chrono::Utc::now().timestamp();
         let mut app = App {
@@ -302,7 +307,7 @@ impl App {
             list_cache: None,
             guide_cache: None,
             scroll_to_sel: true,
-            art: crate::art::Art::new(&cc.egui_ctx),
+            art: crate::art::Art::new(ctx),
             applied_style: (usize::MAX, usize::MAX),
             errors: vec![],
             pending_offset: None,
@@ -363,7 +368,7 @@ impl App {
         }
         // Recordings still marked "Recording" resume (or finish) in tick().
         app.sync_sets();
-        app.reload(&cc.egui_ctx);
+        app.reload(ctx);
         app
     }
 
