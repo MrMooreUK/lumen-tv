@@ -10,8 +10,11 @@ use crate::widgets::{self, Icon};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
 
 pub const SETTINGS_TABS: [&str; 7] = ["Playlists", "TV guide", "Appearance", "Player", "Recordings & reminders", "Parental controls", "General"];
-pub const LIB_TABS: usize = 4;
-use crate::store::{CatchupType, CATCHUP_TYPES, EPG_INTERVALS, PAST_DAYS, PIN_DIGITS, PIN_MODES, PANEL_TIMEOUTS, POPUP_TIMEOUTS, REC_OFFSETS, RECENT_COUNTS, REMIND_BEFORE, SORTS, UP_DOWN_ACTIONS};
+pub const LIB_TABS: usize = 5;
+use crate::store::{
+    offset_name, sleep_name, CatchupType, AUDIO_DECODERS, AUDIO_OFFSETS, CATCHUP_TYPES, EPG_INTERVALS, PANEL_TIMEOUTS, PAST_DAYS, PIN_DIGITS, PIN_MODES, POPUP_TIMEOUTS, REC_OFFSETS,
+    RECENT_COUNTS, REMIND_BEFORE, SLEEP_MINUTES, SORTS, UP_DOWN_ACTIONS,
+};
 
 /// Picker over one of the original's fixed option lists (store.rs), labels via `name`.
 fn pick_i64(ui: &mut egui::Ui, title: &str, v: &mut i64, opts: &[i64], name: impl Fn(i64) -> String) -> bool {
@@ -64,15 +67,17 @@ impl App {
         let t = self.t;
         let now = ui.input(|i| i.time);
         let area = ui.max_rect();
-        let body = self.header(ui, area, "Library", "Continue watching, recordings, reminders and your list");
+        let body = self.header(ui, area, "Library", "Continue watching, recordings, reminders and your lists");
         let bar = Rect::from_min_size(body.min, vec2(body.width(), 36.0));
         self.nav.tabs_rect = bar;
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+            let later_n = if self.loading.is_some() { self.s.watch_later.len() } else { self.s.watch_later.iter().filter(|k| self.lib.by_key.contains_key(*k)).count() };
             let names = [
                 format!("Continue ({})", self.s.progress.len()),
                 format!("Recordings ({})", self.s.recordings.len()),
                 format!("Reminders ({})", self.s.reminders.len()),
                 format!("My list ({})", if self.loading.is_some() { self.s.my_list.len() } else { self.s.my_list.iter().filter(|k| self.lib.by_key.contains_key(*k)).count() }),
+                format!("Later ({later_n})"),
             ];
             let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
             let ring = self.nav.zone == Zone::Tabs && self.nav.show_focus();
@@ -92,7 +97,8 @@ impl App {
                         0 => self.continue_list(ui, now),
                         1 => self.recordings_list(ui, now),
                         2 => self.reminders_list(ui, now),
-                        _ => self.my_list(ui, now),
+                        3 => self.my_list(ui, now),
+                        _ => self.watch_later(ui, now),
                     }
                     self.page_follow(ui);
                 });
@@ -324,6 +330,45 @@ impl App {
         }
     }
 
+    fn watch_later(&mut self, ui: &mut egui::Ui, now: f64) {
+        let t = self.t;
+        let items: Vec<usize> = self.s.watch_later.iter().filter_map(|k| self.lib.by_key.get(k).copied()).collect();
+        if items.is_empty() {
+            self.empty(ui, "Nothing saved for later", "Use Watch later on a movie or an episode.");
+            return;
+        }
+        let mut play = None;
+        let mut rm = None;
+        for ci in items {
+            let c = &self.lib.channels[ci];
+            let (resp, r) = widgets::row(ui, 64.0, false, &t);
+            let p = ui.painter();
+            widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
+            p.text(r.min + vec2(58.0, 14.0), Align2::LEFT_TOP, &c.name, t.font(15.0), t.text);
+            p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
+            let key = c.key.clone();
+            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 14.0), pos2(r.right() - 8.0, r.bottom() - 14.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                if ui.button("Remove").clicked() {
+                    rm = Some(key.clone());
+                }
+                if ui.button("Play").clicked() {
+                    play = Some(ci);
+                }
+            });
+            if resp.double_clicked() {
+                play = Some(ci);
+            }
+        }
+        if let Some(i) = play {
+            self.play(i, now);
+        }
+        if let Some(k) = rm {
+            self.s.watch_later.retain(|x| x != &k);
+            self.dirty = true;
+        }
+    }
+
     // ------------------------------------------------------------------ Settings
 
     pub fn settings(&mut self, ui: &mut egui::Ui) {
@@ -443,7 +488,11 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&pl.name).size(16.0).strong());
-                    ui.label(RichText::new(if pl.kind == SourceKind::Xtream { "Xtream Codes" } else { "M3U playlist" }).color(t.faint));
+                    ui.label(RichText::new(match pl.kind {
+                        SourceKind::Xtream => "Xtream Codes",
+                        SourceKind::Stalker => "Stalker portal",
+                        SourceKind::M3u => "M3U playlist",
+                    }).color(t.faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Remote order: Enabled first, then Delete (which asks for a second OK).
                         if ui.checkbox(&mut pl.enabled, "Enabled").changed() {
@@ -476,6 +525,9 @@ impl App {
                     });
                 });
                 ui.label(RichText::new(&pl.location).color(t.dim).size(12.0));
+                if pl.kind == SourceKind::Stalker && !pl.username.is_empty() {
+                    ui.label(RichText::new(format!("MAC {}", pl.username)).color(t.faint).size(12.0));
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("TV guide:").color(t.faint).size(12.0));
                     let n = pl.epg_urls().len();
@@ -509,6 +561,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut f.pl_kind, 0, "M3U playlist");
                 ui.selectable_value(&mut f.pl_kind, 1, "Xtream Codes");
+                ui.selectable_value(&mut f.pl_kind, 2, "Stalker portal");
             });
             ui.add_space(6.0);
             egui::Grid::new("addpl").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
@@ -518,6 +571,13 @@ impl App {
                 if f.pl_kind == 0 {
                     ui.label("Playlist URL or file");
                     ask = ask.or(field(ui, &mut f.pl_loc, "https://…/playlist.m3u", 420.0, false, OskTarget::PlLoc, &t));
+                    ui.end_row();
+                } else if f.pl_kind == 2 {
+                    ui.label("Portal address");
+                    ask = ask.or(field(ui, &mut f.pl_loc, "http://server/stalker_portal/c/", 420.0, false, OskTarget::PlLoc, &t));
+                    ui.end_row();
+                    ui.label("MAC address");
+                    ask = ask.or(field(ui, &mut f.xt_user, "00:1A:79:00:00:00", 420.0, false, OskTarget::XtUser, &t));
                     ui.end_row();
                 } else {
                     ui.label("Server address");
@@ -540,18 +600,30 @@ impl App {
                     let f = &mut self.forms;
                     if f.pl_loc.trim().is_empty() {
                         self.toasts.push(Toast { text: "Enter the playlist URL or file first".into(), until: now + 4.0, action: None });
+                    } else if f.pl_kind == 2 && crate::stalker::normalize_mac(f.xt_user.trim()).is_none() {
+                        self.toasts.push(Toast { text: "Enter the portal MAC address (12 hex digits)".into(), until: now + 4.0, action: None });
                     } else {
                         let id = self.s.next_id.max(1);
                         self.s.next_id = id + 1;
-                        let kind = if f.pl_kind == 1 { SourceKind::Xtream } else { SourceKind::M3u };
+                        let kind = match f.pl_kind {
+                            1 => SourceKind::Xtream,
+                            2 => SourceKind::Stalker,
+                            _ => SourceKind::M3u,
+                        };
+                        let username = if kind == SourceKind::Stalker {
+                            crate::stalker::normalize_mac(f.xt_user.trim()).unwrap_or_default()
+                        } else {
+                            f.xt_user.trim().to_string()
+                        };
+                        let password = if kind == SourceKind::Stalker { String::new() } else { f.xt_pass.trim().to_string() };
                         let name = if f.pl_name.trim().is_empty() { format!("Playlist {}", self.s.playlists.len() + 1) } else { f.pl_name.trim().to_string() };
                         self.s.playlists.push(PlaylistSource {
                             id,
                             name,
                             kind,
                             location: f.pl_loc.trim().to_string(),
-                            username: f.xt_user.trim().to_string(),
-                            password: f.xt_pass.trim().to_string(),
+                            username,
+                            password,
                             enabled: true,
                             epg: f.pl_epg.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
                             catchup: CatchupType::Auto,
@@ -664,49 +736,45 @@ impl App {
     fn set_appearance(&mut self, ui: &mut egui::Ui) {
         let t = self.t;
         section_label(ui, &t, "Color  ·  Left / Right to change");
-        // One remote stop for the whole palette: Left / Right step through the colours (applied
-        // straight away), Up / Down move on to the next setting.
-        let gap = 8.0;
+        // One remote stop for the whole palette: Left / Right step through the colours,
+        // Up / Down move on to the next setting. The input hook eats Left / Right while this
+        // widget is focused (egui would otherwise move focus on the first press).
         let n = THEMES.len();
-        let avail = ui.available_width();
-        let cols = (((avail + gap) / (108.0 + gap)).floor() as usize).clamp(3, n);
-        let sw = ((avail + gap) / cols as f32 - gap).min(130.0);
-        let sh = 56.0;
+        let (cols, sw, sh, gap) = theme::theme_grid(n, ui.available_width());
         let rows = n.div_ceil(cols);
         let size = vec2(cols as f32 * (sw + gap) - gap, rows as f32 * (sh + gap) - gap);
         let (grid, resp) = ui.allocate_exact_size(size, Sense::click());
-        let cell = |i: usize| Rect::from_min_size(grid.min + vec2((i % cols) as f32 * (sw + gap), (i / cols) as f32 * (sh + gap)), vec2(sw, sh));
+        self.nav.theme_focus = Some(resp.id);
         let cur = self.s.settings.theme.min(n - 1);
-        let mut pick: Option<usize> = None;
+        let nudge = std::mem::take(&mut self.nav.theme_nudge);
+        let mut pick = theme::step_theme(cur, n, nudge);
         if resp.has_focus() {
             ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-            let (l, r) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
-            if r && cur + 1 < n {
-                pick = Some(cur + 1);
-                self.nav.page_step = None;
-            } else if l && cur > 0 {
-                pick = Some(cur - 1);
-                self.nav.page_step = None;
-            }
         }
         if resp.clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                pick = (0..n).find(|&i| cell(i).contains(pos));
+                if let Some(i) = theme::theme_at(pos, n, grid.min, cols, sw, sh, gap) {
+                    pick = Some(i);
+                }
             }
         }
+        let shown = pick.unwrap_or(cur);
         let p = ui.painter();
         for (i, th) in THEMES.iter().enumerate() {
-            let r = cell(i);
+            let r = theme::theme_cell(i, grid.min, cols, sw, sh, gap);
             widgets::gradient_rounded(p, r, 12.0, th.light, th.bg, th.bg, th.dark);
             p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);
             p.text(r.left_bottom() + vec2(10.0, -9.0), Align2::LEFT_BOTTOM, th.name, t.font(12.0), Color32::WHITE);
-            if i == cur {
+            if i == shown {
                 p.rect_stroke(r, CornerRadius::same(12), Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
             }
         }
         if let Some(i) = pick {
             self.s.settings.theme = i;
             self.dirty = true;
+            self.t = theme::Ui::new(i, self.s.settings.font_size);
+            self.t.apply(ui.ctx());
+            self.applied_style = (i, self.s.settings.font_size);
         }
         ui.add_space(14.0);
         let st = &mut self.s.settings;
@@ -756,9 +824,12 @@ impl App {
                 .color(t.dim),
         );
         ui.add_space(10.0);
-        let st = &mut self.s.settings;
-        let before = (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down);
+        let before = {
+            let st = &self.s.settings;
+            (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough)
+        };
         egui::Grid::new("pl").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            let st = &mut self.s.settings;
             ui.label("Player app");
             if let Some(i) = choice(ui, "player", "Player app", st.player, &PLAYERS) {
                 st.player = i;
@@ -775,9 +846,37 @@ impl App {
                 st.up_down = i;
             }
             ui.end_row();
+            ui.label("Sleep timer");
+            pick_i64(ui, "Sleep timer", &mut st.sleep_min, &SLEEP_MINUTES, sleep_name);
+            ui.end_row();
+            ui.label("Audio decoder");
+            st.audio_decoder = st.audio_decoder.min(AUDIO_DECODERS.len() - 1);
+            if let Some(i) = choice(ui, "adec", "Audio decoder", st.audio_decoder, &AUDIO_DECODERS) {
+                st.audio_decoder = i;
+            }
+            ui.end_row();
+            ui.label("Audio passthrough");
+            ui.checkbox(&mut st.audio_passthrough, "");
+            ui.end_row();
+            ui.label("Audio offset");
+            pick_i64(ui, "Audio offset", &mut st.audio_offset_ms, &AUDIO_OFFSETS, offset_name);
+            ui.end_row();
         });
-        if before != (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down) {
+        let after = {
+            let st = &self.s.settings;
+            (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough)
+        };
+        if before != after {
             self.dirty = true;
+            if before.4 != after.4 {
+                self.arm_sleep();
+            }
+            if before.5 != after.5 || before.6 != after.6 || before.7 != after.7 {
+                self.push_audio_prefs();
+            }
+            if (before.6 != after.6 || before.7 != after.7) && self.playing.is_some() {
+                crate::video::restart();
+            }
         }
         if let Some(k) = ask {
             self.open_osk(k);
@@ -958,6 +1057,11 @@ impl App {
                 self.s.progress.clear();
                 self.dirty = true;
                 self.toast("Continue watching cleared", now);
+            }
+            if soft_button(ui, "Clear watched").clicked() {
+                self.s.watched.clear();
+                self.dirty = true;
+                self.toast("Watched marks cleared", now);
             }
         });
         ui.add_space(16.0);

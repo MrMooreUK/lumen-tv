@@ -67,25 +67,39 @@ mod imp {
 
     const TEXTURE_EXTERNAL_OES: u32 = 0x8D65;
 
+    const SLOTS: usize = 4;
+
+    struct Slot {
+        player: Option<GlobalRef>,
+        /// Stream to open once the GL texture exists (url, user agent, start position ms).
+        pending: Option<(String, Option<String>, i64)>,
+        /// Last stream opened, to start again after the app comes back from the background.
+        last: Option<(String, Option<String>, i64)>,
+        failed: Option<String>,
+        /// 0 = mute, 1 = full. Kept until the player object exists.
+        volume: f32,
+    }
+
+    impl Default for Slot {
+        fn default() -> Self {
+            Slot { player: None, pending: None, last: None, failed: None, volume: 1.0 }
+        }
+    }
+
     struct Gl {
         program: glow::Program,
         vao: glow::VertexArray,
-        tex: glow::Texture,
+        tex: [glow::Texture; SLOTS],
         u_tex: Option<glow::UniformLocation>,
         u_s: Option<glow::UniformLocation>,
     }
 
     #[derive(Default)]
     struct Shared {
-        player: Option<GlobalRef>,
-        /// Stream to open once the GL texture exists (url, user agent, start position ms).
-        pending: Option<(String, Option<String>, i64)>,
-        /// Last stream opened, to start again after the app comes back from the background.
-        last: Option<(String, Option<String>, i64)>,
+        slots: [Slot; SLOTS],
         gl: Option<Gl>,
-        /// Identity of the GL context the texture belongs to.
+        /// Identity of the GL context the textures belong to.
         gl_key: usize,
-        failed: Option<String>,
     }
 
     fn shared() -> &'static Mutex<Shared> {
@@ -121,67 +135,150 @@ mod imp {
         with_env(|env| env.call_method(player, name, "()V", &[]).map(|_| ()));
     }
 
+    fn slot_mut(s: &mut Shared, slot: usize) -> &mut Slot {
+        &mut s.slots[slot.min(SLOTS - 1)]
+    }
+
     pub fn open(url: &str, ua: Option<&str>, start_ms: i64) {
+        open_slot(0, url, ua, start_ms);
+    }
+
+    pub fn open_slot(slot: usize, url: &str, ua: Option<&str>, start_ms: i64) {
         let mut s = shared().lock().unwrap();
         let req = (url.to_string(), ua.map(str::to_string), start_ms.max(0));
-        s.last = Some(req.clone());
-        s.pending = Some(req);
-        s.failed = None;
+        let slot = slot_mut(&mut s, slot);
+        slot.last = Some(req.clone());
+        slot.pending = Some(req);
+        slot.failed = None;
     }
 
     pub fn stop() {
         let mut s = shared().lock().unwrap();
-        s.pending = None;
-        s.last = None;
-        if let Some(p) = &s.player {
+        for slot in &mut s.slots {
+            slot.pending = None;
+            slot.last = None;
+            if let Some(p) = &slot.player {
+                call_void(p, "stop");
+            }
+        }
+    }
+
+    pub fn stop_slot(slot: usize) {
+        let mut s = shared().lock().unwrap();
+        let slot = slot_mut(&mut s, slot);
+        slot.pending = None;
+        slot.last = None;
+        if let Some(p) = &slot.player {
             call_void(p, "stop");
         }
     }
 
     pub fn restart() {
         let mut s = shared().lock().unwrap();
-        s.pending = s.last.clone();
+        for slot in &mut s.slots {
+            slot.pending = slot.last.clone();
+        }
     }
 
     /// Start the same stream again at `ms` (Home button, after the position was saved).
     pub fn restart_at(ms: i64) {
         let mut s = shared().lock().unwrap();
-        if let Some(last) = s.last.as_mut() {
+        if let Some(last) = s.slots[0].last.as_mut() {
             last.2 = ms.max(0);
         }
-        s.pending = s.last.clone();
+        for slot in &mut s.slots {
+            slot.pending = slot.last.clone();
+        }
+    }
+
+    fn each_player(f: impl Fn(&GlobalRef)) {
+        let s = shared().lock().unwrap();
+        for slot in &s.slots {
+            if let Some(p) = &slot.player {
+                f(p);
+            }
+        }
     }
 
     pub fn pause() {
-        if let Some(p) = &shared().lock().unwrap().player {
-            call_void(p, "pause");
-        }
+        each_player(|p| call_void(p, "pause"));
     }
 
     pub fn resume() {
-        if let Some(p) = &shared().lock().unwrap().player {
-            call_void(p, "resume");
-        }
+        each_player(|p| call_void(p, "resume"));
     }
 
     pub fn seek_by(ms: i32) {
-        if let Some(p) = &shared().lock().unwrap().player {
+        if let Some(p) = &shared().lock().unwrap().slots[0].player {
             with_env(|env| env.call_method(p, "seekBy", "(I)V", &[JValue::Int(ms)]).map(|_| ()));
         }
     }
 
-    pub fn status() -> Status {
-        let s = shared().lock().unwrap();
-        if let Some(e) = &s.failed {
-            log::error!("video: {e}");
-            return Status { state: State::Error, what: -2, ..Default::default() };
+    pub fn set_volume(slot: usize, volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
+        let p = {
+            let mut s = shared().lock().unwrap();
+            let i = slot.min(SLOTS - 1);
+            s.slots[i].volume = volume;
+            s.slots[i].player.clone()
+        };
+        if let Some(p) = p {
+            with_env(|env| env.call_method(p, "setVolume", "(F)V", &[JValue::Float(volume)]).map(|_| ()));
         }
-        if s.pending.is_some() {
-            return Status { state: State::Loading, buffering: true, ..Default::default() };
+    }
+
+    pub fn configure(decoder: i32, passthrough: bool, offset_ms: i32) {
+        with_env(|env| {
+            let cls = player_class(env)?;
+            env.call_static_method(
+                cls,
+                "configure",
+                "(IZI)V",
+                &[JValue::Int(decoder), JValue::Bool(passthrough as u8), JValue::Int(offset_ms)],
+            )
+            .map(|_| ())
+        });
+    }
+
+    pub fn select_audio(slot: usize, index: i32) {
+        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        if let Some(p) = p {
+            with_env(|env| env.call_method(p, "selectAudio", "(I)V", &[JValue::Int(index)]).map(|_| ()));
         }
-        let Some(p) = &s.player else { return Status::default() };
+    }
+
+    pub fn audio_tracks(slot: usize) -> Vec<(bool, String)> {
+        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let Some(p) = p else { return vec![] };
+        let text = with_env(|env| {
+            let s = env.call_method(&p, "audioTracks", "()Ljava/lang/String;", &[])?.l()?;
+            Ok(env.get_string(&jni::objects::JString::from(s))?.to_string_lossy().into_owned())
+        });
+        text.unwrap_or_default()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let (flag, name) = l.split_once('\t').unwrap_or(("0", l));
+                (flag == "1", name.to_string())
+            })
+            .collect()
+    }
+
+    pub fn enter_pip() -> bool {
+        let p = shared().lock().unwrap().slots[0].player.clone();
+        let Some(p) = p else { return false };
+        with_env(|env| env.call_method(p, "enterPip", "()Z", &[])?.z()).unwrap_or(false)
+    }
+
+    pub fn in_pip() -> bool {
+        let p = shared().lock().unwrap().slots[0].player.clone();
+        let Some(p) = p else { return false };
+        with_env(|env| env.call_method(p, "inPip", "()Z", &[])?.z()).unwrap_or(false)
+    }
+
+    fn read_status(player: &GlobalRef) -> Status {
         let v = with_env(|env| {
-            let arr = JIntArray::from(env.call_method(p, "status", "()[I", &[])?.l()?);
+            let arr = JIntArray::from(env.call_method(player, "status", "()[I", &[])?.l()?);
             let mut v = [0i32; 8];
             env.get_int_array_region(&arr, 0, &mut v)?;
             Ok(v)
@@ -205,6 +302,24 @@ mod imp {
             pos_ms: v[6] as i64,
             dur_ms: v[7] as i64,
         }
+    }
+
+    pub fn status() -> Status {
+        status_slot(0)
+    }
+
+    pub fn status_slot(slot: usize) -> Status {
+        let s = shared().lock().unwrap();
+        let Some(slot) = s.slots.get(slot) else { return Status::default() };
+        if let Some(e) = &slot.failed {
+            log::error!("video: {e}");
+            return Status { state: State::Error, what: -2, ..Default::default() };
+        }
+        if slot.pending.is_some() {
+            return Status { state: State::Loading, buffering: true, ..Default::default() };
+        }
+        let Some(p) = &slot.player else { return Status::default() };
+        read_status(p)
     }
 
     unsafe fn build_gl(gl: &glow::Context) -> Result<Gl, String> {
@@ -246,12 +361,17 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
                 gl.delete_shader(sh);
             }
             let vao = gl.create_vertex_array()?;
-            let tex = gl.create_texture()?;
-            gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(tex));
-            gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            let mut made = [None, None, None, None];
+            for slot in &mut made {
+                let id = gl.create_texture()?;
+                gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(id));
+                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                *slot = Some(id);
+            }
+            let tex = [made[0].unwrap(), made[1].unwrap(), made[2].unwrap(), made[3].unwrap()];
             gl.bind_texture(TEXTURE_EXTERNAL_OES, None);
             let u_tex = gl.get_uniform_location(program, "u_tex");
             let u_s = gl.get_uniform_location(program, "u_s");
@@ -259,13 +379,18 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
         }
     }
 
-    fn new_player(env: &mut JNIEnv, tex: u32) -> jni::errors::Result<GlobalRef> {
+    fn player_class<'a>(env: &mut JNIEnv<'a>) -> jni::errors::Result<JClass<'a>> {
         let activity = unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
         // App classes must come from the app's class loader (this thread is not a Java thread).
-        let loader = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+        let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
         let name = env.new_string("tv.lumen.player.VideoPlayer")?;
         let cls = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
-        let cls = JClass::from(cls);
+        Ok(JClass::from(cls))
+    }
+
+    fn new_player(env: &mut JNIEnv, tex: u32) -> jni::errors::Result<GlobalRef> {
+        let activity = unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
+        let cls = player_class(env)?;
         let screen = match ACTIVITY.get() {
             Some(p) if *p != 0 => unsafe { JObject::from_raw(*p as jni::sys::jobject) },
             _ => JObject::null(),
@@ -278,42 +403,55 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
         env.new_global_ref(obj)
     }
 
-    /// Runs inside egui's painter with the GL context current.
-    fn paint(gl: &Arc<glow::Context>) {
+    /// Runs inside egui's painter with the GL context current. `slot` is one pane of multi-view.
+    fn paint(gl: &Arc<glow::Context>, slot: usize) {
+        let slot = slot.min(SLOTS - 1);
         let mut s = shared().lock().unwrap();
         let key = Arc::as_ptr(gl) as usize;
         if s.gl_key != key {
             // First frame, or the TV gave the app a new GL context: start over.
-            if let Some(p) = s.player.take() {
-                call_void(&p, "release");
+            for pane in &mut s.slots {
+                if let Some(p) = pane.player.take() {
+                    call_void(&p, "release");
+                }
+                if pane.pending.is_none() {
+                    pane.pending = pane.last.clone();
+                }
             }
             s.gl = None;
             s.gl_key = key;
-            if s.pending.is_none() {
-                s.pending = s.last.clone();
-            }
         }
         if s.gl.is_none() {
             match unsafe { build_gl(gl) } {
                 Ok(g) => s.gl = Some(g),
                 Err(e) => {
-                    s.failed = Some(e);
+                    s.slots[slot].failed = Some(e);
                     return;
                 }
             }
         }
-        let tex = s.gl.as_ref().unwrap().tex;
-        if s.player.is_none() {
+        let tex = s.gl.as_ref().unwrap().tex[slot];
+        let mut push_vol = false;
+        if s.slots[slot].player.is_none() {
+            if s.slots[slot].pending.is_none() && s.slots[slot].last.is_none() {
+                return;
+            }
             match with_env(|env| new_player(env, tex.0.get())) {
-                Some(p) => s.player = Some(p),
+                Some(p) => {
+                    s.slots[slot].player = Some(p);
+                    push_vol = true;
+                }
                 None => {
-                    s.failed = Some("could not create the player".into());
+                    s.slots[slot].failed = Some("could not create the player".into());
                     return;
                 }
             }
         }
-        let player = s.player.clone().unwrap();
-        if let Some((url, ua, start_ms)) = s.pending.take() {
+        let player = s.slots[slot].player.clone().unwrap();
+        if s.slots[slot].pending.is_some() {
+            push_vol = true;
+        }
+        if let Some((url, ua, start_ms)) = s.slots[slot].pending.take() {
             with_env(|env| {
                 let u = env.new_string(&url)?;
                 let a = env.new_string(ua.as_deref().unwrap_or(""))?;
@@ -325,6 +463,10 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
                 )
                 .map(|_| ())
             });
+        }
+        if push_vol {
+            let volume = s.slots[slot].volume;
+            with_env(|env| env.call_method(&player, "setVolume", "(F)V", &[JValue::Float(volume)]).map(|_| ()));
         }
         let m = with_env(|env| {
             let arr = JFloatArray::from(env.call_method(&player, "frame", "()[F", &[])?.l()?);
@@ -339,7 +481,7 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
             gl.use_program(Some(g.program));
             gl.bind_vertex_array(Some(g.vao));
             gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(g.tex));
+            gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(g.tex[slot]));
             gl.uniform_1_i32(g.u_s.as_ref(), 0);
             gl.uniform_matrix_4_f32_slice(g.u_tex.as_ref(), false, &m);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
@@ -349,9 +491,13 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
     }
 
     pub fn callback(rect: egui::Rect) -> egui::PaintCallback {
+        callback_slot(0, rect)
+    }
+
+    pub fn callback_slot(slot: usize, rect: egui::Rect) -> egui::PaintCallback {
         egui::PaintCallback {
             rect,
-            callback: Arc::new(eframe::egui_glow::CallbackFn::new(|_info, painter| paint(painter.gl()))),
+            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| paint(painter.gl(), slot))),
         }
     }
 
@@ -364,22 +510,45 @@ mod imp {
     use eframe::egui;
 
     pub fn open(_url: &str, _ua: Option<&str>, _start_ms: i64) {}
+    pub fn open_slot(_slot: usize, _url: &str, _ua: Option<&str>, _start_ms: i64) {}
     pub fn stop() {}
+    pub fn stop_slot(_slot: usize) {}
     pub fn restart() {}
     pub fn restart_at(_ms: i64) {}
     pub fn pause() {}
     pub fn resume() {}
     pub fn seek_by(_ms: i32) {}
+    pub fn set_volume(_slot: usize, _volume: f32) {}
+    pub fn configure(_decoder: i32, _passthrough: bool, _offset_ms: i32) {}
+    pub fn select_audio(_slot: usize, _index: i32) {}
+    pub fn audio_tracks(_slot: usize) -> Vec<(bool, String)> {
+        Vec::new()
+    }
+    pub fn enter_pip() -> bool {
+        false
+    }
+    pub fn in_pip() -> bool {
+        false
+    }
     pub fn status() -> Status {
         Status { state: State::Error, what: 0, extra: 0, ..Default::default() }
     }
+    pub fn status_slot(_slot: usize) -> Status {
+        Status { state: State::Idle, ..Default::default() }
+    }
     pub fn callback(rect: egui::Rect) -> egui::PaintCallback {
+        callback_slot(0, rect)
+    }
+    pub fn callback_slot(_slot: usize, rect: egui::Rect) -> egui::PaintCallback {
         egui::PaintCallback { rect, callback: std::sync::Arc::new(()) }
     }
     pub const AVAILABLE: bool = false;
 }
 
-pub use imp::{callback, open, pause, restart, restart_at, resume, seek_by, status, stop, AVAILABLE};
+pub use imp::{
+    audio_tracks, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_volume, status,
+    status_slot, stop, stop_slot, AVAILABLE,
+};
 #[cfg(target_os = "android")]
 pub use imp::set_activity;
 

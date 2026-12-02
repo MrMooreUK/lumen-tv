@@ -5,7 +5,9 @@
 //!   OK = show the info banner; hold OK = channel options; Play/Pause pauses; Left / Right jump
 //!   10 s when the provider's stream allows it; Back = close.
 //! * Films, episodes, catch-up, recordings: OK or Play/Pause = pause / play; Left / Right = jump
-//!   back / forward 10 s; Back = close.
+//!   back / forward 10 s; hold OK = player options; Back = close.
+//! * Multi-view: Left / Right choose a picture, Up / Down change that channel, OK fills the
+//!   screen with it, Back returns to one picture.
 //! * If a stream fails: OK = try again; Right = open it in another player app on the TV.
 
 use crate::app::{hm, App};
@@ -109,21 +111,69 @@ impl App {
     /// Remote keys while the player is on screen.
     pub fn player_btn(&mut self, b: Btn, now: f64) {
         let banner = self.banner_s();
-        let Some(p) = self.playing.as_mut() else { return };
-        let st = p.status;
-        // A channel from the TV list zaps with Up / Down even if its stream reports a length
-        // (some providers send live TV as long HLS playlists); any seekable stream can pause / jump.
+        let Some(p) = self.playing.as_ref() else { return };
+        let panes = p.panes;
         let live = p.channel.is_some();
+        let peek = p.peek.is_some();
+        let fail = p.fail.is_some();
+        let link_wait = p.link_wait;
+        let st = p.status;
         let seekable = st.dur_ms > 0;
-        p.banner_until = now + banner;
-        if p.peek.is_some() {
+        let channel = p.channel;
+        if let Some(p) = self.playing.as_mut() {
+            p.banner_until = now + banner;
+        }
+        if panes > 1 {
+            match b {
+                Btn::Left | Btn::Right => {
+                    let n = panes.max(1) as usize;
+                    let pane = self.playing.as_ref().map(|p| if b == Btn::Left { (p.pane + n - 1) % n } else { (p.pane + 1) % n }).unwrap_or(0);
+                    self.focus_pane(pane);
+                }
+                Btn::Up => self.shift_pane(-1, now),
+                Btn::Down => self.shift_pane(1, now),
+                Btn::Ok => self.fullscreen_pane(now),
+                Btn::Back => self.set_panes(1, now),
+                Btn::LongOk => {
+                    let ci = self.playing.as_ref().and_then(|p| p.pane_ch.get(p.pane).copied().or(p.channel));
+                    if let Some(ci) = ci {
+                        self.channel_menu(ci);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if peek {
             match b {
                 Btn::Ok => {
                     self.take_peek(now);
                 }
-                Btn::Back => p.peek = None,
+                Btn::Back => {
+                    if let Some(p) = self.playing.as_mut() {
+                        p.peek = None;
+                    }
+                }
                 Btn::Up => self.zap(-1, now),
                 Btn::Down => self.zap(1, now),
+                _ => {}
+            }
+            return;
+        }
+        if fail || link_wait {
+            match b {
+                Btn::Ok if fail => {
+                    if let Some(ci) = channel {
+                        self.retune_slot(0, ci, now);
+                    } else if let Some(p) = self.playing.as_ref() {
+                        let (url, title, ua) = (p.url.clone(), p.title.clone(), p.ua.clone());
+                        self.play_url(&url, &title, ua, now);
+                    }
+                }
+                Btn::Right if fail => self.open_in_other_app(now),
+                Btn::Up if live => self.zap(-1, now),
+                Btn::Down if live => self.zap(1, now),
+                Btn::Back => self.close_player(),
                 _ => {}
             }
             return;
@@ -131,16 +181,7 @@ impl App {
         if st.state == State::Error {
             match b {
                 Btn::Ok => video::restart(),
-                Btn::Right => {
-                    let (url, title, ua) = (p.url.clone(), p.title.clone(), p.ua.clone());
-                    match crate::player::play(&url, &title, ua.as_deref(), 0) {
-                        Ok(app) => {
-                            self.close_player();
-                            self.toast(format!("Opening {title} in {app}"), now);
-                        }
-                        Err(_) => self.toast("No other player app is installed on this TV", now),
-                    }
-                }
+                Btn::Right => self.open_in_other_app(now),
                 Btn::Up if live => self.zap(-1, now),
                 Btn::Down if live => self.zap(1, now),
                 Btn::Back => self.close_player(),
@@ -153,10 +194,11 @@ impl App {
             Btn::Up if live => self.zap(-1, now),
             Btn::Down if live => self.zap(1, now),
             Btn::LongOk if live => {
-                if let Some(ci) = p.channel {
+                if let Some(ci) = channel {
                     self.channel_menu(ci);
                 }
             }
+            Btn::LongOk => self.player_menu(),
             Btn::PlayPause => toggle(st.state),
             Btn::Ok if !live => toggle(st.state),
             Btn::Left if seekable => video::seek_by(-SEEK_MS),
@@ -197,12 +239,19 @@ impl App {
         if st.state != State::Background {
             self.remember_progress(false);
         }
-        let Some(p) = self.playing.as_mut() else { return };
-        if matches!(st.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background) && video::AVAILABLE {
-            ui.painter().add(video::callback(video::fit(r, st.width, st.height)));
-        }
         // New frames arrive all the time: draw at the screen's rate while video is up.
         ui.ctx().request_repaint();
+        let panes = self.playing.as_ref().map(|p| p.panes).unwrap_or(1);
+        if panes > 1 {
+            self.paint_panes(ui, r, now);
+            return;
+        }
+        let link_wait = self.playing.as_ref().is_some_and(|p| p.link_wait);
+        let fail = self.playing.as_ref().and_then(|p| p.fail.clone());
+        let Some(p) = self.playing.as_mut() else { return };
+        if fail.is_none() && !link_wait && matches!(st.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background) && video::AVAILABLE {
+            ui.painter().add(video::callback(video::fit(r, st.width, st.height)));
+        }
 
         let title = p.title.clone();
         if now >= p.banner_until {
@@ -214,14 +263,26 @@ impl App {
         let banner = peek.is_some() || now < p.banner_until || matches!(st.state, State::Loading | State::Paused | State::Ended);
         let painter = ui.painter().clone();
 
-        // Connecting, or a stall that has already lasted long enough to be worth showing.
+        // Connecting, a portal lookup, or a stall that has already lasted long enough to be worth showing.
         let stalled = st.buffering && buffer_since.is_some_and(|t| now - t >= BUFFER_SPINNER_S);
-        if st.state != State::Error && (st.state == State::Loading || stalled) {
+        if fail.is_none() && st.state != State::Error && (link_wait || st.state == State::Loading || stalled) {
             let c = r.center();
             ui.put(Rect::from_center_size(c, vec2(56.0, 56.0)), egui::Spinner::new().size(52.0).color(t.p.accent_light));
-            if st.state == State::Loading {
-                painter.text(c + vec2(0.0, 52.0), Align2::CENTER_TOP, format!("Connecting to {title}…"), t.font(16.0), Color32::from_gray(220));
+            if link_wait || st.state == State::Loading {
+                let line = if link_wait { format!("Opening {title}…") } else { format!("Connecting to {title}…") };
+                painter.text(c + vec2(0.0, 52.0), Align2::CENTER_TOP, line, t.font(16.0), Color32::from_gray(220));
             }
+        }
+        if let Some(msg) = fail {
+            let card = Rect::from_center_size(r.center(), vec2(560.0, 170.0));
+            painter.rect_filled(card, CornerRadius::same(16), alpha(t.panel, 240));
+            painter.rect_stroke(card, CornerRadius::same(16), Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+            painter.text(card.min + vec2(24.0, 22.0), Align2::LEFT_TOP, format!("Can't play {title}"), t.font(19.0), Color32::WHITE);
+            let g = widgets::fit_rows(&painter, &msg, t.font(14.0), t.dim, card.width() - 48.0, 3);
+            painter.galley(card.min + vec2(24.0, 56.0), g, t.dim);
+            let hint = if channel.is_some() { "OK  try again     Up / Down  other channels     Right  another player app     Back  close" } else { "OK  try again     Right  another player app     Back  close" };
+            painter.text(pos2(card.left() + 24.0, card.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), t.p.accent_light);
+            return;
         }
         // Paused: two bars in the middle.
         if st.state == State::Paused {
@@ -244,7 +305,7 @@ impl App {
             painter.text(pos2(card.left() + 24.0, card.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), t.p.accent_light);
             return;
         }
-        if !banner {
+        if video::in_pip() || !banner {
             return;
         }
         if now < p.banner_until {
@@ -293,8 +354,71 @@ impl App {
                     painter.text(pos2(left, top + 72.0), Align2::LEFT_TOP, clock(st.pos_ms), t.font(14.0), Color32::from_gray(210));
                     painter.text(pos2(right, top + 72.0), Align2::RIGHT_TOP, format!("-{}", clock(st.dur_ms - st.pos_ms)), t.font(14.0), Color32::from_gray(170));
                 }
-                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Back  save your place and close", t.font(12.5), Color32::from_gray(150));
+                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Hold OK  options     Back  save your place and close", t.font(12.5), Color32::from_gray(150));
             }
+        }
+        if let Some(label) = self.sleep_label() {
+            painter.text(pos2(right, r.bottom() - 22.0), Align2::RIGHT_CENTER, label, t.font(12.5), t.p.accent_light);
+        }
+    }
+
+    /// Two or four live pictures. One pane failing leaves the others up.
+    fn paint_panes(&mut self, ui: &mut egui::Ui, area: Rect, _now: f64) {
+        let t = self.t;
+        let (n, focus) = self.playing.as_ref().map(|p| (p.panes.max(1) as usize, p.pane)).unwrap_or((1, 0));
+        let n = n.min(4);
+        let chs: Vec<Option<usize>> = self.playing.as_ref().map(|p| (0..n).map(|i| p.pane_ch.get(i).copied()).collect()).unwrap_or_default();
+        let link_wait = self.playing.as_ref().is_some_and(|p| p.link_wait);
+        let infos: Vec<_> = chs
+            .iter()
+            .map(|ci| {
+                ci.and_then(|ci| {
+                    self.lib.channels.get(ci).map(|c| {
+                        (c.name.clone(), c.number, c.hue, c.logo.clone(), crate::model::initials(&c.name), self.art.get(c.logo.as_deref()))
+                    })
+                })
+            })
+            .collect();
+        let gap = 8.0;
+        let cols = if n <= 2 { n.max(1) } else { 2 };
+        let rows = if n <= 2 { 1 } else { 2 };
+        let hint_h = 28.0;
+        let w = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
+        let h = (area.height() - hint_h - gap * (rows as f32 - 1.0)) / rows as f32;
+        let painter = ui.painter().clone();
+        for i in 0..n {
+            let cell = Rect::from_min_size(pos2(area.left() + (i % cols) as f32 * (w + gap), area.top() + (i / cols) as f32 * (h + gap)), vec2(w, h));
+            painter.rect_filled(cell, CornerRadius::ZERO, Color32::BLACK);
+            let st = video::status_slot(i);
+            let show_video = video::AVAILABLE && matches!(st.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background);
+            if let Some((_, _, hue, _, initials, pic)) = infos.get(i).and_then(|x| x.as_ref()) {
+                if !show_video {
+                    let poster = Rect::from_center_size(cell.center(), vec2(cell.height() * 0.42, cell.height() * 0.62).min(cell.size() * 0.7));
+                    widgets::poster(&painter, poster, pic.clone(), *hue, initials, 22.0, 10);
+                }
+            }
+            if show_video {
+                ui.painter().add(video::callback_slot(i, video::fit(cell.shrink(4.0), st.width, st.height)));
+            }
+            let waiting = st.state == State::Loading || (i == 0 && link_wait);
+            if waiting {
+                ui.put(Rect::from_center_size(cell.center(), vec2(36.0, 36.0)), egui::Spinner::new().size(32.0).color(t.p.accent_light));
+            }
+            if st.state == State::Error {
+                painter.text(cell.center(), Align2::CENTER_CENTER, "Can't play", t.font(16.0), Color32::from_gray(220));
+            }
+            if let Some((name, number, _, _, _, _)) = infos.get(i).and_then(|x| x.as_ref()) {
+                let band = Rect::from_min_max(pos2(cell.left(), cell.bottom() - 36.0), cell.max);
+                painter.rect_filled(band, CornerRadius::ZERO, alpha(Color32::BLACK, 160));
+                painter.text(band.min + vec2(12.0, 8.0), Align2::LEFT_TOP, format!("{number}  {name}"), t.font(15.0), Color32::WHITE);
+            }
+            let col = if i == focus { t.p.accent_light } else { alpha(Color32::WHITE, 50) };
+            painter.rect_stroke(cell, CornerRadius::ZERO, Stroke::new(if i == focus { 3.0 } else { 1.0 }, col), egui::StrokeKind::Inside);
+        }
+        let hint = "Left / Right  choose a picture     Up / Down  change channel     OK  full screen     Back  one picture";
+        painter.text(pos2(area.left() + 16.0, area.bottom() - 14.0), Align2::LEFT_CENTER, hint, t.font(12.5), Color32::from_gray(180));
+        if let Some(label) = self.sleep_label() {
+            painter.text(pos2(area.right() - 16.0, area.bottom() - 14.0), Align2::RIGHT_CENTER, label, t.font(12.5), t.p.accent_light);
         }
     }
 }

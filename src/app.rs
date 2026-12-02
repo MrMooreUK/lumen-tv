@@ -92,6 +92,35 @@ pub struct Playback {
     pub buffer_since: Option<f64>,
     /// Channel whose info is shown by Up / Down in "show info" mode; OK turns it on.
     pub peek: Option<usize>,
+    /// 1 = one picture. 2 or 4 = multi-view.
+    pub panes: u8,
+    /// Which pane has the sound, and the remote.
+    pub pane: usize,
+    /// Live channel in each pane.
+    pub pane_ch: Vec<usize>,
+    /// Waiting on a Stalker portal to hand back a stream address.
+    pub link_wait: bool,
+    /// Portal or player error shown instead of the engine's card.
+    pub fail: Option<String>,
+}
+
+struct PortalLink {
+    generation: u64,
+    rx: std::sync::mpsc::Receiver<Result<String, String>>,
+    slot: usize,
+    title: String,
+    ua: Option<String>,
+    start_ms: i64,
+    /// Hand the resolved address to another player app instead of the built-in one.
+    external: bool,
+    choice: usize,
+    /// Close the built-in player once the other app has the stream.
+    dismiss: bool,
+}
+
+struct SeriesJob {
+    key: (u64, String),
+    rx: std::sync::mpsc::Receiver<crate::xtream::LoadOut>,
 }
 
 /// One film or show found by Search.
@@ -132,6 +161,8 @@ pub struct App {
     pub vod_season: usize,
     /// Show currently open, so changing season does not reset it.
     pub vod_show: String,
+    /// Episode the series page is on, so hold OK marks that episode.
+    pub vod_row: Option<usize>,
     /// Next play starts at the beginning and drops the saved position.
     pub skip_resume: bool,
     /// egui time of this frame, for resume bookkeeping.
@@ -169,6 +200,19 @@ pub struct App {
     /// Phone link (QR code → small web form on the home network), started on first use.
     pub phone: Option<crate::phone::PhoneLink>,
     pub phone_failed: bool,
+    /// Context from the current frame, so a portal lookup can ask for another frame.
+    ui_ctx: Option<eframe::egui::Context>,
+    /// When the current sleep-timer countdown started (unix seconds).
+    sleep_from: Option<i64>,
+    portal: Option<PortalLink>,
+    portal_gen: u64,
+    /// Series catalogue from the provider, keyed by playlist id.
+    series_catalog: HashMap<u64, Vec<crate::xtream::SeriesHit>>,
+    /// Episode names and plots already fetched, keyed by playlist id and show name.
+    series_info: HashMap<(u64, String), crate::xtream::SeriesDetail>,
+    /// Shows that were asked and did not return details. Cleared when a playlist reloads.
+    series_miss: HashSet<(u64, String)>,
+    series_job: Option<SeriesJob>,
     /// Gliding remote focus ring.
     pub ring: widgets::FocusRing,
     /// Screen-change fade: which screen is on show and since when.
@@ -230,6 +274,7 @@ impl App {
             vod_query: String::new(),
             vod_season: 0,
             vod_show: String::new(),
+            vod_row: None,
             skip_resume: false,
             frame_time: 0.0,
             progress_tick: 0,
@@ -264,6 +309,14 @@ impl App {
             osk: None,
             phone: None,
             phone_failed: false,
+            ui_ctx: None,
+            sleep_from: None,
+            portal: None,
+            portal_gen: 0,
+            series_catalog: HashMap::new(),
+            series_info: HashMap::new(),
+            series_miss: HashSet::new(),
+            series_job: None,
             ring: Default::default(),
             shown_screen: None,
             screen_since: 0.0,
@@ -461,27 +514,13 @@ impl App {
         let c = self.lib.channels[i].clone();
         let live = c.kind == Kind::Live;
         let start = if live || self.skip_resume { 0 } else { self.progress_ms(&c.key) };
-        self.play_url_at(&c.url, &c.name, c.user_agent.clone(), now, start);
+        self.play_url_at(&c.url, &crate::model::watch_title(&c), c.user_agent.clone(), now, start);
         if live {
             if let Some(p) = self.playing.as_mut() {
                 p.channel = Some(i);
                 p.resume_key.clear();
             }
-            // Up / Down in the player step through the list this channel was picked from.
-            if !self.zap.contains(&i) {
-                let list = self.cat_list(self.cat);
-                self.zap = if list.contains(&i) { list } else { self.lib.live.clone() };
-            }
-            self.s.history.retain(|k| k != &c.key);
-            self.s.history.insert(0, c.key.clone());
-            self.s.history.truncate(self.s.settings.recent_count);
-            self.s.last_channel = Some(c.key.clone());
-            match self.s.watch_seconds.iter_mut().find(|(k, _)| k == &c.key) {
-                Some(e) => e.1 += 1,
-                None => self.s.watch_seconds.push((c.key.clone(), 1)),
-            }
-            self.version += 1;
-            self.mark();
+            self.note_channel(i);
         } else if let Some(p) = self.playing.as_mut() {
             p.item = Some(i);
             p.resume_key = c.key;
@@ -529,6 +568,8 @@ impl App {
                 store::WatchProgress { key: key.to_string(), title: title.to_string(), pos_ms: pos, dur_ms: dur_ms as u64, at: self.now },
             );
             self.s.progress.truncate(40);
+        } else if pos_ms as f64 >= dur_ms as f64 * 0.95 {
+            self.note_watched(key);
         }
         self.mark();
     }
@@ -561,6 +602,11 @@ impl App {
         // Settings → Player app 0 (default): the built-in player, hardware decoding, nothing else
         // to install. Another app is used only if chosen and actually installed on the TV.
         let choice = self.s.settings.player;
+        if crate::stalker::is_stalker(&url) {
+            let external = choice != 0 || !crate::video::AVAILABLE;
+            self.start_stalker(0, &url, title, ua, now, start_ms, true, external, choice);
+            return;
+        }
         if choice != 0 || !crate::video::AVAILABLE {
             match player::play(&url, title, ua.as_deref(), choice) {
                 Ok(p) => return self.toast(format!("Opening {} in {}", title, p), now),
@@ -568,10 +614,28 @@ impl App {
                 Err(_) => {}
             }
         }
-        crate::video::open(&url, ua.as_deref(), start_ms);
+        self.open_built_in(&url, title, ua, now, start_ms, None);
+    }
+
+    pub(crate) fn push_audio_prefs(&self) {
+        let s = &self.s.settings;
+        crate::video::configure(s.audio_decoder as i32, s.audio_passthrough, s.audio_offset_ms as i32);
+    }
+
+    fn open_built_in(&mut self, url: &str, title: &str, ua: Option<String>, now: f64, start_ms: i64, slot: Option<usize>) {
+        self.release_extra_slots();
+        self.push_audio_prefs();
+        let slot = slot.unwrap_or(0);
+        crate::video::open_slot(slot, url, ua.as_deref(), start_ms);
+        if slot != 0 {
+            return;
+        }
+        if self.s.settings.sleep_min > 0 && self.sleep_from.is_none() {
+            self.sleep_from = Some(self.now);
+        }
         self.playing = Some(Playback {
             title: title.to_string(),
-            url,
+            url: url.to_string(),
             ua,
             channel: None,
             item: None,
@@ -581,7 +645,558 @@ impl App {
             status: Default::default(),
             buffer_since: None,
             peek: None,
+            panes: 1,
+            pane: 0,
+            pane_ch: vec![],
+            link_wait: false,
+            fail: None,
         });
+    }
+
+    /// Ask the portal for a playable address, then open it in `slot` (0 is the main picture).
+    /// `fresh` replaces the player. A pane change keeps the multi-view layout.
+    fn start_stalker(&mut self, slot: usize, url: &str, title: &str, ua: Option<String>, now: f64, start_ms: i64, fresh: bool, external: bool, choice: usize) {
+        self.portal_gen = self.portal_gen.wrapping_add(1);
+        let generation = self.portal_gen;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let playlists = self.s.playlists.clone();
+        let agent = self.s.settings.user_agent.clone();
+        let raw = url.to_string();
+        let ctx = self.ui_ctx.clone();
+        std::thread::spawn(move || {
+            let r = crate::stalker::resolve(&playlists, &raw, &agent);
+            let _ = tx.send(r);
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        self.portal = Some(PortalLink { generation, rx, slot, title: title.to_string(), ua: ua.clone(), start_ms, external, choice, dismiss: false });
+        if !external && slot == 0 && (fresh || self.playing.is_none()) {
+            self.release_extra_slots();
+        }
+        if external || slot != 0 {
+            if external && fresh {
+                self.toast(format!("Opening {title}…"), now);
+            }
+            return;
+        }
+        if fresh || self.playing.is_none() {
+            self.playing = Some(Playback {
+                title: title.to_string(),
+                url: url.to_string(),
+                ua,
+                channel: None,
+                item: None,
+                resume_key: String::new(),
+                started: now,
+                banner_until: now + self.banner_s(),
+                status: Default::default(),
+                buffer_since: None,
+                peek: None,
+                panes: 1,
+                pane: 0,
+                pane_ch: vec![],
+                link_wait: true,
+                fail: None,
+            });
+        } else if let Some(p) = self.playing.as_mut() {
+            p.title = title.to_string();
+            p.url = url.to_string();
+            p.ua = ua;
+            p.link_wait = true;
+            p.fail = None;
+            p.started = now;
+        }
+    }
+
+    /// Ask the provider for episode titles and descriptions the playlist line does not carry.
+    pub(crate) fn request_series(&mut self, playlist: u64, show: &str) {
+        let key = (playlist, crate::model::norm(show));
+        if key.1.is_empty() || self.series_info.contains_key(&key) || self.series_miss.contains(&key) {
+            return;
+        }
+        if self.series_job.is_some() {
+            return;
+        }
+        let Some(pl) = self.s.playlists.iter().find(|p| p.id == playlist).cloned() else {
+            self.series_miss.insert(key);
+            return;
+        };
+        let sample = self
+            .lib
+            .channels
+            .iter()
+            .find(|c| c.playlist == playlist && c.kind == Kind::Series && crate::model::norm(&crate::model::show_name(&c.name)) == key.1)
+            .map(|c| c.url.clone())
+            .unwrap_or_default();
+        let Some(creds) = crate::xtream::creds(&pl, &sample) else {
+            self.series_miss.insert(key);
+            return;
+        };
+        let catalog = self.series_catalog.get(&playlist).cloned();
+        let ua = self.s.settings.user_agent.clone();
+        let show = show.to_string();
+        let (tx, rx) = channel();
+        let ctx = self.ui_ctx.clone();
+        std::thread::spawn(move || {
+            let out = crate::xtream::load_series(&creds, &ua, &show, catalog);
+            let _ = tx.send(out);
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        self.series_job = Some(SeriesJob { key, rx });
+    }
+
+    pub(crate) fn series_detail(&self, playlist: u64, show: &str) -> Option<&crate::xtream::SeriesDetail> {
+        self.series_info.get(&(playlist, crate::model::norm(show)))
+    }
+
+    pub(crate) fn series_pending(&self, playlist: u64, show: &str) -> bool {
+        self.series_job.as_ref().is_some_and(|j| j.key == (playlist, crate::model::norm(show)))
+    }
+
+    fn poll_series(&mut self, now: f64) {
+        let Some(job) = self.series_job.as_ref() else { return };
+        let ready = match job.rx.try_recv() {
+            Ok(v) => Some(v),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(crate::xtream::LoadOut { catalog: None, detail: None, missing: false }),
+        };
+        let Some(ready) = ready else { return };
+        let Some(job) = self.series_job.take() else { return };
+        if let Some(cat) = ready.catalog {
+            self.series_catalog.insert(job.key.0, cat);
+        }
+        if let Some(detail) = ready.detail {
+            self.apply_series(job.key.0, &job.key.1, &detail);
+            self.series_info.insert(job.key, detail);
+        } else {
+            self.series_miss.insert(job.key);
+            if !ready.missing && self.shot.is_none() {
+                self.toast("Episode names could not be loaded", now);
+            }
+        }
+    }
+
+    fn reapply_series(&mut self) {
+        let saved: Vec<_> = self.series_info.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for ((playlist, show), detail) in saved {
+            self.apply_series(playlist, &show, &detail);
+        }
+    }
+
+    fn apply_series(&mut self, playlist: u64, show_key: &str, detail: &crate::xtream::SeriesDetail) {
+        for c in &mut self.lib.channels {
+            if c.playlist != playlist || c.kind != Kind::Series {
+                continue;
+            }
+            if crate::model::norm(&crate::model::show_name(&c.name)) != show_key {
+                continue;
+            }
+            let sid = crate::xtream::stream_id(&c.url);
+            let (mark, _) = crate::model::episode_label(&c.name);
+            let ep = detail.episodes.iter().find(|e| sid.as_ref().is_some_and(|id| id == &e.id)).or_else(|| {
+                if mark.season == 0 || mark.episode == 0 {
+                    None
+                } else {
+                    detail.episodes.iter().find(|e| e.season == mark.season && e.episode == mark.episode)
+                }
+            });
+            let Some(ep) = ep else { continue };
+            if !ep.title.is_empty() {
+                c.ep_title = ep.title.clone();
+            }
+            if c.plot.is_empty() && !ep.plot.is_empty() {
+                c.plot = ep.plot.clone();
+            }
+            if c.runtime_s == 0 && ep.runtime_s > 0 {
+                c.runtime_s = ep.runtime_s;
+            }
+            if c.rating.is_empty() {
+                if !ep.rating.is_empty() {
+                    c.rating = ep.rating.clone();
+                } else if !detail.rating.is_empty() {
+                    c.rating = detail.rating.clone();
+                }
+            }
+            if c.logo.is_none() {
+                c.logo = ep.image.clone();
+            }
+        }
+    }
+
+    fn poll_portal(&mut self, now: f64) {
+        let Some(job) = self.portal.as_ref() else { return };
+        if job.generation != self.portal_gen {
+            return;
+        }
+        let ready = match job.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("The portal lookup stopped.".into())),
+        };
+        let Some(ready) = ready else { return };
+        let Some(job) = self.portal.take() else { return };
+        if job.generation != self.portal_gen {
+            return;
+        }
+        match ready {
+            Ok(url) => {
+                if job.external {
+                    match player::play(&url, &job.title, job.ua.as_deref(), job.choice) {
+                        Ok(p) => {
+                            if job.dismiss {
+                                self.close_player();
+                            }
+                            self.toast(format!("Opening {} in {}", job.title, p), now);
+                        }
+                        Err(e) => self.toast(e, now),
+                    }
+                    return;
+                }
+                self.push_audio_prefs();
+                crate::video::open_slot(job.slot, &url, job.ua.as_deref(), job.start_ms);
+                if job.slot == 0 {
+                    if let Some(p) = self.playing.as_mut() {
+                        p.url = url;
+                        p.link_wait = false;
+                        p.fail = None;
+                    }
+                }
+            }
+            Err(e) => {
+                if job.slot == 0 {
+                    if let Some(p) = self.playing.as_mut() {
+                        p.link_wait = false;
+                        p.fail = Some(e.clone());
+                    }
+                }
+                self.toast(e, now);
+            }
+        }
+    }
+
+    fn sleep_check(&mut self, now: f64) {
+        if self.playing.is_none() {
+            return;
+        }
+        let mode = self.s.settings.sleep_min;
+        let due = match mode {
+            0 => return,
+            -1 => {
+                let Some(ci) = self.playing.as_ref().and_then(|p| p.channel) else { return };
+                let Some(pg) = self.lib.program_at(ci, self.now) else { return };
+                pg.stop
+            }
+            n if n > 0 => {
+                let from = *self.sleep_from.get_or_insert(self.now);
+                from + n * 60
+            }
+            _ => return,
+        };
+        if self.now >= due {
+            self.s.settings.sleep_min = 0;
+            self.sleep_from = None;
+            self.dirty = true;
+            self.close_player();
+            self.toast("Sleep timer", now);
+        }
+    }
+
+    /// Text for the player banner while a sleep timer is running.
+    pub(crate) fn sleep_label(&self) -> Option<String> {
+        let left = match self.s.settings.sleep_min {
+            0 => return None,
+            -1 => {
+                let ci = self.playing.as_ref()?.channel?;
+                let pg = self.lib.program_at(ci, self.now)?;
+                pg.stop.saturating_sub(self.now)
+            }
+            n if n > 0 => {
+                let from = self.sleep_from.unwrap_or(self.now);
+                (from + n * 60).saturating_sub(self.now)
+            }
+            _ => return None,
+        };
+        if self.s.settings.sleep_min == -1 {
+            Some(format!("Sleep · {} min left in this programme", (left / 60).max(1)))
+        } else if left >= 60 {
+            Some(format!("Sleep in {} min", (left + 59) / 60))
+        } else {
+            Some(format!("Sleep in {left}s"))
+        }
+    }
+
+    /// Restart the countdown after Settings → Player changes the sleep timer.
+    pub(crate) fn arm_sleep(&mut self) {
+        let m = self.s.settings.sleep_min;
+        self.sleep_from = if m > 0 { Some(self.now) } else { None };
+    }
+
+    fn stream_ua(&self, channel_ua: Option<String>) -> Option<String> {
+        channel_ua.or_else(|| (!self.s.settings.user_agent.is_empty()).then(|| self.s.settings.user_agent.clone()))
+    }
+
+    fn release_extra_slots(&self) {
+        for s in 1..4 {
+            crate::video::stop_slot(s);
+        }
+        crate::video::set_volume(0, 1.0);
+    }
+
+    /// Remember a live channel the way a normal zap does.
+    fn note_channel(&mut self, i: usize) {
+        let Some(c) = self.lib.channels.get(i) else { return };
+        let key = c.key.clone();
+        if !self.zap.contains(&i) {
+            let list = self.cat_list(self.cat);
+            self.zap = if list.contains(&i) { list } else { self.lib.live.clone() };
+        }
+        self.s.history.retain(|k| k != &key);
+        self.s.history.insert(0, key.clone());
+        self.s.history.truncate(self.s.settings.recent_count);
+        self.s.last_channel = Some(key.clone());
+        match self.s.watch_seconds.iter_mut().find(|(k, _)| k == &key) {
+            Some(e) => e.1 += 1,
+            None => self.s.watch_seconds.push((key, 1)),
+        }
+        self.version += 1;
+        self.mark();
+    }
+
+    /// Change one pane without replacing the whole player. Slot 0 keeps the multi-view layout.
+    pub(crate) fn retune_slot(&mut self, slot: usize, ci: usize, now: f64) {
+        if self.lib.channels.get(ci).is_none() {
+            return;
+        }
+        if self.is_blocked(ci, now) {
+            if slot == 0 {
+                self.set_panes(1, now);
+                self.play(ci, now);
+            } else {
+                self.toast("Channel blocked", now);
+            }
+            return;
+        }
+        let c = self.lib.channels[ci].clone();
+        let ua = self.stream_ua(c.user_agent.clone());
+        let stalker = crate::stalker::is_stalker(&c.url);
+        if stalker {
+            self.start_stalker(slot, &c.url, &c.name, ua.clone(), now, 0, false, false, self.s.settings.player);
+        } else {
+            self.push_audio_prefs();
+            crate::video::open_slot(slot, &c.url, ua.as_deref(), 0);
+        }
+        let focus = self.playing.as_ref().map(|p| p.pane).unwrap_or(0);
+        let until = now + self.banner_s();
+        if let Some(p) = self.playing.as_mut() {
+            while p.pane_ch.len() <= slot {
+                p.pane_ch.push(ci);
+            }
+            p.pane_ch[slot] = ci;
+            if slot == 0 {
+                p.title = c.name.clone();
+                p.url = c.url.clone();
+                p.ua = ua;
+                p.channel = Some(ci);
+                p.item = None;
+                p.resume_key.clear();
+                p.link_wait = stalker;
+                p.fail = None;
+                p.peek = None;
+                p.started = now;
+                p.banner_until = until;
+            }
+        }
+        if slot == 0 && c.kind == Kind::Live {
+            self.note_channel(ci);
+        }
+        crate::video::set_volume(slot, if slot == focus { 1.0 } else { 0.0 });
+    }
+
+    /// 1 closes the extra pictures. 2 and 4 open live channels beside the one in focus.
+    pub(crate) fn set_panes(&mut self, n: u8, now: f64) {
+        if n <= 1 {
+            let ci = self.playing.as_ref().and_then(|p| p.pane_ch.first().copied());
+            let name = ci.and_then(|i| self.lib.channels.get(i).map(|c| c.name.clone()));
+            let until = now + self.banner_s();
+            self.release_extra_slots();
+            if let Some(p) = self.playing.as_mut() {
+                if let Some(ci) = ci {
+                    p.channel = Some(ci);
+                    if let Some(name) = name {
+                        p.title = name;
+                    }
+                }
+                p.panes = 1;
+                p.pane = 0;
+                p.pane_ch.clear();
+                p.banner_until = until;
+            }
+            return;
+        }
+        let cur = self.playing.as_ref().and_then(|p| p.pane_ch.get(p.pane).copied().or(p.channel));
+        let Some(cur) = cur else {
+            self.toast("Multi-view is for live TV", now);
+            return;
+        };
+        if self.lib.channels.get(cur).map(|c| c.kind) != Some(Kind::Live) {
+            self.toast("Multi-view is for live TV", now);
+            return;
+        }
+        let base = if self.zap.contains(&cur) { self.zap.clone() } else { self.lib.live.clone() };
+        let live: Vec<usize> = base
+            .into_iter()
+            .filter(|&i| self.lib.channels.get(i).is_some_and(|c| c.kind == Kind::Live) && (i == cur || !self.is_blocked(i, now)))
+            .collect();
+        let count = if n >= 4 { 4 } else { 2 };
+        if live.len() < count {
+            self.toast(if count == 4 { "Need four live channels for this layout" } else { "Need two live channels for multi-view" }, now);
+            return;
+        }
+        let pos = live.iter().position(|x| *x == cur).unwrap_or(0);
+        let chs: Vec<usize> = (0..count).map(|k| live[(pos + k) % live.len()]).collect();
+        for (slot, &ci) in chs.iter().enumerate() {
+            let same = slot == 0 && self.playing.as_ref().is_some_and(|p| p.channel == Some(ci) && p.fail.is_none() && !p.link_wait);
+            if same {
+                if let Some(p) = self.playing.as_mut() {
+                    if p.pane_ch.len() <= slot {
+                        p.pane_ch.resize(slot + 1, ci);
+                    }
+                    p.pane_ch[slot] = ci;
+                }
+            } else {
+                self.retune_slot(slot, ci, now);
+            }
+        }
+        for s in chs.len()..4 {
+            crate::video::stop_slot(s);
+        }
+        let name = self.lib.channels.get(cur).map(|c| c.name.clone());
+        let until = now + self.banner_s();
+        if let Some(p) = self.playing.as_mut() {
+            p.panes = chs.len() as u8;
+            p.pane = 0;
+            p.pane_ch = chs;
+            p.channel = Some(cur);
+            if let Some(name) = name {
+                p.title = name;
+            }
+            p.banner_until = until;
+        }
+        for s in 0..count {
+            crate::video::set_volume(s, if s == 0 { 1.0 } else { 0.0 });
+        }
+    }
+
+    pub(crate) fn focus_pane(&mut self, pane: usize) {
+        let n = self.playing.as_ref().map(|p| p.panes.max(1) as usize).unwrap_or(1);
+        if n == 0 {
+            return;
+        }
+        let pane = pane % n;
+        if let Some(p) = self.playing.as_mut() {
+            p.pane = pane;
+        }
+        for s in 0..n {
+            crate::video::set_volume(s, if s == pane { 1.0 } else { 0.0 });
+        }
+    }
+
+    /// Move the focused pane to another live channel, skipping ones already on screen.
+    pub(crate) fn shift_pane(&mut self, d: i32, now: f64) {
+        let Some(p) = self.playing.as_ref() else { return };
+        let slot = p.pane.min(3);
+        let Some(cur) = p.pane_ch.get(slot).copied().or(p.channel) else { return };
+        let list = if self.zap.contains(&cur) { self.zap.clone() } else { self.lib.live.clone() };
+        if list.is_empty() {
+            return;
+        }
+        let occupied = p.pane_ch.clone();
+        let pos = list.iter().position(|x| *x == cur).unwrap_or(0) as i32;
+        let mut next = cur;
+        for k in 1..=list.len() as i32 {
+            let cand = list[(pos + d * k).rem_euclid(list.len() as i32) as usize];
+            let used = occupied.iter().enumerate().any(|(i, c)| i != slot && *c == cand);
+            if !used {
+                next = cand;
+                break;
+            }
+        }
+        if next != cur {
+            self.retune_slot(slot, next, now);
+        }
+    }
+
+    /// OK in multi-view: the focused picture fills the screen.
+    pub(crate) fn fullscreen_pane(&mut self, now: f64) {
+        let Some(p) = self.playing.as_ref() else { return };
+        if p.panes <= 1 {
+            return;
+        }
+        let pane = p.pane;
+        let ci = p.pane_ch.get(pane).copied();
+        if pane != 0 {
+            if let Some(ci) = ci {
+                self.retune_slot(0, ci, now);
+            }
+        }
+        self.set_panes(1, now);
+    }
+
+    pub(crate) fn toggle_later(&mut self, i: usize, now: f64) {
+        let Some(c) = self.lib.channels.get(i) else { return };
+        if c.kind == Kind::Live {
+            return;
+        }
+        let key = c.key.clone();
+        let added = App::toggle_in(&mut self.s.watch_later, &key);
+        self.dirty = true;
+        self.toast(if added { "Saved to Watch later" } else { "Removed from Watch later" }, now);
+    }
+
+    /// Mark a film or episode watched, or clear that mark. Live TV is left alone.
+    pub(crate) fn set_watched(&mut self, i: usize, on: bool, now: f64) {
+        let Some(key) = self.lib.channels.get(i).filter(|c| c.kind != Kind::Live).map(|c| c.key.clone()) else { return };
+        if on {
+            self.note_watched(&key);
+            self.toast("Marked as watched", now);
+        } else {
+            self.s.watched.retain(|k| k != &key);
+            self.s.progress.retain(|p| p.key != key);
+            self.toast("Marked as unwatched", now);
+        }
+        self.mark();
+    }
+
+    fn note_watched(&mut self, key: &str) {
+        if !self.s.watched.contains(&key.to_string()) {
+            self.s.watched.insert(0, key.to_string());
+        }
+        self.s.progress.retain(|p| p.key != key);
+        self.s.watch_later.retain(|k| k != key);
+    }
+
+    /// Error card "another player app". A portal address is resolved first.
+    pub(crate) fn open_in_other_app(&mut self, now: f64) {
+        let Some(p) = self.playing.as_ref() else { return };
+        let (url, title, ua) = (p.url.clone(), p.title.clone(), p.ua.clone());
+        if crate::stalker::is_stalker(&url) {
+            self.start_stalker(0, &url, &title, ua, now, 0, false, true, 0);
+            if let Some(job) = self.portal.as_mut() {
+                job.dismiss = true;
+            }
+            self.toast(format!("Opening {title}…"), now);
+            return;
+        }
+        match player::play(&url, &title, ua.as_deref(), 0) {
+            Ok(app) => {
+                self.close_player();
+                self.toast(format!("Opening {title} in {app}"), now);
+            }
+            Err(_) => self.toast("No other player app is installed on this TV", now),
+        }
     }
 
     pub fn remind(&mut self, ch: usize, start: i64, stop: i64, title: &str, now: f64) {
@@ -667,14 +1282,20 @@ impl App {
 
     fn tick(&mut self, ctx: &egui::Context) {
         let t = ctx.input(|i| i.time);
+        self.ui_ctx = Some(ctx.clone());
         self.frame_time = t;
         self.now = chrono::Utc::now().timestamp();
+        self.poll_portal(t);
+        self.poll_series(t);
+        self.sleep_check(t);
         self.update.poll(ctx);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Status(s) => self.loading = Some(s),
                 Msg::Done(lib, errors) => {
                     self.lib = *lib;
+                    self.series_miss.clear();
+                    self.reapply_series();
                     self.loading = None;
                     self.boot_loaded = true;
                     self.version += 1;
@@ -1171,6 +1792,12 @@ impl eframe::App for App {
         if !matches!(phase, Splash::Off) {
             ctx.request_repaint();
         }
+        // The colour grid publishes its id while Appearance is drawn. Anywhere else, forget it
+        // so Left / Right go back to moving focus.
+        if self.screen != Screen::Settings || self.settings_tab != 2 {
+            self.nav.theme_focus = None;
+            self.nav.theme_nudge = 0;
+        }
         }
 
         // Keep the clock and progress bars moving without burning CPU.
@@ -1211,7 +1838,7 @@ impl eframe::App for App {
             return;
         }
         if self.splash_blocks_input(ctx.input(|i| i.time)) {
-            self.nav.capture(raw, Capture::All, false, true);
+            self.nav.capture(raw, Capture::All, false, true, None);
             self.nav.pending.clear();
             return;
         }
@@ -1229,7 +1856,7 @@ impl eframe::App for App {
         };
         let popup = egui::Popup::is_any_open(ctx);
         let focused = ctx.memory(|m| m.focused());
-        self.nav.capture(raw, mode, popup, focused.is_none());
+        self.nav.capture(raw, mode, popup, focused.is_none(), focused);
         if self.nav.page_step.is_some_and(|(_, _, f)| f == u8::MAX) {
             // A page arrow was just passed to egui: remember where focus was (see page_wrap).
             self.nav.page_step = self.nav.page_step.map(|(b, _, _)| (b, focused, 0));

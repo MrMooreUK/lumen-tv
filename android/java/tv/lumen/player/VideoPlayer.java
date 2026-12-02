@@ -2,23 +2,30 @@ package tv.lumen.player;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.PictureInPictureParams;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.SurfaceTexture;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Rational;
 import android.view.Surface;
 import android.view.WindowManager;
 
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
@@ -27,7 +34,13 @@ import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.SeekParameters;
+import androidx.media3.exoplayer.audio.AudioOffloadSupport;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
+import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
@@ -43,6 +56,8 @@ import androidx.media3.extractor.ts.TsExtractor;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The built-in player, on the open-source Media3 ExoPlayer engine (the same engine family serious
@@ -77,6 +92,19 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     static final long INITIAL_BITRATE = 25_000_000L;
     static final int QUALITY_UP_MS = 4_000, QUALITY_DOWN_MS = 25_000, QUALITY_KEEP_MS = 15_000;
     static final float BANDWIDTH_FRACTION = 0.9f;
+    // Shared by every pane. Positive offset releases the picture earlier, so the sound is later.
+    static volatile int audioDecoder;
+    static volatile boolean audioPassthrough = true;
+    static volatile long audioOffsetUs;
+    // Set before entering picture-in-picture so every pane ignores the pause that Android sends.
+    static volatile boolean keepForPip;
+
+    /** Sound delay in milliseconds. Positive plays the sound later than the picture. Applies live. */
+    public static void configure(int decoder, boolean passthrough, int offsetMs) {
+        audioDecoder = decoder;
+        audioPassthrough = passthrough;
+        audioOffsetUs = offsetMs * 1000L;
+    }
 
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -88,6 +116,11 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private final float[] matrix = new float[16];
     private volatile boolean frameReady;
     private ExoPlayer exo;
+    private DefaultTrackSelector selector;
+    private volatile String audioJoined = "";
+    private volatile boolean pip;
+    /** Applied again in start(), so a mute that arrives before the engine exists still holds. */
+    private volatile float volume = 1f;
     private String url, userAgent;
     private long startMs, openedAt, lastPaceMs;
     private boolean triedHls;
@@ -169,6 +202,109 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 }
             }
         });
+    }
+
+    /** 0 = mute, 1 = full. Other panes of multi-view stay quiet. */
+    public void setVolume(final float volume) {
+        final float v = Math.max(0f, Math.min(1f, volume));
+        this.volume = v;
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (exo != null) {
+                    exo.setVolume(v);
+                }
+            }
+        });
+    }
+
+    /** Sound tracks of the current stream, or an empty string before any are known. */
+    public String audioTracks() {
+        return audioJoined;
+    }
+
+    /**
+     * Pick a sound track. `flat` is the index in {@link #audioTracks()} (supported tracks only),
+     * or -1 to let the player choose.
+     */
+    public void selectAudio(final int flat) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (exo == null || selector == null) {
+                    return;
+                }
+                if (flat < 0) {
+                    selector.setParameters(selector.buildUponParameters().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build());
+                    return;
+                }
+                int n = 0;
+                Tracks tracks = exo.getCurrentTracks();
+                for (int g = 0; g < tracks.getGroups().size(); g++) {
+                    Tracks.Group group = tracks.getGroups().get(g);
+                    if (group.getType() != C.TRACK_TYPE_AUDIO) {
+                        continue;
+                    }
+                    for (int i = 0; i < group.length; i++) {
+                        if (!group.isTrackSupported(i)) {
+                            continue;
+                        }
+                        if (n == flat) {
+                            selector.setParameters(selector.buildUponParameters()
+                                    .setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), i))
+                                    .build());
+                            return;
+                        }
+                        n++;
+                    }
+                }
+            }
+        });
+    }
+
+    /** Shrink the app to a corner. False when this television has no picture-in-picture. */
+    public boolean enterPip() {
+        final boolean[] ok = new boolean[] {false};
+        final CountDownLatch latch = new CountDownLatch(1);
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                ok[0] = enterPipOnMain();
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(1, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        return ok[0];
+    }
+
+    public boolean inPip() {
+        return pip;
+    }
+
+    private boolean enterPipOnMain() {
+        Activity a = activity;
+        if (a == null || Build.VERSION.SDK_INT < 26) {
+            return false;
+        }
+        if (!a.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return false;
+        }
+        try {
+            keepForPip = true;
+            PictureInPictureParams params = new PictureInPictureParams.Builder().setAspectRatio(new Rational(16, 9)).build();
+            boolean entered = a.enterPictureInPictureMode(params);
+            if (!entered) {
+                keepForPip = false;
+            }
+            pip = entered;
+            return entered;
+        } catch (IllegalStateException e) {
+            keepForPip = false;
+            return false;
+        }
     }
 
     /** Jump forwards (positive) or back (negative), for films and recordings. */
@@ -271,10 +407,16 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 .setLiveMaxSpeed(1.04f)
                 .setLoadErrorHandlingPolicy(new Retry());
         // The TV's own chips decode the picture. Software video decoders are skipped: on a 32-bit
-        // television they play, but they stutter. FFmpeg still covers sound the chip cannot do.
-        DefaultRenderersFactory renderers = new DefaultRenderersFactory(context)
+        // television they play, but they stutter. FFmpeg still covers sound the chip cannot do,
+        // unless Settings asks for the device only or for FFmpeg first.
+        int ext = audioDecoder == 1
+                ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                : audioDecoder == 2
+                ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
+        DefaultRenderersFactory renderers = new Factory(context)
                 .setEnableDecoderFallback(true)
-                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                .setExtensionRendererMode(ext)
                 .setMediaCodecSelector(new HardwareVideo())
                 .forceEnableMediaCodecAsynchronousQueueing()
                 .setEnableAudioTrackPlaybackParams(true);
@@ -315,6 +457,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
         p.setMediaItem(item.build());
         p.setPlayWhenReady(true);
+        p.setVolume(volume);
         // Seek before prepare so a resumed film starts there, instead of flashing the opening.
         if (startMs > 0) {
             p.seekTo(startMs);
@@ -351,6 +494,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         AdaptiveTrackSelection.Factory adaptive = new AdaptiveTrackSelection.Factory(
                 QUALITY_UP_MS, QUALITY_DOWN_MS, QUALITY_KEEP_MS, BANDWIDTH_FRACTION);
         DefaultTrackSelector selector = new DefaultTrackSelector(context, adaptive);
+        this.selector = selector;
         selector.setParameters(selector.buildUponParameters()
                 .clearVideoSizeConstraints()
                 .setMaxVideoBitrate(Integer.MAX_VALUE)
@@ -492,6 +636,43 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             state = p.getPlayWhenReady() ? PLAYING : PAUSED;
         }
         buffering = ps == Player.STATE_BUFFERING;
+        refreshAudio();
+    }
+
+    /** Names of the sound tracks, one per line. A leading "1\t" marks the one that is playing. */
+    private void refreshAudio() {
+        ExoPlayer p = exo;
+        if (p == null) {
+            audioJoined = "";
+            return;
+        }
+        StringBuilder b = new StringBuilder();
+        Tracks tracks = p.getCurrentTracks();
+        for (int g = 0; g < tracks.getGroups().size(); g++) {
+            Tracks.Group group = tracks.getGroups().get(g);
+            if (group.getType() != C.TRACK_TYPE_AUDIO) {
+                continue;
+            }
+            for (int i = 0; i < group.length; i++) {
+                if (!group.isTrackSupported(i)) {
+                    continue;
+                }
+                Format f = group.getTrackFormat(i);
+                String label = f.label != null && !f.label.isEmpty() ? f.label : (f.language != null && !f.language.isEmpty() ? f.language : "Audio");
+                String mime = f.sampleMimeType != null ? f.sampleMimeType.replace("audio/", "") : "";
+                if (b.length() > 0) {
+                    b.append('\n');
+                }
+                b.append(group.isTrackSelected(i) ? '1' : '0').append('\t').append(label);
+                if (!mime.isEmpty()) {
+                    b.append(" · ").append(mime);
+                }
+                if (f.channelCount > 0) {
+                    b.append(" · ").append(f.channelCount).append(" ch");
+                }
+            }
+        }
+        audioJoined = b.toString();
     }
 
     /** Refill a thin raw-live cushion by drifting the speed, instead of stopping to buffer. */
@@ -605,7 +786,13 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     @Override
     public void onActivityPaused(Activity a) {
-        // The app has a single screen, so any pause means it left the foreground.
+        // Picture-in-picture pauses the Activity but the picture should keep playing.
+        // Home (and leaving the app) still stops the sound.
+        boolean inPip = keepForPip || (Build.VERSION.SDK_INT >= 26 && a.isInPictureInPictureMode());
+        if (inPip) {
+            pip = true;
+            return;
+        }
         if (exo != null) {
             releasePlayer();
             state = STOPPED_IN_BACKGROUND;
@@ -624,6 +811,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     @Override
     public void onActivityResumed(Activity a) {
         activity = a;
+        if (Build.VERSION.SDK_INT < 26 || !a.isInPictureInPictureMode()) {
+            keepForPip = false;
+            pip = false;
+        }
     }
 
     @Override
@@ -724,6 +915,231 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             if (active != null) {
                 active.close();
             }
+        }
+    }
+
+    /** Hardware video plus the sound path from {@link DefaultRenderersFactory}. Applies the audio offset. */
+    static final class Factory extends DefaultRenderersFactory {
+        Factory(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void buildVideoRenderers(Context context, int extensionRendererMode, MediaCodecSelector mediaCodecSelector,
+                boolean enableDecoderFallback, Handler eventHandler, VideoRendererEventListener eventListener,
+                long allowedVideoJoiningTimeMs, ArrayList<Renderer> out) {
+            // No software video renderer: those stutter on television chips. Sound extensions stay.
+            out.add(new OffsetVideoRenderer(context, getCodecAdapterFactory(), mediaCodecSelector, allowedVideoJoiningTimeMs,
+                    enableDecoderFallback, eventHandler, eventListener, MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY));
+        }
+
+        @Override
+        protected AudioSink buildAudioSink(Context context, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
+            AudioSink sink = super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams);
+            if (sink == null || audioPassthrough) {
+                return sink;
+            }
+            return new PcmSink(sink);
+        }
+    }
+
+    /** Releases pictures early or late so the sound can sit ahead of or behind the image. */
+    static final class OffsetVideoRenderer extends MediaCodecVideoRenderer {
+        OffsetVideoRenderer(Context context, MediaCodecAdapter.Factory codecAdapterFactory, MediaCodecSelector mediaCodecSelector,
+                long allowedJoiningTimeMs, boolean enableDecoderFallback, Handler eventHandler, VideoRendererEventListener eventListener,
+                int maxDroppedFramesToNotify) {
+            super(context, codecAdapterFactory, mediaCodecSelector, allowedJoiningTimeMs, enableDecoderFallback, eventHandler, eventListener,
+                    maxDroppedFramesToNotify);
+        }
+
+        @Override
+        protected boolean processOutputBuffer(long positionUs, long elapsedRealtimeUs, MediaCodecAdapter codec, java.nio.ByteBuffer buffer,
+                int bufferIndex, int bufferFlags, int sampleCount, long bufferPresentationTimeUs, boolean isDecodeOnlyBuffer, boolean isLastBuffer,
+                Format format) throws androidx.media3.exoplayer.ExoPlaybackException {
+            return super.processOutputBuffer(positionUs + audioOffsetUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount,
+                    bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format);
+        }
+    }
+
+    /** Hides encoded formats so the chip or FFmpeg decodes them instead of passing them through. */
+    static final class PcmSink implements AudioSink {
+        private final AudioSink inner;
+
+        PcmSink(AudioSink inner) {
+            this.inner = inner;
+        }
+
+        private boolean pcm(Format format) {
+            return format != null && MimeTypes.AUDIO_RAW.equals(format.sampleMimeType);
+        }
+
+        @Override
+        public void setListener(AudioSink.Listener listener) {
+            inner.setListener(listener);
+        }
+
+        @Override
+        public void setPlayerId(androidx.media3.exoplayer.analytics.PlayerId playerId) {
+            inner.setPlayerId(playerId);
+        }
+
+        @Override
+        public void setClock(androidx.media3.common.util.Clock clock) {
+            inner.setClock(clock);
+        }
+
+        @Override
+        public boolean supportsFormat(Format format) {
+            return pcm(format) && inner.supportsFormat(format);
+        }
+
+        @Override
+        public int getFormatSupport(Format format) {
+            if (!pcm(format)) {
+                return SINK_FORMAT_UNSUPPORTED;
+            }
+            return inner.getFormatSupport(format);
+        }
+
+        @Override
+        public AudioOffloadSupport getFormatOffloadSupport(Format format) {
+            return inner.getFormatOffloadSupport(format);
+        }
+
+        @Override
+        public long getCurrentPositionUs(boolean sourceEnded) {
+            return inner.getCurrentPositionUs(sourceEnded);
+        }
+
+        @Override
+        public void configure(Format inputFormat, int specifiedBufferSize, int[] outputChannels) throws AudioSink.ConfigurationException {
+            inner.configure(inputFormat, specifiedBufferSize, outputChannels);
+        }
+
+        @Override
+        public void play() {
+            inner.play();
+        }
+
+        @Override
+        public void handleDiscontinuity() {
+            inner.handleDiscontinuity();
+        }
+
+        @Override
+        public boolean handleBuffer(java.nio.ByteBuffer buffer, long presentationTimeUs, int encodedAccessUnitCount)
+                throws AudioSink.InitializationException, AudioSink.WriteException {
+            return inner.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount);
+        }
+
+        @Override
+        public void playToEndOfStream() throws AudioSink.WriteException {
+            inner.playToEndOfStream();
+        }
+
+        @Override
+        public boolean isEnded() {
+            return inner.isEnded();
+        }
+
+        @Override
+        public boolean hasPendingData() {
+            return inner.hasPendingData();
+        }
+
+        @Override
+        public void setPlaybackParameters(PlaybackParameters playbackParameters) {
+            inner.setPlaybackParameters(playbackParameters);
+        }
+
+        @Override
+        public PlaybackParameters getPlaybackParameters() {
+            return inner.getPlaybackParameters();
+        }
+
+        @Override
+        public void setSkipSilenceEnabled(boolean skipSilenceEnabled) {
+            inner.setSkipSilenceEnabled(skipSilenceEnabled);
+        }
+
+        @Override
+        public boolean getSkipSilenceEnabled() {
+            return inner.getSkipSilenceEnabled();
+        }
+
+        @Override
+        public void setAudioAttributes(AudioAttributes audioAttributes) {
+            inner.setAudioAttributes(audioAttributes);
+        }
+
+        @Override
+        public AudioAttributes getAudioAttributes() {
+            return inner.getAudioAttributes();
+        }
+
+        @Override
+        public void setAudioSessionId(int audioSessionId) {
+            inner.setAudioSessionId(audioSessionId);
+        }
+
+        @Override
+        public void setAuxEffectInfo(androidx.media3.common.AuxEffectInfo auxEffectInfo) {
+            inner.setAuxEffectInfo(auxEffectInfo);
+        }
+
+        @Override
+        public void setPreferredDevice(android.media.AudioDeviceInfo audioDeviceInfo) {
+            inner.setPreferredDevice(audioDeviceInfo);
+        }
+
+        @Override
+        public void setOutputStreamOffsetUs(long outputStreamOffsetUs) {
+            inner.setOutputStreamOffsetUs(outputStreamOffsetUs);
+        }
+
+        @Override
+        public void enableTunnelingV21() {
+            inner.enableTunnelingV21();
+        }
+
+        @Override
+        public void disableTunneling() {
+            inner.disableTunneling();
+        }
+
+        @Override
+        public void setOffloadMode(int offloadMode) {
+            inner.setOffloadMode(offloadMode);
+        }
+
+        @Override
+        public void setOffloadDelayPadding(int delayInFrames, int paddingInFrames) {
+            inner.setOffloadDelayPadding(delayInFrames, paddingInFrames);
+        }
+
+        @Override
+        public void setVolume(float volume) {
+            inner.setVolume(volume);
+        }
+
+        @Override
+        public void pause() {
+            inner.pause();
+        }
+
+        @Override
+        public void flush() {
+            inner.flush();
+        }
+
+        @Override
+        public void reset() {
+            inner.reset();
+        }
+
+        @Override
+        public void release() {
+            inner.release();
         }
     }
 }

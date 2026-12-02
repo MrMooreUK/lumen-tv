@@ -138,6 +138,19 @@ pub enum MenuAct {
     Pick(egui::Id, usize),
     /// Just close the pop-up (reminder "Dismiss").
     Close,
+    /// Supported audio track, or -1 to let the player choose.
+    SelectAudio(i32),
+    SleepMin(i64),
+    SetOffset(i64),
+    SetPanes(u8),
+    Pip,
+    WatchLater(usize),
+    /// Mark a film or episode watched, or clear it when it already is.
+    Watched(usize),
+    AudioList,
+    SleepList,
+    OffsetList,
+    MultiList,
 }
 
 #[derive(Clone)]
@@ -204,6 +217,10 @@ pub struct Nav {
     pub page_last: Option<egui::Id>,
     /// Arrow just given to egui on a page: (button, focus before it, frames waited).
     pub page_step: Option<(Btn, Option<egui::Id>, u8)>,
+    /// Colour grid on Settings → Appearance. Left / Right change the theme while this is focused.
+    pub theme_focus: Option<egui::Id>,
+    /// -1 or +1 queued for that grid. Zero if this frame's arrows were not for it.
+    pub theme_nudge: i8,
     /// The keyboard was closed with Done on a page: focus moves on to the next item.
     pub osk_advance: bool,
     /// Where the current Library / Settings tabs are drawn.
@@ -252,6 +269,8 @@ impl Default for Nav {
             seed_page: false,
             page_last: None,
             page_step: None,
+            theme_focus: None,
+            theme_nudge: 0,
             tabs_rect: egui::Rect::NOTHING,
             osk_advance: false,
             had_overlay: false,
@@ -292,7 +311,7 @@ impl Nav {
     }
 
     /// Take the remote's keys out of egui's input and queue them as buttons.
-    pub fn capture(&mut self, raw: &mut RawInput, mode: Capture, popup_open: bool, nothing_focused: bool) {
+    pub fn capture(&mut self, raw: &mut RawInput, mode: Capture, popup_open: bool, nothing_focused: bool, focused: Option<egui::Id>) {
         if let Some(t) = raw.time {
             self.time = t;
         }
@@ -350,6 +369,15 @@ impl Nav {
                         }
                         if dir.is_some() || *key == Key::Enter {
                             self.active = true;
+                        }
+                        // The colour grid is one stop. Left / Right must not reach egui: its spatial
+                        // move runs before the grid can lock the keys, so the first Left jumps to the
+                        // settings tabs (they sit to the left of the swatches). Up / Down still move on.
+                        if focused.is_some() && focused == self.theme_focus && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
+                            if *pressed {
+                                self.theme_nudge = if *key == Key::ArrowRight { 1 } else { -1 };
+                            }
+                            continue;
                         }
                         // Arrows move focus to the nearest item in that direction (egui's own
                         // spatial focus), which stops at the edges instead of wrapping around;
@@ -879,6 +907,11 @@ impl App {
                         Down if self.nav.idx < from && n > from => self.nav.idx = from,
                         Down if self.nav.idx >= from && self.nav.idx + 1 < n => self.nav.idx += 1,
                         Ok => self.nav.fire = Some((Zone::VodDetail, self.nav.idx)),
+                        LongOk => {
+                            if let Some(ci) = self.vod_row.or(self.vod_sel) {
+                                self.vod_item_menu(ci);
+                            }
+                        }
                         Back => {
                             self.vod_sel = None;
                             self.nav.zone = Zone::VodGrid;
@@ -891,6 +924,11 @@ impl App {
                         Up | Left => self.nav.idx = step(self.nav.idx, n, -1),
                         Down | Right => self.nav.idx = step(self.nav.idx, n, 1),
                         Ok => self.nav.fire = Some((Zone::VodDetail, self.nav.idx)),
+                        LongOk => {
+                            if let Some(ci) = self.vod_row.or(self.vod_sel) {
+                                self.vod_item_menu(ci);
+                            }
+                        }
                         Back => {
                             self.vod_sel = None;
                             self.nav.zone = Zone::VodGrid;
@@ -1051,8 +1089,120 @@ impl App {
         }
         items.push((if bl { "Unblock channel" } else { "Block channel" }.to_string(), MenuAct::Block(ci)));
         items.push(("Hide channel".to_string(), MenuAct::Hide(ci)));
+        let watching = self.playing.as_ref().is_some_and(|p| p.channel == Some(ci) || p.pane_ch.contains(&ci));
+        if watching {
+            items.push(("Sleep timer".into(), MenuAct::SleepList));
+            items.push(("Audio track".into(), MenuAct::AudioList));
+            items.push(("Audio offset".into(), MenuAct::OffsetList));
+            items.push(("Picture-in-picture".into(), MenuAct::Pip));
+            if c.kind == Kind::Live {
+                items.push(("Multi-view".into(), MenuAct::MultiList));
+            }
+        }
+        if c.kind != Kind::Live {
+            let on = self.s.watch_later.contains(&c.key);
+            items.push((if on { "Remove from Watch later" } else { "Watch later" }.into(), MenuAct::WatchLater(ci)));
+            let seen = self.s.watched.contains(&c.key);
+            items.push((if seen { "Mark as unwatched" } else { "Mark as watched" }.into(), MenuAct::Watched(ci)));
+        }
         let title = c.name.clone();
         self.open_menu(&title, items);
+    }
+
+    /// Hold OK on a movie or episode.
+    pub fn vod_item_menu(&mut self, ci: usize) {
+        let Some(kind) = self.lib.channels.get(ci).map(|c| c.kind) else { return };
+        if kind == Kind::Live {
+            self.channel_menu(ci);
+            return;
+        }
+        let c = &self.lib.channels[ci];
+        let inlist = self.s.my_list.contains(&c.key);
+        let later = self.s.watch_later.contains(&c.key);
+        let seen = self.s.watched.contains(&c.key);
+        let name = c.name.clone();
+        self.open_menu(
+            &name,
+            vec![
+                ("Play".into(), MenuAct::Play(ci)),
+                (if inlist { "Remove from My list" } else { "Add to My list" }.into(), MenuAct::MyList(ci)),
+                (if later { "Remove from Watch later" } else { "Watch later" }.into(), MenuAct::WatchLater(ci)),
+                (if seen { "Mark as unwatched" } else { "Mark as watched" }.into(), MenuAct::Watched(ci)),
+            ],
+        );
+    }
+
+    /// Hold OK while a film or episode is playing.
+    pub fn player_menu(&mut self) {
+        let mut items = vec![
+            ("Sleep timer".into(), MenuAct::SleepList),
+            ("Audio track".into(), MenuAct::AudioList),
+            ("Audio offset".into(), MenuAct::OffsetList),
+            ("Picture-in-picture".into(), MenuAct::Pip),
+        ];
+        if self.playing.as_ref().and_then(|p| p.channel).is_some() {
+            items.push(("Multi-view".into(), MenuAct::MultiList));
+        }
+        if let Some(ci) = self.playing.as_ref().and_then(|p| p.item) {
+            if self.lib.channels.get(ci).is_some_and(|c| c.kind != Kind::Live) {
+                let on = self.s.watch_later.contains(&self.lib.channels[ci].key);
+                items.push((if on { "Remove from Watch later" } else { "Watch later" }.into(), MenuAct::WatchLater(ci)));
+                let seen = self.s.watched.contains(&self.lib.channels[ci].key);
+                items.push((if seen { "Mark as unwatched" } else { "Mark as watched" }.into(), MenuAct::Watched(ci)));
+            }
+        }
+        self.open_menu("Player", items);
+    }
+
+    fn open_checked(&mut self, title: &str, items: Vec<(String, MenuAct)>, cur: usize) {
+        if items.is_empty() {
+            return;
+        }
+        let cur = cur.min(items.len() - 1);
+        self.menu = Some(Menu { title: title.to_string(), items, idx: cur, until: f64::INFINITY, check: Some(cur) });
+    }
+
+    fn audio_menu(&mut self) {
+        let slot = self.playing.as_ref().map(|p| p.pane).unwrap_or(0);
+        let tracks = crate::video::audio_tracks(slot);
+        let mut items = vec![("Auto".into(), MenuAct::SelectAudio(-1))];
+        let mut cur = 0usize;
+        for (i, (on, label)) in tracks.iter().enumerate() {
+            if *on {
+                cur = i + 1;
+            }
+            items.push((label.clone(), MenuAct::SelectAudio(i as i32)));
+        }
+        self.open_checked("Audio track", items, cur);
+    }
+
+    fn sleep_menu(&mut self) {
+        let cur_v = self.s.settings.sleep_min;
+        let items = crate::store::SLEEP_MINUTES.iter().map(|m| (crate::store::sleep_name(*m), MenuAct::SleepMin(*m))).collect();
+        let cur = crate::store::SLEEP_MINUTES.iter().position(|m| *m == cur_v).unwrap_or(0);
+        self.open_checked("Sleep timer", items, cur);
+    }
+
+    fn offset_menu(&mut self) {
+        let cur_v = self.s.settings.audio_offset_ms;
+        let items = crate::store::AUDIO_OFFSETS.iter().map(|m| (crate::store::offset_name(*m), MenuAct::SetOffset(*m))).collect();
+        let cur = crate::store::AUDIO_OFFSETS.iter().position(|m| *m == cur_v).unwrap_or(0);
+        self.open_checked("Audio offset", items, cur);
+    }
+
+    fn multi_menu(&mut self) {
+        let panes = self.playing.as_ref().map(|p| p.panes).unwrap_or(1);
+        let items = vec![
+            ("Off".into(), MenuAct::SetPanes(1)),
+            ("2 channels".into(), MenuAct::SetPanes(2)),
+            ("4 channels".into(), MenuAct::SetPanes(4)),
+        ];
+        let cur = match panes {
+            2 => 1,
+            4 => 2,
+            _ => 0,
+        };
+        self.open_checked("Multi-view", items, cur);
     }
 
     pub fn programme_menu(&mut self, ci: usize, start: i64) {
@@ -1150,6 +1300,41 @@ impl App {
                 self.dirty = true;
                 self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
             }
+            MenuAct::SelectAudio(i) => {
+                let slot = self.playing.as_ref().map(|p| p.pane).unwrap_or(0);
+                crate::video::select_audio(slot, i);
+                self.toast(if i < 0 { "Audio track · Auto" } else { "Audio track changed" }, now);
+            }
+            MenuAct::SleepMin(m) => {
+                self.s.settings.sleep_min = m;
+                self.arm_sleep();
+                self.dirty = true;
+                self.toast(format!("Sleep timer · {}", crate::store::sleep_name(m)), now);
+            }
+            MenuAct::SetOffset(ms) => {
+                self.s.settings.audio_offset_ms = ms;
+                self.dirty = true;
+                self.push_audio_prefs();
+                self.toast(format!("Audio offset · {}", crate::store::offset_name(ms)), now);
+            }
+            MenuAct::SetPanes(n) => self.set_panes(n, now),
+            MenuAct::Pip => {
+                if self.playing.as_ref().is_some_and(|p| p.panes > 1) {
+                    self.fullscreen_pane(now);
+                }
+                if !crate::video::enter_pip() {
+                    self.toast("Picture-in-picture isn't available on this TV", now);
+                }
+            }
+            MenuAct::WatchLater(i) => self.toggle_later(i, now),
+            MenuAct::Watched(i) => {
+                let on = self.lib.channels.get(i).is_some_and(|c| self.s.watched.contains(&c.key));
+                self.set_watched(i, !on, now);
+            }
+            MenuAct::AudioList => self.audio_menu(),
+            MenuAct::SleepList => self.sleep_menu(),
+            MenuAct::OffsetList => self.offset_menu(),
+            MenuAct::MultiList => self.multi_menu(),
         }
     }
 
@@ -1430,7 +1615,113 @@ pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, pass
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_step, ExitStep, BACK_TWICE_S, DOUBLE_TAP_S};
+    use super::{exit_step, Capture, ExitStep, Nav, BACK_TWICE_S, DOUBLE_TAP_S};
+    use eframe::egui::{self, Event, Key};
+
+    fn press(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn raw_press(key: Key) -> egui::RawInput {
+        egui::RawInput { events: vec![press(key)], ..Default::default() }
+    }
+
+    /// Settings tabs on the left, colour grid on the right. Returns (tab id, palette id).
+    fn draw_palette(ui: &mut egui::Ui) -> (egui::Id, egui::Id) {
+        let tab_r = egui::Rect::from_min_size(egui::pos2(16.0, 80.0), egui::vec2(160.0, 40.0));
+        let pal_r = egui::Rect::from_min_size(egui::pos2(280.0, 40.0), egui::vec2(560.0, 180.0));
+        let tab = ui.interact(tab_r, ui.scope_id().with("settings-tab"), egui::Sense::click());
+        let pal = ui.interact(pal_r, ui.scope_id().with("theme-palette"), egui::Sense::click());
+        if ui.memory(|m| m.focused()).is_none() {
+            pal.request_focus();
+        }
+        (tab.id, pal.id)
+    }
+
+    fn frame(ctx: &egui::Context, events: Vec<Event>, time: f64) -> (egui::Id, egui::Id) {
+        let mut ids = (egui::Id::NULL, egui::Id::NULL);
+        ctx.run_ui(input(events, time), |ui| ids = draw_palette(ui)).drop_without_applying_deltas();
+        ids
+    }
+
+    fn input(events: Vec<Event>, time: f64) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn left_on_the_palette_changes_colour_instead_of_leaving() {
+        let ctx = egui::Context::default();
+        let (_, pal) = frame(&ctx, vec![], 0.0);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(pal));
+
+        // What the bug did: egui sees Left and walks onto the tabs, which sit to the left.
+        let mut leaked = input(vec![press(Key::ArrowLeft)], 0.1);
+        let mut open = Nav::default();
+        open.capture(&mut leaked, Capture::BackOnly, false, false, Some(pal));
+        assert!(leaked.events.iter().any(|e| matches!(e, Event::Key { key: Key::ArrowLeft, pressed: true, .. })));
+        assert!(open.page_step.is_some());
+        let mut tab = egui::Id::NULL;
+        ctx.run_ui(leaked, |ui| tab = draw_palette(ui).0).drop_without_applying_deltas();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(tab));
+
+        // The fix: Left and Right never reach egui, so focus stays on the grid. The last
+        // press in the frame is the step (Right here). A following Left steps back, and a
+        // Left at the first colour is still eaten.
+        let ctx = egui::Context::default();
+        let (_, pal) = frame(&ctx, vec![], 0.0);
+        let mut kept = input(vec![press(Key::ArrowLeft), press(Key::ArrowRight)], 0.1);
+        let mut nav = Nav::default();
+        nav.theme_focus = Some(pal);
+        nav.capture(&mut kept, Capture::BackOnly, false, false, Some(pal));
+        assert!(kept.events.is_empty());
+        assert_eq!(nav.theme_nudge, 1);
+        assert!(nav.page_step.is_none());
+        ctx.run_ui(kept, |ui| {
+            draw_palette(ui);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(pal));
+
+        let mut back = raw_press(Key::ArrowLeft);
+        nav.capture(&mut back, Capture::BackOnly, false, false, Some(pal));
+        assert!(back.events.is_empty());
+        assert_eq!(nav.theme_nudge, -1);
+        assert!(nav.page_step.is_none());
+
+        // First and last colour still consume the key, so the highlight stays put.
+        nav.theme_focus = Some(pal);
+        let mut stuck = raw_press(Key::ArrowLeft);
+        nav.capture(&mut stuck, Capture::BackOnly, false, false, Some(pal));
+        assert!(stuck.events.is_empty());
+        assert_eq!(nav.theme_nudge, -1);
+    }
+
+    #[test]
+    fn up_on_the_palette_still_moves_to_the_next_setting() {
+        let mut nav = Nav::default();
+        let pal = egui::Id::NULL.with("palette");
+        nav.theme_focus = Some(pal);
+        let mut raw = raw_press(Key::ArrowUp);
+        nav.capture(&mut raw, Capture::BackOnly, false, false, Some(pal));
+        assert_eq!(nav.theme_nudge, 0);
+        assert!(matches!(nav.page_step, Some((super::Btn::Up, _, _))));
+        assert!(raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::Tab, .. })));
+    }
+
+    #[test]
+    fn left_elsewhere_on_a_page_still_moves_focus() {
+        let mut nav = Nav::default();
+        nav.theme_focus = Some(egui::Id::NULL.with("palette"));
+        let mut raw = raw_press(Key::ArrowLeft);
+        nav.capture(&mut raw, Capture::BackOnly, false, false, Some(egui::Id::NULL.with("font-size")));
+        assert_eq!(nav.theme_nudge, 0);
+        assert!(raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::ArrowLeft, .. })));
+    }
 
     #[test]
     fn double_back_on_live_tv_leaves() {

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub struct Submission {
-    pub xtream: bool,
+    pub kind: SourceKind,
     pub name: String,
     pub location: String,
     pub username: String,
@@ -175,10 +175,25 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
         ("POST", true) => {
             let form = String::from_utf8_lossy(&buf[head_end..(head_end + len).min(buf.len())]).to_string();
             let get = |k: &str| form.split('&').filter_map(|kv| kv.split_once('=')).find(|(a, _)| *a == k).map(|(_, v)| decode(v).trim().to_string()).unwrap_or_default();
-            let sub = Submission { xtream: get("kind") == "xtream", name: get("name"), location: get("loc"), username: get("user"), password: get("pass"), epg: get("epg") };
-            if sub.location.is_empty() {
+            let kind_raw = get("kind");
+            let location = get("loc");
+            if location.is_empty() {
                 ("200 OK", page(Some("Please enter the playlist address.")))
+            } else if kind_raw == "stalker" && crate::stalker::normalize_mac(&get("user")).is_none() {
+                ("200 OK", page(Some("Enter the 12-character MAC address from the portal.")))
             } else {
+                let kind = match kind_raw.as_str() {
+                    "xtream" => SourceKind::Xtream,
+                    "stalker" => SourceKind::Stalker,
+                    _ => SourceKind::M3u,
+                };
+                let username = if kind == SourceKind::Stalker {
+                    crate::stalker::normalize_mac(&get("user")).unwrap_or_default()
+                } else {
+                    get("user")
+                };
+                let password = if kind == SourceKind::Xtream { get("pass") } else { String::new() };
+                let sub = Submission { kind, name: get("name"), location, username, password, epg: get("epg") };
                 let _ = tx.send(sub);
                 ctx.request_repaint();
                 ("200 OK", done_page())
@@ -227,15 +242,19 @@ fn page(err: Option<&str>) -> String {
         "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Add playlist</title><style>{STYLE}</style></head><body>\
 <h1>Add a playlist</h1><p>It appears on your TV as soon as you tap Add.</p>{}\
 <form method=post><div class=seg><label><input type=radio name=kind value=m3u checked onchange=t()><span>M3U link</span></label>\
-<label><input type=radio name=kind value=xtream onchange=t()><span>Xtream Codes</span></label></div>\
+<label><input type=radio name=kind value=xtream onchange=t()><span>Xtream</span></label>\
+<label><input type=radio name=kind value=stalker onchange=t()><span>Stalker</span></label></div>\
 <label>Name (optional)</label><input type=text name=name placeholder='My provider' autocomplete=off>\
 <label id=ll>Playlist link</label><input type=url name=loc placeholder='https://…/playlist.m3u' autocapitalize=off autocorrect=off required>\
-<div class=x id=xt><label>Username</label><input type=text name=user autocapitalize=off autocorrect=off autocomplete=off>\
-<label>Password</label><input type=password name=pass></div>\
+<div class=x id=userbox><label id=ul>Username</label><input type=text name=user autocapitalize=off autocorrect=off autocomplete=off></div>\
+<div class=x id=passbox><label>Password</label><input type=password name=pass></div>\
 <label>TV guide (EPG) link — optional</label><input type=url name=epg placeholder='https://…/guide.xml.gz' autocapitalize=off autocorrect=off>\
 <button>Add to TV</button></form>\
-<script>function t(){{var x=document.querySelector('input[value=xtream]').checked;document.getElementById('xt').style.display=x?'block':'none';\
-document.getElementById('ll').textContent=x?'Server address':'Playlist link';document.querySelector('input[name=loc]').placeholder=x?'http://server:port':'https://…/playlist.m3u'}}</script>\
+<script>function t(){{var k=document.querySelector('input[name=kind]:checked').value;var xt=k==='xtream',st=k==='stalker';\
+document.getElementById('userbox').style.display=(xt||st)?'block':'none';document.getElementById('passbox').style.display=xt?'block':'none';\
+document.getElementById('ul').textContent=st?'MAC address':'Username';\
+document.getElementById('ll').textContent=st?'Portal address':(xt?'Server address':'Playlist link');\
+document.querySelector('input[name=loc]').placeholder=st?'http://server/stalker_portal/c/':(xt?'http://server:port':'https://…/playlist.m3u')}}</script>\
 </body></html>",
         err.map(|e| format!("<p class=err>{e}</p>")).unwrap_or_default()
     )
@@ -264,7 +283,7 @@ impl App {
             self.s.playlists.push(PlaylistSource {
                 id,
                 name: name.clone(),
-                kind: if sub.xtream { SourceKind::Xtream } else { SourceKind::M3u },
+                kind: sub.kind,
                 location: sub.location,
                 username: sub.username,
                 password: sub.password,

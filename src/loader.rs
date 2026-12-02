@@ -37,6 +37,11 @@ fn maybe_gz(r: Box<dyn Read + Send>) -> Box<dyn BufRead + Send> {
     }
 }
 
+enum Fetch {
+    Text(String),
+    Live(Vec<crate::model::Channel>),
+}
+
 pub struct Job {
     pub playlists: Vec<PlaylistSource>,
     pub user_agent: String,
@@ -59,10 +64,14 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             .map(|p| {
                 let p = p.clone();
                 let ua = job.user_agent.clone();
-                thread::spawn(move || -> Result<(u64, String), String> {
-                    let mut s = String::new();
-                    maybe_gz(open(&p.playlist_url(), &ua)?).read_to_string(&mut s).map_err(|e| e.to_string())?;
-                    Ok((p.id, s))
+                thread::spawn(move || -> Result<(u64, Fetch), String> {
+                    if p.kind == crate::store::SourceKind::Stalker {
+                        Ok((p.id, Fetch::Live(crate::stalker::load(&p, &ua)?)))
+                    } else {
+                        let mut s = String::new();
+                        maybe_gz(open(&p.playlist_url(), &ua)?).read_to_string(&mut s).map_err(|e| e.to_string())?;
+                        Ok((p.id, Fetch::Text(s)))
+                    }
                 })
             })
             .collect();
@@ -70,7 +79,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let mut number = 0;
         for (h, p) in handles.into_iter().zip(lists.iter()) {
             match h.join().unwrap_or_else(|_| Err("crashed".into())) {
-                Ok((id, text)) => {
+                Ok((id, Fetch::Text(text))) => {
                     let mut parsed = m3u::parse(&text, id, number);
                     apply_catchup_type(&mut parsed.channels, p.catchup);
                     number = parsed.channels.iter().map(|c| c.number).max().unwrap_or(number);
@@ -80,6 +89,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         }
                     }
                     lib.channels.extend(parsed.channels);
+                }
+                Ok((_, Fetch::Live(chs))) => {
+                    number = chs.iter().map(|c| c.number).max().unwrap_or(number);
+                    lib.channels.extend(chs);
                 }
                 Err(e) => errors.push(format!("Playlist \"{}\": {}", p.name, e)),
             }
@@ -205,6 +218,12 @@ pub fn dedupe(channels: Vec<crate::model::Channel>) -> Vec<crate::model::Channel
                 }
                 if k.user_agent.is_none() {
                     k.user_agent = c.user_agent;
+                }
+                if k.plot.is_empty() {
+                    k.plot = c.plot;
+                }
+                if k.ep_title.is_empty() {
+                    k.ep_title = c.ep_title;
                 }
                 by_url.entry(url).or_insert(i);
             }

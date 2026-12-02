@@ -41,6 +41,38 @@ pub const THEMES: [Palette; 17] = [
 ];
 
 pub const DEFAULT_THEME: usize = 2;
+
+/// Columns, swatch width, swatch height, and gap for the settings colour grid.
+/// `n` is the number of themes. The width cap matches the on-screen swatches.
+pub fn theme_grid(n: usize, avail: f32) -> (usize, f32, f32, f32) {
+    let gap = 8.0;
+    let n = n.max(1);
+    let fit = ((avail + gap) / (108.0 + gap)).floor() as usize;
+    let cols = fit.clamp(3.min(n), n);
+    let sw = ((avail + gap) / cols as f32 - gap).min(130.0);
+    (cols, sw, 56.0, gap)
+}
+
+pub fn theme_cell(i: usize, origin: egui::Pos2, cols: usize, sw: f32, sh: f32, gap: f32) -> egui::Rect {
+    let cols = cols.max(1);
+    egui::Rect::from_min_size(origin + egui::vec2((i % cols) as f32 * (sw + gap), (i / cols) as f32 * (sh + gap)), egui::vec2(sw, sh))
+}
+
+/// Swatch under a press. The gaps between swatches are not a colour.
+pub fn theme_at(pos: egui::Pos2, n: usize, origin: egui::Pos2, cols: usize, sw: f32, sh: f32, gap: f32) -> Option<usize> {
+    (0..n).find(|&i| theme_cell(i, origin, cols, sw, sh, gap).contains(pos))
+}
+
+/// Next theme for one Left (`-1`) or Right (`+1`). `None` at either end: the highlight stays,
+/// and the key is still consumed so the remote does not leave the grid.
+pub fn step_theme(cur: usize, n: usize, nudge: i8) -> Option<usize> {
+    if nudge == 0 || n == 0 {
+        return None;
+    }
+    let next = cur as isize + isize::from(nudge);
+    (next >= 0 && (next as usize) < n).then_some(next as usize)
+}
+
 /// Font size levels, from the fontSize summary in classes3.dex SharedPreferencesOnSharedPreferenceChangeListenerC2831
 /// (strings 0x7f120256 / 0x7f120255 / 0x7f120254 / 0x7f12035b). Medium (1) matches the guide row layout.
 pub const FONT_NAMES: [&str; 4] = ["Small", "Medium", "Large", "Very large"];
@@ -198,4 +230,46 @@ pub fn hue_color(h: f32, s: f32, v: f32) -> Color32 {
         _ => (v, p, q),
     };
     Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{step_theme, theme_at, theme_cell, theme_grid, DEFAULT_THEME, THEMES};
+
+    #[test]
+    fn arrows_walk_every_colour_and_stop_at_the_ends() {
+        let n = THEMES.len();
+        let mut cur = DEFAULT_THEME;
+        let mut seen = vec![cur];
+        while let Some(next) = step_theme(cur, n, 1) {
+            assert_eq!(next, cur + 1);
+            cur = next;
+            seen.push(cur);
+        }
+        assert_eq!(THEMES[cur].name, "Yellow");
+        assert!(step_theme(cur, n, 1).is_none());
+        while let Some(next) = step_theme(cur, n, -1) {
+            cur = next;
+            seen.push(cur);
+        }
+        assert_eq!(THEMES[cur].name, "Amber");
+        assert!(step_theme(cur, n, -1).is_none());
+        assert!(step_theme(cur, n, 0).is_none());
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), n);
+    }
+
+    #[test]
+    fn a_press_lands_on_the_swatch_under_it() {
+        let n = THEMES.len();
+        let (cols, sw, sh, gap) = theme_grid(n, 900.0);
+        let origin = eframe::egui::Pos2::ZERO;
+        for i in 0..n {
+            let cell = theme_cell(i, origin, cols, sw, sh, gap);
+            assert_eq!(theme_at(cell.center(), n, origin, cols, sw, sh, gap), Some(i));
+        }
+        let between = eframe::egui::pos2(sw + gap / 2.0, sh / 2.0);
+        assert_eq!(theme_at(between, n, origin, cols, sw, sh, gap), None);
+    }
 }

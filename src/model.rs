@@ -40,6 +40,10 @@ pub struct Channel {
     pub rating: String,
     /// Length in seconds from `#EXTINF`, when that number is a real duration and not -1.
     pub runtime_s: u32,
+    /// Episode or film description, when the playlist or the provider sent one.
+    pub plot: String,
+    /// Episode title from the provider. Empty means the title is still inside `name`.
+    pub ep_title: String,
     /// Index into `Library::schedules`.
     pub sched: Option<usize>,
     /// Number given in order (the playlist had no tvg-chno), so it can be renumbered once
@@ -86,6 +90,20 @@ pub fn show_name(name: &str) -> String {
         _ => {}
     }
     name.to_string()
+}
+
+/// Name shown while an episode plays. A provider title replaces the bare `S01E02` line.
+pub fn watch_title(c: &Channel) -> String {
+    if c.kind == Kind::Series && !c.ep_title.is_empty() {
+        let show = show_name(&c.name);
+        if show.is_empty() || show.eq_ignore_ascii_case(&c.ep_title) {
+            c.ep_title.clone()
+        } else {
+            format!("{show} · {}", c.ep_title)
+        }
+    } else {
+        c.name.clone()
+    }
 }
 
 /// Episode code plus the title that follows it. Films and unmatched names come back as season 0.
@@ -401,7 +419,17 @@ mod tests {
             auto_number: false,
             rating: String::new(),
             runtime_s: 0,
+            plot: String::new(),
+            ep_title: String::new(),
         }
+    }
+
+    #[test]
+    fn watch_title_uses_the_episode_name() {
+        let mut c = ch("North S01E02", "Drama", Kind::Series);
+        assert_eq!(watch_title(&c), "North S01E02");
+        c.ep_title = "The Door".into();
+        assert_eq!(watch_title(&c), "North · The Door");
     }
 
     #[test]

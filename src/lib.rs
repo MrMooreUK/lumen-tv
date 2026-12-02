@@ -15,12 +15,14 @@ pub mod phone;
 pub mod player;
 pub mod player_ui;
 pub mod screens;
+pub mod stalker;
 pub mod store;
 pub mod theme;
 pub mod updater;
 pub mod video;
 pub mod widgets;
 pub mod xmltv;
+pub mod xtream;
 
 /// Preview window at the TV's size (960×540 points). `--screenshot <file.png>` draws ~120
 /// frames, saves a PNG and exits.

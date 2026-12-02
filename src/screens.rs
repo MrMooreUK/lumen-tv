@@ -828,6 +828,7 @@ impl App {
     }
 
     pub fn vod(&mut self, ui: &mut egui::Ui, kind: Kind) {
+        self.vod_row = None;
         let t = self.t;
         let now = ui.input(|i| i.time);
         let area = ui.max_rect();
@@ -968,6 +969,11 @@ impl App {
                         if self.s.my_list.contains(&c.key) {
                             widgets::icon(p, r.right_top() + vec2(-16.0, 16.0), 13.0, Icon::Star, t.p.accent_light);
                         }
+                        if self.all_watched(eps) {
+                            let badge = Rect::from_min_size(r.left_top() + vec2(8.0, 8.0), vec2(64.0, 18.0));
+                            p.rect_filled(badge, CornerRadius::same(6), alpha(Color32::BLACK, 180));
+                            p.text(badge.center(), Align2::CENTER_CENTER, "Watched", t.font(10.0), Color32::WHITE);
+                        }
                         if let Some(frac) = frac {
                             widgets::gradient_rounded(p, Rect::from_min_max(pos2(r.left(), r.bottom() - 18.0), r.max), 12.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 160), alpha(Color32::BLACK, 160));
                             widgets::progress(p, Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 9.0), vec2(r.width() - 20.0, 4.0)), frac, &t);
@@ -1000,9 +1006,7 @@ impl App {
             }
         }
         if let Some(c) = menu_for {
-            let inlist = self.s.my_list.contains(&self.lib.channels[c].key);
-            let name = self.lib.channels[c].name.clone();
-            self.open_menu(&name, vec![("Play".into(), crate::nav::MenuAct::Play(c)), (if inlist { "Remove from My list" } else { "Add to My list" }.into(), crate::nav::MenuAct::MyList(c))]);
+            self.vod_item_menu(c);
         }
         if let Some(c) = play {
             self.play(c, now);
@@ -1017,6 +1021,10 @@ impl App {
 
     pub(crate) fn continue_for(&self, kind: Kind) -> Vec<crate::store::WatchProgress> {
         self.s.progress.iter().filter(|p| self.lib.by_key.get(&p.key).is_some_and(|&i| self.lib.channels[i].kind == kind)).cloned().collect()
+    }
+
+    fn all_watched(&self, eps: &[usize]) -> bool {
+        !eps.is_empty() && eps.iter().all(|&i| self.lib.channels.get(i).is_some_and(|c| self.s.watched.contains(&c.key)))
     }
 
     fn item_progress(&self, eps: &[usize]) -> Option<f32> {
@@ -1121,6 +1129,10 @@ impl App {
         }
         let seasons = self.series_seasons(eps);
         let show = show_name(&self.lib.channels[eps[0]].name);
+        let playlist = self.lib.channels[eps[0]].playlist;
+        self.request_series(playlist, &show);
+        let overview = self.series_detail(playlist, &show).map(|d| d.plot.clone()).unwrap_or_default();
+        let cover = self.series_detail(playlist, &show).and_then(|d| d.cover.clone());
         let resume = self.latest_in(eps);
         if self.vod_show != show {
             self.vod_show = show.clone();
@@ -1130,7 +1142,7 @@ impl App {
         let season_i = self.vod_season.min(seasons.len().saturating_sub(1));
         self.vod_season = season_i;
         let season_eps = seasons.get(season_i).map(|(_, e)| e.clone()).unwrap_or_default();
-        let buttons = if resume.is_some() { 3 } else { 2 };
+        let buttons = if resume.is_some() { 5 } else { 4 };
         self.nav.detail_from = buttons;
         self.nav.seasons = seasons.len();
         self.nav.counts[3] = buttons + season_eps.len();
@@ -1144,7 +1156,7 @@ impl App {
         let p = ui.painter().clone();
         let poster = Rect::from_min_size(body.min + vec2(4.0, 4.0), vec2(120.0, 180.0));
         p.rect_filled(poster.translate(vec2(0.0, 8.0)), CornerRadius::same(14), alpha(Color32::BLACK, 90));
-        let logo = self.lib.channels[eps[0]].logo.clone();
+        let logo = self.lib.channels[eps[0]].logo.clone().or(cover);
         let hue = self.lib.channels[eps[0]].hue;
         widgets::poster(&p, poster, self.art.get_fade(logo.as_deref(), crate::art::FADE_DETAIL_S), hue, &initials(&show), 36.0, 14);
         let x = poster.right() + 22.0;
@@ -1189,9 +1201,21 @@ impl App {
         let ch = gc.size().y;
         p.galley(pos2(x, y), gc, t.dim);
         y += ch + 8.0;
+        if !overview.is_empty() {
+            let go = widgets::fit_rows(&p, &overview, t.font(13.0), t.dim, line_w, 3);
+            let oh = go.size().y;
+            p.galley(pos2(x, y), go, t.dim);
+            y += oh + 8.0;
+        } else if self.series_pending(playlist, &show) {
+            p.text(pos2(x, y), Align2::LEFT_TOP, "Loading episode names…", t.font(13.0), t.faint);
+            y += 22.0;
+        }
         if let Some(i) = resume {
             if let Some(pr) = self.s.progress.iter().find(|pr| self.lib.channels.get(i).is_some_and(|c| c.key == pr.key)).cloned() {
-                let (mark, lab) = crate::model::episode_label(&self.lib.channels[i].name);
+                let (mark, mut lab) = crate::model::episode_label(&self.lib.channels[i].name);
+                if let Some(title) = self.lib.channels.get(i).map(|c| c.ep_title.clone()).filter(|s| !s.is_empty()) {
+                    lab = title;
+                }
                 let line = if mark.season > 0 { format!("S{} E{}   {}", mark.season, mark.episode, lab) } else { lab };
                 let gl = widgets::fit(&p, &line, t.font(13.0), t.text, (body.right() - x - 140.0).max(40.0));
                 let lh = gl.size().y;
@@ -1219,11 +1243,17 @@ impl App {
             }
             None => "Play".into(),
         };
+        let mark_i = if idx >= buttons { season_eps.get(idx - buttons).copied().unwrap_or(rep) } else { rep };
+        self.vod_row = Some(mark_i);
         let in_list = self.lib.channels.get(rep).is_some_and(|c| self.s.my_list.contains(&c.key));
+        let later = self.lib.channels.get(rep).is_some_and(|c| self.s.watch_later.contains(&c.key));
+        let later_label = if later { "In Watch later" } else { "Watch later" };
+        let seen = self.lib.channels.get(mark_i).is_some_and(|c| self.s.watched.contains(&c.key));
+        let seen_label = if seen { "Mark unwatched" } else { "Mark watched" };
         let labels: Vec<(String, bool)> = if resume.is_some() {
-            vec![(play_label, true), ("From start".into(), false), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
+            vec![(play_label, true), ("From start".into(), false), (if in_list { "In My list" } else { "Add to My list" }.into(), false), (later_label.into(), false), (seen_label.into(), false)]
         } else {
-            vec![(play_label, true), (if in_list { "In My list" } else { "Add to My list" }.into(), false)]
+            vec![(play_label, true), (if in_list { "In My list" } else { "Add to My list" }.into(), false), (later_label.into(), false), (seen_label.into(), false)]
         };
         let btn_w = (body.right() - x - 8.0).max(88.0);
         let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
@@ -1236,7 +1266,7 @@ impl App {
         match act {
             Some(0) => self.play(resume.unwrap_or(season_eps.first().copied().unwrap_or(eps[0])), now),
             Some(1) if resume.is_some() => self.play_from_start(resume.unwrap(), now),
-            Some(k) if k + 1 == buttons => {
+            Some(k) if k + 3 == buttons => {
                 if let Some(c) = self.lib.channels.get(rep) {
                     let key = c.key.clone();
                     let added = App::toggle_in(&mut self.s.my_list, &key);
@@ -1244,6 +1274,8 @@ impl App {
                     self.mark();
                 }
             }
+            Some(k) if k + 2 == buttons => self.toggle_later(rep, now),
+            Some(k) if k + 1 == buttons => self.set_watched(mark_i, !seen, now),
             _ => {}
         }
         let chip_y = poster.bottom().max(btn_r.bottom()) + 12.0;
@@ -1278,9 +1310,13 @@ impl App {
         let here = ring && idx >= buttons;
         let follow = std::mem::take(&mut self.nav.list_scroll) && here;
         let list_vis = self.nav.list_vis.clone();
+        let has_plot = season_eps.iter().any(|&e| {
+            let plot = &self.lib.channels[e].plot;
+            !plot.is_empty() && plot != &overview
+        });
+        let row_h = if has_plot { 104.0 } else { 78.0 };
         ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(12.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
-            let row_h = 78.0;
             let mut sa = egui::ScrollArea::vertical()
                 .id_salt(("serieseps", &show, season_i))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -1301,7 +1337,12 @@ impl App {
                     }
                     let name = self.lib.channels[e].name.clone();
                     let key = self.lib.channels[e].key.clone();
-                    let (mark, label) = crate::model::episode_label(&name);
+                    let ep_title = self.lib.channels[e].ep_title.clone();
+                    let plot = self.lib.channels[e].plot.clone();
+                    let (mark, parsed) = crate::model::episode_label(&name);
+                    let label = if ep_title.is_empty() { parsed } else { ep_title };
+                    let plot = if plot == overview { String::new() } else { plot };
+                    let seen_ep = self.s.watched.contains(&key);
                     let prog = self.s.progress.iter().find(|pr| pr.key == key).cloned();
                     let p = ui.painter();
                     let badge = Rect::from_min_size(r.min + vec2(8.0, 10.0), vec2(64.0, 58.0));
@@ -1312,12 +1353,23 @@ impl App {
                     p.text(pos2(badge.center().x, badge.top() + 38.0), Align2::CENTER_CENTER, num, t.font(16.0), Color32::WHITE);
                     let tw = r.width() - 200.0;
                     let g = widgets::fit(p, &label, t.font(16.0), t.text, tw);
-                    p.galley(r.min + vec2(84.0, 14.0), g, t.text);
+                    p.galley(r.min + vec2(84.0, 12.0), g, t.text);
+                    if !plot.is_empty() {
+                        let gp = widgets::fit_rows(p, &plot, t.font(12.5), t.dim, tw, 2);
+                        p.galley(r.min + vec2(84.0, 34.0), gp, t.dim);
+                    }
                     if let Some(pr) = &prog {
-                        p.text(pos2(r.right() - 16.0, r.top() + 18.0), Align2::RIGHT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.p.accent_light);
-                        widgets::progress(p, Rect::from_min_size(r.min + vec2(84.0, 48.0), vec2(r.width() - 110.0, 5.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
+                        p.text(pos2(r.right() - 16.0, r.top() + 14.0), Align2::RIGHT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.p.accent_light);
+                        let py = if has_plot { r.bottom() - 14.0 } else { r.top() + 48.0 };
+                        widgets::progress(p, Rect::from_min_size(pos2(r.left() + 84.0, py), vec2(r.width() - 110.0, 5.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
                     } else {
-                        p.text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, "Play", t.font(12.5), t.faint);
+                        p.text(
+                            pos2(r.right() - 16.0, r.center().y),
+                            Align2::RIGHT_CENTER,
+                            if seen_ep { "Watched" } else { "Play" },
+                            t.font(12.5),
+                            if seen_ep { t.p.accent_light } else { t.faint },
+                        );
                     }
                     if resp.clicked() {
                         play_ep = Some(e);
@@ -1353,7 +1405,7 @@ impl App {
             parts.push(format!("{} episode{}", eps.len(), if eps.len() == 1 { "" } else { "s" }));
         }
         let facts = join_facts(&parts);
-        // Remote order: Resume or Play, From start when there is a saved place, My list, then episodes.
+        // Remote order: Resume or Play, From start when there is a saved place, My list, Watch later, Mark watched, then episodes.
         let ring = self.nav.show_focus() && self.nav.zone == Zone::VodDetail;
         let fire = match self.nav.fire {
             Some((Zone::VodDetail, k)) => Some(k),
@@ -1361,17 +1413,21 @@ impl App {
         };
         let show_eps = kind == Kind::Series && eps.len() > 1;
         let resume = saved.is_some();
-        let nbtn = if resume { 3 } else { 2 };
+        let nbtn = if resume { 5 } else { 4 };
         self.nav.detail_from = 0;
         self.nav.seasons = 0;
         self.nav.counts[3] = nbtn + if show_eps { eps.len() } else { 0 };
         let idx = self.nav.idx;
         let mut hit = fire.filter(|k| *k < nbtn);
         let inlist = self.s.my_list.contains(&c.key);
+        let later = self.s.watch_later.contains(&c.key);
+        let later_label = if later { "In Watch later" } else { "Watch later" };
+        let seen = self.s.watched.contains(&c.key);
+        let seen_label = if seen { "Mark unwatched" } else { "Mark watched" };
         let labels: Vec<(String, bool)> = if resume {
-            vec![("Resume".into(), true), ("From start".into(), false), ((if inlist { "In My list" } else { "Add to My list" }).into(), false)]
+            vec![("Resume".into(), true), ("From start".into(), false), ((if inlist { "In My list" } else { "Add to My list" }).into(), false), (later_label.into(), false), (seen_label.into(), false)]
         } else {
-            vec![("Play".into(), true), ((if inlist { "In My list" } else { "Add to My list" }).into(), false)]
+            vec![("Play".into(), true), ((if inlist { "In My list" } else { "Add to My list" }).into(), false), (later_label.into(), false), (seen_label.into(), false)]
         };
         let p = ui.painter().clone();
         let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
@@ -1417,11 +1473,13 @@ impl App {
         match hit {
             Some(0) => self.play(ci, now),
             Some(1) if resume => self.play_from_start(ci, now),
-            Some(k) if k + 1 == nbtn => {
+            Some(k) if k + 3 == nbtn => {
                 let added = App::toggle_in(&mut self.s.my_list, &c.key);
                 self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
                 self.dirty = true;
             }
+            Some(k) if k + 2 == nbtn => self.toggle_later(ci, now),
+            Some(k) if k + 1 == nbtn => self.set_watched(ci, !seen, now),
             _ => {}
         }
         if show_eps {

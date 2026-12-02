@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub enum SourceKind {
     M3u,
     Xtream,
+    /// MAG / Ministra portal. `location` is the portal address, `username` is the MAC.
+    Stalker,
 }
 
 /// Per-playlist catch-up type: the four choices of the picker in classes3.dex `ʾʽ.ˋ`
@@ -54,7 +56,7 @@ pub struct PlaylistSource {
 impl PlaylistSource {
     pub fn playlist_url(&self) -> String {
         match self.kind {
-            SourceKind::M3u => self.location.clone(),
+            SourceKind::M3u | SourceKind::Stalker => self.location.clone(),
             SourceKind::Xtream => format!(
                 "{}/get.php?username={}&password={}&type=m3u_plus&output=ts",
                 self.location.trim_end_matches('/'),
@@ -140,6 +142,14 @@ pub struct Settings {
     pub panel_timeout_s: i64,
     /// What Up / Down do while watching TV: index into `UP_DOWN_ACTIONS`.
     pub up_down: usize,
+    /// Sleep timer. 0 = off, -1 = end of the current programme, otherwise minutes.
+    pub sleep_min: i64,
+    /// Sound delay. Positive values play the sound later than the picture.
+    pub audio_offset_ms: i64,
+    /// 0 = device chip, then FFmpeg. 1 = device only. 2 = FFmpeg first.
+    pub audio_decoder: usize,
+    /// Send AC3, E-AC3 and DTS straight to the TV when it accepts them.
+    pub audio_passthrough: bool,
 }
 
 // Option lists exactly as the original's pickers build them (classes3.dex, jadx class in brackets).
@@ -158,6 +168,29 @@ pub const PANEL_TIMEOUTS: [i64; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25
 /// channel" with "Press OK to turn on channel" (p083.C3193). The original never offers channel
 /// actions for OK, hold OK or Back.
 pub const UP_DOWN_ACTIONS: [&str; 2] = ["Turn on previous / next channel", "Show info panel for previous / next channel"];
+/// Sleep timer. -1 waits until the programme being watched ends.
+pub const SLEEP_MINUTES: [i64; 8] = [0, 15, 30, 45, 60, 90, 120, -1];
+pub const AUDIO_DECODERS: [&str; 3] = ["Device, then FFmpeg", "Device only", "FFmpeg first"];
+/// Audio offset in milliseconds, from sound sooner to sound later.
+pub const AUDIO_OFFSETS: [i64; 21] = [-500, -450, -400, -350, -300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
+
+pub fn sleep_name(m: i64) -> String {
+    match m {
+        0 => "Off".into(),
+        -1 => "End of programme".into(),
+        n => format!("{n} min"),
+    }
+}
+
+pub fn offset_name(ms: i64) -> String {
+    if ms == 0 {
+        "0".into()
+    } else if ms > 0 {
+        format!("+{ms} ms (sound later)")
+    } else {
+        format!("−{} ms (sound sooner)", ms.abs())
+    }
+}
 /// "Start recording before / stop after, min" (p077.C3028).
 pub const REC_OFFSETS: [i64; 10] = [0, 1, 2, 3, 4, 5, 10, 15, 20, 30];
 /// "Update interval, hours", 0 = Manually (`ʾˆ.ᵎ` / p084.C3240).
@@ -202,6 +235,10 @@ impl Default for Settings {
             pin_mode: 2,
             panel_timeout_s: 5,
             up_down: 0,
+            sleep_min: 0,
+            audio_offset_ms: 0,
+            audio_decoder: 0,
+            audio_passthrough: true,
         }
     }
 }
@@ -243,6 +280,10 @@ pub struct Saved {
     pub blocked: Vec<String>,
     pub blocked_groups: Vec<String>,
     pub my_list: Vec<String>,
+    /// Films and episodes saved to watch later (separate from My list).
+    pub watch_later: Vec<String>,
+    /// Films and episodes marked watched. Separate from a half-finished resume point.
+    pub watched: Vec<String>,
     pub watch_seconds: Vec<(String, u64)>,
     pub reminders: Vec<Reminder>,
     pub recordings: Vec<Recording>,

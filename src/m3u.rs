@@ -97,6 +97,13 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
             });
             let number = attr(rest, "tvg-chno").and_then(|v| v.parse().ok());
             let rating = attr(rest, "rating").or_else(|| attr(rest, "tvg-rating")).unwrap_or_default();
+            let plot = attr(rest, "description")
+                .or_else(|| attr(rest, "tvg-description"))
+                .or_else(|| attr(rest, "tvg-desc"))
+                .or_else(|| attr(rest, "plot"))
+                .or_else(|| attr(rest, "desc"))
+                .map(|s| crate::xtream::plain(&s))
+                .unwrap_or_default();
             pending = Some(Channel {
                 key: String::new(),
                 hue: hue_of(&display),
@@ -115,6 +122,8 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
                 auto_number: number.is_none(),
                 rating,
                 runtime_s: extinf_runtime(rest),
+                plot,
+                ep_title: String::new(),
             });
         } else if let Some(g) = line.strip_prefix("#EXTGRP:") {
             grp = Some(g.trim().to_string());
@@ -236,6 +245,8 @@ mod tests {
         let film = super::parse("#EXTINF:5400 group-title=\"Drama\" rating=\"7.8\",Quiet Fields\nhttp://s/movie/u/p/9.mp4\n", 1, 0);
         assert_eq!(film.channels[0].runtime_s, 5400);
         assert_eq!(film.channels[0].rating, "7.8");
+        let ep = super::parse("#EXTINF:-1 plot=\"They open the door.\",North S01E02\nhttp://s/series/u/p/55.mkv\n", 1, 0);
+        assert_eq!(ep.channels[0].plot, "They open the door.");
     }
 
     #[test]
