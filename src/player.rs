@@ -91,7 +91,7 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
             }
             let ua = if ua.is_empty() { "LumenTV/1.0".to_string() } else { ua };
-            let resp = ureq::get(&url).header("User-Agent", &ua).call().map_err(|e| e.to_string())?;
+            let resp = crate::loader::http().get(&url).header("User-Agent", &ua).call().map_err(|e| e.to_string())?;
             let base = { use ureq::ResponseExt; resp.get_uri().to_string() };
             let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
             let mut r = resp.into_body().into_reader();
@@ -155,7 +155,7 @@ fn join(base: &str, rel: &str) -> String {
 }
 
 fn fetch_text(url: &str, ua: &str) -> Result<(String, String), String> {
-    let resp = ureq::get(url).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
+    let resp = crate::loader::http().get(url).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
     let base = { use ureq::ResponseExt; resp.get_uri().to_string() };
     let text = resp.into_body().read_to_string().map_err(|e| e.to_string())?;
     Ok((text, base))
@@ -280,7 +280,7 @@ fn fetch_piece(p: &Piece, f: &mut std::fs::File, ua: &str, stopped: &dyn Fn() ->
     if stopped() {
         return Ok(false);
     }
-    let mut req = ureq::get(&p.url).header("User-Agent", ua);
+    let mut req = crate::loader::http().get(&p.url).header("User-Agent", ua);
     if let Some((n, o)) = p.range {
         req = req.header("Range", &format!("bytes={}-{}", o, o + n.max(1) - 1));
     }
