@@ -28,13 +28,16 @@ pub fn parse_time(s: &str) -> Option<i64> {
     let date = chrono::NaiveDate::from_ymd_opt(y, mo, d)?;
     let t = date.and_hms_opt(h, mi, sec)?.and_utc().timestamp();
     let rest = s[digits.len()..].trim();
-    let off = if rest.len() >= 5 && (rest.starts_with('+') || rest.starts_with('-')) {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let hh: i64 = rest[1..3].parse().unwrap_or(0);
-        let mm: i64 = rest[3..5].parse().unwrap_or(0);
-        sign * (hh * 3600 + mm * 60)
-    } else {
-        0
+    // "+0100", "-0530", "+01:00" or "+01". Only ASCII digits count, so odd text after the sign
+    // (multibyte characters, "UTC") cannot panic and just means no offset.
+    let off = match rest.as_bytes().first() {
+        Some(&sign @ (b'+' | b'-')) => {
+            let tz: String = rest[1..].chars().filter(|c| c.is_ascii_digit()).take(4).collect();
+            let hh: i64 = tz.get(0..2).and_then(|x| x.parse().ok()).unwrap_or(0);
+            let mm: i64 = tz.get(2..4).and_then(|x| x.parse().ok()).unwrap_or(0);
+            (if sign == b'-' { -1 } else { 1 }) * (hh * 3600 + mm * 60)
+        }
+        _ => 0,
     };
     Some(t - off)
 }
@@ -224,5 +227,21 @@ mod tests {
         assert_eq!(titles.len(), 3);
         assert_eq!(titles[0], "Tom & Jerry");
         assert_eq!(titles[2], "Later & more");
+    }
+
+    #[test]
+    fn time_zone_offsets_keep_their_minutes_and_odd_text_is_safe() {
+        let base = super::parse_time("20261128100000 +0000").unwrap();
+        assert_eq!(super::parse_time("20261128100000 +0100"), Some(base - 3600));
+        assert_eq!(super::parse_time("20261128100000 +01:00"), Some(base - 3600));
+        assert_eq!(super::parse_time("20261128100000 +0530"), Some(base - (5 * 3600 + 1800)));
+        assert_eq!(super::parse_time("20261128100000 +05:30"), Some(base - (5 * 3600 + 1800)));
+        assert_eq!(super::parse_time("20261128100000 -0330"), Some(base + 3 * 3600 + 1800));
+        assert_eq!(super::parse_time("20261128100000 +01"), Some(base - 3600));
+        assert_eq!(super::parse_time("20261128100000"), Some(base));
+        // Used to panic: a multibyte character where the offset digits should be.
+        for odd in ["20261128100000 +a\u{e9}b", "20261128100000 +\u{e9}\u{e9}\u{e9}", "20261128100000 -\u{1F4FA}00", "20261128100000 +0\u{e9}0", "20261128100000 \u{e9}"] {
+            assert_eq!(super::parse_time(odd), Some(base), "{odd}");
+        }
     }
 }

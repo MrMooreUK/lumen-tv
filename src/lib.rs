@@ -11,6 +11,7 @@ pub mod nav;
 pub mod overlays;
 pub mod pages;
 pub mod platform;
+pub mod redact;
 pub mod phone;
 pub mod player;
 pub mod player_ui;

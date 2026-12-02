@@ -1,11 +1,14 @@
 //! Background loading: fetch playlists and guides on worker threads, merge into a Library.
 
 use crate::model::{norm, Library};
+use crate::redact::redact_urls;
 use crate::store::PlaylistSource;
 use crate::{m3u, xmltv};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -52,15 +55,66 @@ fn open_with(agent: &ureq::Agent, loc: &str, ua: &str) -> Result<Box<dyn Read + 
     }
 }
 
-/// Reader that transparently un-gzips.
-fn maybe_gz(r: Box<dyn Read + Send>) -> Box<dyn BufRead + Send> {
+/// Most text read for one playlist, after un-gzipping. Real playlists with films and series
+/// run to about 150 MB at the very top end (hundreds of thousands of entries); this stops a
+/// runaway or hostile server (or a gzip bomb) from filling the TV's memory, which on Android
+/// takes the whole app down.
+pub const PLAYLIST_MAX: u64 = 256 << 20;
+/// Most XMLTV read for one guide, after un-gzipping. Guides are streamed (only the programmes
+/// in the time window are kept), so this only bounds time: full-week guides for thousands of
+/// channels are a few hundred MB unpacked.
+pub const GUIDE_MAX: u64 = 512 << 20;
+
+/// Most JSON read from a provider API call (Xtream series lists, Stalker channel lists). The
+/// HTTP library's default is 10 MB, which a big provider's series catalogue can pass; real
+/// ones are well under this.
+pub const API_MAX: u64 = 64 << 20;
+/// Most text read from an HLS playlist (the list of video pieces of one stream).
+pub const HLS_MAX: u64 = 10 << 20;
+
+/// Reader that hands out at most `left` bytes, then fails if the source still has more, and
+/// records that it did. The bytes up to the cap are delivered first, so a guide keeps the part
+/// that was read.
+struct Capped<R> {
+    inner: R,
+    left: u64,
+    over: bool,
+    hit: Arc<AtomicBool>,
+}
+
+impl<R: Read> Read for Capped<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.over {
+            self.hit.store(true, Ordering::Relaxed);
+            return Err(std::io::Error::other("larger than the limit"));
+        }
+        // Ask for one byte more than is left, so going over is noticed.
+        let want = buf.len().min(usize::try_from(self.left.saturating_add(1)).unwrap_or(usize::MAX));
+        let mut n = self.inner.read(&mut buf[..want])?;
+        if n as u64 > self.left {
+            if self.left == 0 {
+                // Never return Ok(0) here: that would read as a clean end of file.
+                self.hit.store(true, Ordering::Relaxed);
+                self.over = true;
+                return Err(std::io::Error::other("larger than the limit"));
+            }
+            n = self.left as usize;
+            self.over = true;
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+/// Reader that transparently un-gzips, and stops (with an error) after `cap` bytes of what it
+/// hands out. The flag is set when the cap was hit.
+fn maybe_gz(r: Box<dyn Read + Send>, cap: u64) -> (Box<dyn BufRead + Send>, Arc<AtomicBool>) {
     let mut br = BufReader::with_capacity(1 << 16, r);
     let gz = br.fill_buf().map(|b| b.len() >= 2 && b[0] == 0x1f && b[1] == 0x8b).unwrap_or(false);
-    if gz {
-        Box::new(BufReader::with_capacity(1 << 16, flate2::read::MultiGzDecoder::new(br)))
-    } else {
-        Box::new(br)
-    }
+    let hit = Arc::new(AtomicBool::new(false));
+    let plain: Box<dyn Read + Send> = if gz { Box::new(flate2::read::MultiGzDecoder::new(br)) } else { Box::new(br) };
+    let capped = Capped { inner: plain, left: cap, over: false, hit: hit.clone() };
+    (Box::new(BufReader::with_capacity(1 << 16, capped)), hit)
 }
 
 enum Fetch {
@@ -95,7 +149,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         Ok((p.id, Fetch::Live(crate::stalker::load(&p, &ua)?)))
                     } else {
                         let mut s = String::new();
-                        maybe_gz(open(&p.playlist_url(), &ua)?).read_to_string(&mut s).map_err(|e| e.to_string())?;
+                        maybe_gz(open(&p.playlist_url(), &ua)?, PLAYLIST_MAX).0.read_to_string(&mut s).map_err(|e| e.to_string())?;
                         Ok((p.id, Fetch::Text(s)))
                     }
                 })
@@ -120,7 +174,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                     number = chs.iter().map(|c| c.number).max().unwrap_or(number);
                     lib.channels.extend(chs);
                 }
-                Err(e) => errors.push(format!("Playlist \"{}\": {}", p.name, e)),
+                Err(e) => errors.push(format!("Playlist \"{}\": {}", p.name, redact_urls(&e))),
             }
         }
         // Messy playlists list the same thing many times: show each once.
@@ -139,8 +193,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             .map(|u| {
                 let u = u.clone();
                 let ua = job.user_agent.clone();
-                thread::spawn(move || -> Result<xmltv::Guide, String> {
-                    Ok(xmltv::parse(maybe_gz(open(&u, &ua)?), keep_from, keep_to, shift))
+                thread::spawn(move || -> Result<(xmltv::Guide, bool), String> {
+                    let (r, too_big) = maybe_gz(open(&u, &ua)?, GUIDE_MAX);
+                    let g = xmltv::parse(r, keep_from, keep_to, shift);
+                    Ok((g, too_big.load(Ordering::Relaxed)))
                 })
             })
             .collect();
@@ -149,7 +205,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let mut icons: HashMap<usize, String> = HashMap::new();
         for (h, u) in ghandles.into_iter().zip(epg_urls.iter()) {
             match h.join().unwrap_or_else(|_| Err("crashed".into())) {
-                Ok(g) => {
+                Ok((g, too_big)) => {
+                    if too_big {
+                        errors.push(format!("TV guide {}: larger than {} MB, only the first part was read", redact_urls(&short(u)), GUIDE_MAX >> 20));
+                    }
                     for (id, progs) in g.programs {
                         if by_id.contains_key(&id) {
                             continue;
@@ -168,7 +227,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         by_id.insert(id, i);
                     }
                 }
-                Err(e) => errors.push(format!("TV guide {}: {}", short(u), e)),
+                Err(e) => errors.push(format!("TV guide {}: {}", redact_urls(&short(u)), redact_urls(&e))),
             }
         }
         for c in lib.channels.iter_mut() {
@@ -330,8 +389,57 @@ mod tests {
         let url = silent_server(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n#EXTM3U\n");
         let t = Instant::now();
         let mut text = String::new();
-        let res = super::open_with(&agent, &url, "").and_then(|r| super::maybe_gz(r).read_to_string(&mut text).map_err(|e| e.to_string()));
+        let res = super::open_with(&agent, &url, "").and_then(|r| super::maybe_gz(r, super::PLAYLIST_MAX).0.read_to_string(&mut text).map_err(|e| e.to_string()));
         assert!(res.is_err());
         assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn bodies_over_the_cap_fail_and_say_so() {
+        use std::io::Read;
+        let data = vec![b'a'; 1000];
+        // Exactly at the cap is fine.
+        let (mut r, hit) = super::maybe_gz(Box::new(std::io::Cursor::new(data.clone())), 1000);
+        let mut s = String::new();
+        assert_eq!(r.read_to_string(&mut s).unwrap(), 1000);
+        assert!(!hit.load(std::sync::atomic::Ordering::Relaxed));
+        // One byte over fails, and the flag is set.
+        let (mut r, hit) = super::maybe_gz(Box::new(std::io::Cursor::new(data.clone())), 999);
+        let err = r.read_to_string(&mut String::new()).unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{err}");
+        assert!(hit.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn gzip_is_capped_after_unpacking() {
+        use std::io::{Read, Write};
+        // 8 MB of zeros packs to a few KB: a gzip bomb in miniature.
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&vec![0u8; 8 << 20]).unwrap();
+        let packed = enc.finish().unwrap();
+        assert!(packed.len() < 100_000);
+        let (mut r, hit) = super::maybe_gz(Box::new(std::io::Cursor::new(packed.clone())), 1 << 20);
+        assert!(r.read_to_end(&mut Vec::new()).is_err());
+        assert!(hit.load(std::sync::atomic::Ordering::Relaxed));
+        // Under the cap it unpacks in full.
+        let (mut r, hit) = super::maybe_gz(Box::new(std::io::Cursor::new(packed)), 16 << 20);
+        let mut out = Vec::new();
+        r.read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 8 << 20);
+        assert!(!hit.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_guide_over_the_cap_keeps_what_was_read() {
+        let mut x = String::from("<tv>");
+        for i in 0..200 {
+            x.push_str(&format!("<programme start=\"20261128{:02}0000 +0000\" stop=\"20261128{:02}3000 +0000\" channel=\"a\"><title>T{i}</title></programme>", i % 24, i % 24));
+        }
+        x.push_str("</tv>");
+        let (r, hit) = super::maybe_gz(Box::new(std::io::Cursor::new(x.into_bytes())), 4000);
+        let g = crate::xmltv::parse(r, 0, i64::MAX, 0);
+        assert!(hit.load(std::sync::atomic::Ordering::Relaxed));
+        let n = g.programs.get("a").map_or(0, |v| v.len());
+        assert!(n > 0 && n < 200, "{n}");
     }
 }

@@ -104,7 +104,7 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
             let first = r.read(&mut buf).map_err(|e| e.to_string())?;
             if ctype.contains("mpegurl") || buf[..first].starts_with(b"#EXTM3U") {
                 let mut text = buf[..first].to_vec();
-                r.read_to_end(&mut text).map_err(|e| e.to_string())?;
+                (&mut r).take(crate::loader::HLS_MAX).read_to_end(&mut text).map_err(|e| e.to_string())?;
                 let text = String::from_utf8_lossy(&text).into_owned();
                 return record_hls(text, base, &mut f, stop_at, &ua, &stop, &bytes);
             }
@@ -127,7 +127,8 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
             Ok(())
         })();
         if let Err(e) = res {
-            *err.lock().unwrap() = Some(e);
+            // Shown in the recordings list and kept in the saved state, so no logins in it.
+            *err.lock().unwrap() = Some(crate::redact::redact_urls(&e));
         }
         done.store(true, Ordering::Relaxed);
     });

@@ -285,8 +285,9 @@ fn get(portal: &str, mac: &str, token: &str, query: &[(&str, &str)], ua: &str) -
     if !token.is_empty() {
         req = req.header("Authorization", &format!("Bearer {token}"));
     }
-    let resp = req.config().timeout_global(Some(Duration::from_secs(25))).build().call().map_err(|e| format!("The portal could not be reached ({e})"))?;
-    resp.into_body().read_to_string().map_err(|e| e.to_string())
+    let resp = req.config().timeout_global(Some(Duration::from_secs(25))).build().call().map_err(|e| format!("The portal could not be reached ({})", crate::redact::redact_urls(&e.to_string())))?;
+    let mut body = resp.into_body();
+    body.with_config().limit(crate::loader::API_MAX).read_to_string().map_err(|e| e.to_string())
 }
 
 fn enc(s: &str) -> String {

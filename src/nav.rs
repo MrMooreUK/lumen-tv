@@ -40,7 +40,8 @@ impl NumEntry {
     /// Add a digit to the number being typed (or start a new one).
     pub fn push(prev: Option<NumEntry>, d: u8, now: f64) -> NumEntry {
         let p = prev.unwrap_or(NumEntry { value: 0, digits: 0, last: now });
-        NumEntry { value: p.value * 10 + u32::from(d.min(9)), digits: p.digits + 1, last: now }
+        // Saturating, so a burst of digits can never overflow (the caller also tunes at the cap).
+        NumEntry { value: p.value.saturating_mul(10).saturating_add(u32::from(d.min(9))), digits: p.digits.saturating_add(1), last: now }
     }
 
     /// Ready to tune: enough digits, or the pause after the last one has passed.
@@ -624,16 +625,24 @@ impl App {
         self.nav.poll(now, ctx);
         let btns: Vec<Btn> = self.nav.pending.drain(..).collect();
         for b in btns {
+            // A keyboard, menu or PIN pad in front drops a half-typed number.
+            self.num_drop_behind_overlay();
             if b == Btn::LongBack {
                 crate::platform::leave_app();
                 continue;
             }
             if let Btn::Digit(d) = b {
                 if self.osk.is_none() && self.menu.is_none() && self.pin.is_none() && self.numbers_allowed() {
-                    self.num_entry = Some(NumEntry::push(self.num_entry, d, now));
-                    let n = self.num_entry.map_or(0, |e| e.value);
-                    self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
-                    self.toasts.push(crate::app::Toast { text: format!("Go to channel {n}"), until: now + NUM_WAIT_S + 0.5, action: None });
+                    let e = NumEntry::push(self.num_entry, d, now);
+                    self.num_entry = Some(e);
+                    if e.digits >= NUM_MAX_DIGITS {
+                        // Tune at the cap right here, so a burst of digits in one frame cannot
+                        // run past it. Any further digit starts a new number.
+                        self.num_commit(now);
+                    } else {
+                        self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
+                        self.toasts.push(crate::app::Toast { text: format!("Go to channel {}", e.value), until: now + NUM_WAIT_S + 0.5, action: None });
+                    }
                 }
                 continue;
             }
@@ -665,6 +674,7 @@ impl App {
             }
             self.zone_btn(b, now, ctx);
         }
+        self.num_drop_behind_overlay();
         match self.num_entry {
             Some(e) if e.due(now) => self.num_commit(now),
             Some(e) => ctx.request_repaint_after(std::time::Duration::from_secs_f64((e.last + NUM_WAIT_S - now).max(0.0))),
@@ -677,6 +687,14 @@ impl App {
         match self.playing.as_ref() {
             Some(p) => p.channel.is_some() && p.panes <= 1,
             None => self.screen == Screen::Tv && !self.s.playlists.is_empty(),
+        }
+    }
+
+    /// Forget a half-typed channel number when an overlay (keyboard, menu, PIN pad) is open.
+    fn num_drop_behind_overlay(&mut self) {
+        if self.num_entry.is_some() && (self.osk.is_some() || self.menu.is_some() || self.pin.is_some()) {
+            self.num_entry = None;
+            self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
         }
     }
 
@@ -1706,6 +1724,7 @@ pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, pass
 #[cfg(test)]
 mod tests {
     use super::{channel_by_number, exit_step, Btn, Capture, ExitStep, Nav, NumEntry, BACK_TWICE_S, DOUBLE_TAP_S, NUM_WAIT_S};
+    use crate::app::{App, PinAction};
     use eframe::egui::{self, Event, Key};
 
     fn press(key: Key) -> Event {
@@ -1873,5 +1892,75 @@ mod tests {
         hidden.insert(lib.channels[1].key.clone());
         assert_eq!(channel_by_number(&lib, &hidden, 7).map(|i| lib.channels[i].name.as_str()), Some("Other seven"));
         assert_eq!(channel_by_number(&lib, &hidden, 99), None);
+    }
+
+    #[test]
+    fn a_burst_of_digits_cannot_overflow() {
+        // Direct pushes far past the cap saturate instead of wrapping or panicking.
+        let e = (0..40).fold(None, |e, _| Some(NumEntry::push(e, 9, 1.0))).unwrap();
+        assert_eq!(e.value, u32::MAX);
+        assert_eq!(e.digits, 40);
+        let e = (0..300).fold(None, |e, _| Some(NumEntry::push(e, 9, 1.0))).unwrap();
+        assert_eq!(e.digits, 255);
+    }
+
+    /// An app with live channels numbered 1234 (locked behind a PIN) and 12 (free).
+    fn app_with_numbers() -> (App, egui::Context) {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, Some("unused.png".into()));
+        let text = "#EXTM3U\n#EXTINF:-1 tvg-chno=\"12\",Free\nhttp://a/12.ts\n#EXTINF:-1 tvg-chno=\"1234\",Locked\nhttp://a/1234.ts\n";
+        app.lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        app.lib.finish();
+        app.s.playlists.push(crate::store::PlaylistSource {
+            id: 1,
+            name: "T".into(),
+            kind: crate::store::SourceKind::M3u,
+            location: "http://a/l.m3u".into(),
+            username: String::new(),
+            password: String::new(),
+            enabled: true,
+            epg: vec![],
+            catchup: crate::store::CatchupType::Auto,
+        });
+        app.s.settings.pin = "4321".into();
+        app.s.blocked.push(app.lib.channels[1].key.clone());
+        app.sync_sets();
+        (app, ctx)
+    }
+
+    #[test]
+    fn typing_a_locked_channel_number_opens_the_pin_pad() {
+        let (mut app, ctx) = app_with_numbers();
+        for d in [1, 2, 3, 4] {
+            app.nav.pending.push(Btn::Digit(d));
+        }
+        app.nav_step(&ctx);
+        assert!(app.num_entry.is_none());
+        assert!(matches!(app.pin, Some((PinAction::Play(1), _))));
+        assert!(app.playing.is_none());
+    }
+
+    #[test]
+    fn ten_digits_in_one_frame_tune_at_the_cap_and_start_over() {
+        let (mut app, ctx) = app_with_numbers();
+        for d in [1, 2, 3, 4, 9, 9, 9, 9, 9, 9] {
+            app.nav.pending.push(Btn::Digit(d));
+        }
+        app.nav_step(&ctx);
+        // 1234 tuned (PIN pad, it is locked); the PIN pad then swallows the rest.
+        assert!(matches!(app.pin, Some((PinAction::Play(1), _))));
+        assert!(app.num_entry.is_none());
+    }
+
+    #[test]
+    fn an_overlay_drops_a_half_typed_number() {
+        let (mut app, ctx) = app_with_numbers();
+        app.nav.pending.push(Btn::Digit(1));
+        app.nav_step(&ctx);
+        assert!(app.num_entry.is_some());
+        app.pin = Some((PinAction::Play(0), String::new()));
+        app.nav_step(&ctx);
+        assert!(app.num_entry.is_none());
+        assert!(!app.toasts.iter().any(|t| t.text.starts_with("Go to channel ")));
     }
 }
