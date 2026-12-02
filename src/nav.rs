@@ -8,6 +8,8 @@
 //! * Holding Back leaves the app (`AbstractActivityC2281.onKeyLongPress`, keycode 4).
 //! * Held Up/Down keep moving through lists (`AbstractC2928.m5554`, `getRepeatCount() > 0`).
 //! * Menu (82) / Settings (176) open options on key release (`ViewOnKeyListenerC2341`).
+//! * Digit keys (7-16) type a channel number on Live TV or while watching; it tunes after a
+//!   short pause, on OK, or at the fourth digit (see `NumEntry`).
 
 use crate::app::{App, Cat, Screen, NAV};
 use crate::model::Kind;
@@ -19,6 +21,38 @@ pub const LONG_PRESS_S: f64 = 0.5;
 pub const BACK_TWICE_S: f64 = 2.5;
 /// Two Back presses this close together leave from any screen (a double tap).
 pub const DOUBLE_TAP_S: f64 = 0.6;
+
+/// A typed channel number tunes after this long without another digit.
+pub const NUM_WAIT_S: f64 = 1.5;
+/// ... or straight away at this many digits.
+pub const NUM_MAX_DIGITS: u8 = 4;
+
+/// Channel number being typed with the remote's digit keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NumEntry {
+    pub value: u32,
+    pub digits: u8,
+    /// When the last digit was pressed.
+    pub last: f64,
+}
+
+impl NumEntry {
+    /// Add a digit to the number being typed (or start a new one).
+    pub fn push(prev: Option<NumEntry>, d: u8, now: f64) -> NumEntry {
+        let p = prev.unwrap_or(NumEntry { value: 0, digits: 0, last: now });
+        NumEntry { value: p.value * 10 + u32::from(d.min(9)), digits: p.digits + 1, last: now }
+    }
+
+    /// Ready to tune: enough digits, or the pause after the last one has passed.
+    pub fn due(&self, now: f64) -> bool {
+        self.digits >= NUM_MAX_DIGITS || now - self.last >= NUM_WAIT_S
+    }
+}
+
+/// First live channel with this number that is not hidden.
+pub fn channel_by_number(lib: &crate::model::Library, hidden: &std::collections::HashSet<String>, n: u32) -> Option<usize> {
+    lib.live.iter().copied().find(|&i| lib.channels[i].number == n && !hidden.contains(&lib.channels[i].key))
+}
 
 /// What a Back press does once overlays (the player, keyboard, menus) are closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +90,8 @@ pub enum Btn {
     Back,
     LongBack,
     PlayPause,
+    /// A digit key on the remote (0-9).
+    Digit(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -426,6 +462,14 @@ impl Nav {
                                 self.pending.push(Btn::PlayPause);
                             }
                         }
+                        Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9 => {
+                            if *pressed && !*repeat {
+                                self.active = true;
+                                // Key names are "0" to "9".
+                                let d = key.name().bytes().last().map_or(0, |b| b.saturating_sub(b'0'));
+                                self.pending.push(Btn::Digit(d));
+                            }
+                        }
                         _ => out.push(ev),
                     }
                 }
@@ -584,6 +628,25 @@ impl App {
                 crate::platform::leave_app();
                 continue;
             }
+            if let Btn::Digit(d) = b {
+                if self.osk.is_none() && self.menu.is_none() && self.pin.is_none() && self.numbers_allowed() {
+                    self.num_entry = Some(NumEntry::push(self.num_entry, d, now));
+                    let n = self.num_entry.map_or(0, |e| e.value);
+                    self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
+                    self.toasts.push(crate::app::Toast { text: format!("Go to channel {n}"), until: now + NUM_WAIT_S + 0.5, action: None });
+                }
+                continue;
+            }
+            // While a number is being typed, OK tunes it now and Back drops it.
+            if self.num_entry.is_some() && matches!(b, Btn::Ok | Btn::Back) {
+                if b == Btn::Ok {
+                    self.num_commit(now);
+                } else {
+                    self.num_entry = None;
+                    self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
+                }
+                continue;
+            }
             if self.osk.is_some() {
                 self.osk_btn(b);
                 continue;
@@ -601,6 +664,33 @@ impl App {
                 continue;
             }
             self.zone_btn(b, now, ctx);
+        }
+        match self.num_entry {
+            Some(e) if e.due(now) => self.num_commit(now),
+            Some(e) => ctx.request_repaint_after(std::time::Duration::from_secs_f64((e.last + NUM_WAIT_S - now).max(0.0))),
+            None => {}
+        }
+    }
+
+    /// Digit keys type a channel number on Live TV, and while watching a live channel full screen.
+    fn numbers_allowed(&self) -> bool {
+        match self.playing.as_ref() {
+            Some(p) => p.channel.is_some() && p.panes <= 1,
+            None => self.screen == Screen::Tv && !self.s.playlists.is_empty(),
+        }
+    }
+
+    /// Tune the typed channel number, or say there is no such channel.
+    fn num_commit(&mut self, now: f64) {
+        let Some(e) = self.num_entry.take() else { return };
+        self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
+        match channel_by_number(&self.lib, &self.hidden, e.value) {
+            Some(ci) => {
+                self.sel = Some(ci);
+                self.scroll_to_sel = true;
+                self.play(ci, now);
+            }
+            None => self.toast(format!("No channel {}", e.value), now),
         }
     }
 
@@ -1615,7 +1705,7 @@ pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, pass
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_step, Capture, ExitStep, Nav, BACK_TWICE_S, DOUBLE_TAP_S};
+    use super::{channel_by_number, exit_step, Btn, Capture, ExitStep, Nav, NumEntry, BACK_TWICE_S, DOUBLE_TAP_S, NUM_WAIT_S};
     use eframe::egui::{self, Event, Key};
 
     fn press(key: Key) -> Event {
@@ -1742,5 +1832,46 @@ mod tests {
         // A slower second press still walks back a step.
         let (step, last) = exit_step(false, 10.0, 11.0);
         assert_eq!((step, last), (ExitStep::Pass, 11.0));
+    }
+
+    #[test]
+    fn digit_keys_become_digit_buttons() {
+        let mut nav = Nav::default();
+        let mut raw = egui::RawInput { events: vec![press(Key::Num1), press(Key::Num0), press(Key::Num9)], ..Default::default() };
+        nav.capture(&mut raw, Capture::All, false, true, None);
+        assert_eq!(nav.pending, vec![Btn::Digit(1), Btn::Digit(0), Btn::Digit(9)]);
+        assert!(raw.events.is_empty());
+        // Typing in a text box: digits go to the text box.
+        let mut nav = Nav::default();
+        let mut raw = raw_press(Key::Num5);
+        nav.capture(&mut raw, Capture::Typing, false, false, None);
+        assert!(nav.pending.is_empty());
+        assert_eq!(raw.events.len(), 1);
+    }
+
+    #[test]
+    fn typed_number_tunes_after_a_pause_or_four_digits() {
+        let e = NumEntry::push(None, 1, 10.0);
+        let e = NumEntry::push(Some(e), 0, 10.5);
+        assert_eq!((e.value, e.digits), (10, 2));
+        assert!(!e.due(10.5 + NUM_WAIT_S - 0.1));
+        assert!(e.due(10.5 + NUM_WAIT_S));
+        let e = [2, 0, 2, 6].iter().fold(None, |e, d| Some(NumEntry::push(e, *d, 1.0))).unwrap();
+        assert_eq!(e.value, 2026);
+        assert!(e.due(1.0));
+    }
+
+    #[test]
+    fn number_finds_the_visible_channel() {
+        let text = "#EXTM3U\n#EXTINF:-1,One\nhttp://a/1.ts\n#EXTINF:-1 tvg-chno=\"7\",Seven\nhttp://a/7.ts\n#EXTINF:-1 tvg-chno=\"7\",Other seven\nhttp://b/7.ts\n";
+        let mut lib = crate::model::Library::default();
+        lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        lib.finish();
+        let mut hidden = std::collections::HashSet::new();
+        assert_eq!(channel_by_number(&lib, &hidden, 1).map(|i| lib.channels[i].name.as_str()), Some("One"));
+        assert_eq!(channel_by_number(&lib, &hidden, 7).map(|i| lib.channels[i].name.as_str()), Some("Seven"));
+        hidden.insert(lib.channels[1].key.clone());
+        assert_eq!(channel_by_number(&lib, &hidden, 7).map(|i| lib.channels[i].name.as_str()), Some("Other seven"));
+        assert_eq!(channel_by_number(&lib, &hidden, 99), None);
     }
 }

@@ -144,6 +144,8 @@ pub struct App {
     pub screen: Screen,
     pub cat: Cat,
     pub sel: Option<usize>,
+    /// Channel number being typed with the remote's digit keys.
+    pub num_entry: Option<crate::nav::NumEntry>,
     pub query: String,
     pub toasts: Vec<Toast>,
     /// Built-in player on screen (see player_ui.rs).
@@ -261,6 +263,7 @@ impl App {
             screen: Screen::Tv,
             cat: Cat::All,
             sel: None,
+            num_entry: None,
             query: String::new(),
             toasts: vec![],
             playing: None,
