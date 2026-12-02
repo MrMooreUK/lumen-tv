@@ -301,7 +301,8 @@ fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)]) -> Res
     serde_json::from_str(&body).map_err(|_| "The provider's series list could not be read.".to_string())
 }
 
-fn enc(s: &str) -> String {
+/// Percent-encodes a query value (everything but letters, digits and `-_.~`).
+pub(crate) fn enc(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
