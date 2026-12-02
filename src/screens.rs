@@ -1823,6 +1823,59 @@ fn remain(pos: u64, dur: u64) -> String {
     if left >= 3600 { format!("{}h {:02}m left", left / 3600, left / 60 % 60) } else { format!("{}m left", (left / 60).max(1)) }
 }
 
+/// Titles for the Movies / TV Shows grid: one per film, or one per show with its episodes,
+/// in genre `cat` (None = all) whose names contain `query`.
+fn vod_titles(lib: &crate::model::Library, kind: Kind, cat: Option<usize>, query: &str) -> Vec<(String, Vec<usize>)> {
+    let groups = if kind == Kind::Movie { &lib.movie_groups } else { &lib.series_groups };
+    let all = if kind == Kind::Movie { &lib.movies } else { &lib.series };
+    let src: &[usize] = match cat {
+        Some(g) if g < groups.len() => &groups[g].channels,
+        _ => all,
+    };
+    let q = query.to_lowercase();
+    let mut out: Vec<(String, Vec<usize>)> = vec![];
+    let mut idx: std::collections::HashMap<String, usize> = Default::default();
+    for &i in src {
+        let name = &lib.channels[i].name;
+        if !q.is_empty() && !name.to_lowercase().contains(&q) {
+            continue;
+        }
+        let title = if kind == Kind::Series { show_name(name) } else { name.clone() };
+        match idx.get(&title) {
+            Some(&k) if kind == Kind::Series => out[k].1.push(i),
+            _ => {
+                idx.insert(title.clone(), out.len());
+                out.push((title, vec![i]));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod vod_tests {
+    use super::vod_titles;
+
+    #[test]
+    fn vod_titles_group_episodes_and_filter() {
+        use crate::model::Kind;
+        let text = "#EXTM3U\n\
+#EXTINF:-1 group-title=\"Drama\",North S01E01\nhttp://s/series/u/p/1.mkv\n\
+#EXTINF:-1 group-title=\"Drama\",North S01E02\nhttp://s/series/u/p/2.mkv\n\
+#EXTINF:-1 group-title=\"Drama\",South S01E01\nhttp://s/series/u/p/3.mkv\n\
+#EXTINF:-1 group-title=\"Films\",Quiet Fields\nhttp://s/movie/u/p/9.mp4\n";
+        let mut lib = crate::model::Library::default();
+        lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        lib.finish();
+        let shows = vod_titles(&lib, Kind::Series, None, "");
+        let names: Vec<_> = shows.iter().map(|(n, e)| (n.as_str(), e.len())).collect();
+        assert_eq!(names, vec![("North", 2), ("South", 1)]);
+        assert_eq!(vod_titles(&lib, Kind::Series, None, "sou").len(), 1);
+        assert_eq!(vod_titles(&lib, Kind::Movie, None, "").len(), 1);
+        assert!(vod_titles(&lib, Kind::Movie, None, "north").is_empty());
+    }
+}
+
 /// "Show Name S01 E02" -> "Show Name".
 pub fn show_name(name: &str) -> String {
     crate::model::show_name(name)
@@ -1954,38 +2007,9 @@ fn action_row(ui: &mut egui::Ui, t: &theme::Ui, area: Rect, labels: &[(String, b
     clicked
 }
 
-/// Titles for the Movies / TV Shows grid: one per film, or one per show with its episodes,
-/// in genre `cat` (None = all) whose names contain `query`.
-fn vod_titles(lib: &crate::model::Library, kind: Kind, cat: Option<usize>, query: &str) -> Vec<(String, Vec<usize>)> {
-    let groups = if kind == Kind::Movie { &lib.movie_groups } else { &lib.series_groups };
-    let all = if kind == Kind::Movie { &lib.movies } else { &lib.series };
-    let src: &[usize] = match cat {
-        Some(g) if g < groups.len() => &groups[g].channels,
-        _ => all,
-    };
-    let q = query.to_lowercase();
-    let mut out: Vec<(String, Vec<usize>)> = vec![];
-    let mut idx: std::collections::HashMap<String, usize> = Default::default();
-    for &i in src {
-        let name = &lib.channels[i].name;
-        if !q.is_empty() && !name.to_lowercase().contains(&q) {
-            continue;
-        }
-        let title = if kind == Kind::Series { show_name(name) } else { name.clone() };
-        match idx.get(&title) {
-            Some(&k) if kind == Kind::Series => out[k].1.push(i),
-            _ => {
-                idx.insert(title.clone(), out.len());
-                out.push((title, vec![i]));
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label, vod_titles};
+    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label};
 
     #[test]
     fn clock_and_facts_skip_blanks() {
@@ -2005,24 +2029,5 @@ mod tests {
         assert_eq!(action_rows(&widths, 258.0), vec![vec![0, 1], vec![2]]);
         assert_eq!(action_rows(&widths, 700.0), vec![vec![0, 1, 2]]);
         assert!((action_block_height(&widths, 258.0) - (36.0 * 2.0 + 8.0)).abs() < 0.1);
-    }
-
-    #[test]
-    fn vod_titles_group_episodes_and_filter() {
-        use crate::model::Kind;
-        let text = "#EXTM3U\n\
-#EXTINF:-1 group-title=\"Drama\",North S01E01\nhttp://s/series/u/p/1.mkv\n\
-#EXTINF:-1 group-title=\"Drama\",North S01E02\nhttp://s/series/u/p/2.mkv\n\
-#EXTINF:-1 group-title=\"Drama\",South S01E01\nhttp://s/series/u/p/3.mkv\n\
-#EXTINF:-1 group-title=\"Films\",Quiet Fields\nhttp://s/movie/u/p/9.mp4\n";
-        let mut lib = crate::model::Library::default();
-        lib.channels = crate::m3u::parse(text, 1, 0).channels;
-        lib.finish();
-        let shows = vod_titles(&lib, Kind::Series, None, "");
-        let names: Vec<_> = shows.iter().map(|(n, e)| (n.as_str(), e.len())).collect();
-        assert_eq!(names, vec![("North", 2), ("South", 1)]);
-        assert_eq!(vod_titles(&lib, Kind::Series, None, "sou").len(), 1);
-        assert_eq!(vod_titles(&lib, Kind::Movie, None, "").len(), 1);
-        assert!(vod_titles(&lib, Kind::Movie, None, "north").is_empty());
     }
 }
