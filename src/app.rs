@@ -102,6 +102,19 @@ pub struct Playback {
     pub link_wait: bool,
     /// Portal or player error shown instead of the engine's card.
     pub fail: Option<String>,
+    /// Hold OK → Sound sync. Left / Right nudge this stream only.
+    pub syncing: bool,
+}
+
+/// Which pane is heard. Multi-view follows the focused picture; one picture is always slot 0.
+fn audible_slot(p: &Playback) -> usize {
+    if p.panes > 1 { p.pane.min(3) } else { 0 }
+}
+
+/// Channel index, whether this is multi-view, resume key and url. Enough to name the stream after `p` is dropped.
+fn playback_sync_inputs(p: &Playback, slot: usize) -> (Option<usize>, bool, String, String) {
+    let ci = if p.panes > 1 { p.pane_ch.get(slot).copied() } else { p.channel.or(p.item) };
+    (ci, p.panes > 1, p.resume_key.clone(), p.url.clone())
 }
 
 struct PortalLink {
@@ -534,6 +547,8 @@ impl App {
             p.item = Some(i);
             p.resume_key = c.key;
         }
+        // The channel key is stored after the player opens, so the offset has to be applied again.
+        self.apply_sync_offsets();
     }
 
     /// Play again from the beginning and forget the saved position.
@@ -600,6 +615,7 @@ impl App {
                 p.resume_key = p.url.clone();
             }
         }
+        self.apply_sync_offsets();
     }
 
     fn play_url_at(&mut self, url: &str, title: &str, ua: Option<String>, now: f64, start_ms: i64) {
@@ -629,6 +645,120 @@ impl App {
     pub(crate) fn push_audio_prefs(&self) {
         let s = &self.s.settings;
         crate::video::configure(s.audio_decoder as i32, s.audio_passthrough, s.audio_offset_ms as i32);
+        self.apply_sync_offsets();
+    }
+
+    /// Key this pane is remembered under: the channel, or the address for catch-up and recordings.
+    fn sync_key_for(&self, ci: Option<usize>, multi: bool, resume_key: &str, url: &str) -> String {
+        if let Some(ci) = ci {
+            if let Some(k) = self.lib.channels.get(ci).map(|c| c.key.clone()) {
+                if !k.is_empty() {
+                    return k;
+                }
+            }
+        }
+        if multi {
+            return String::new();
+        }
+        if !resume_key.is_empty() {
+            return resume_key.to_string();
+        }
+        url.to_string()
+    }
+
+    /// Offset in use on the picture that has the sound.
+    pub(crate) fn audible_sync_ms(&self) -> i64 {
+        let inputs = self.playing.as_ref().map(|p| {
+            let slot = audible_slot(p);
+            let (ci, multi, resume, url) = playback_sync_inputs(p, slot);
+            (slot, ci, multi, resume, url)
+        });
+        let Some((_, ci, multi, resume, url)) = inputs else {
+            return self.s.settings.audio_offset_ms;
+        };
+        let key = self.sync_key_for(ci, multi, &resume, &url);
+        store::stream_sync_ms(&self.s.sync, (!key.is_empty()).then_some(key.as_str()), self.s.settings.audio_offset_ms)
+    }
+
+    pub(crate) fn sound_sync_menu_label(&self) -> String {
+        format!("Sound sync · {}", store::sync_label(self.audible_sync_ms()))
+    }
+
+    /// Line for the adjust card, while Sound sync is open.
+    pub(crate) fn sync_card_line(&self) -> Option<String> {
+        if !self.playing.as_ref().is_some_and(|p| p.syncing) {
+            return None;
+        }
+        Some(self.sound_sync_menu_label())
+    }
+
+    /// Shown on the info banner when this stream has its own non-zero offset.
+    pub(crate) fn own_sync_note(&self) -> Option<String> {
+        let inputs = self.playing.as_ref().map(|p| {
+            let (ci, multi, resume, url) = playback_sync_inputs(p, audible_slot(p));
+            (ci, multi, resume, url)
+        });
+        let (ci, multi, resume, url) = inputs?;
+        let key = self.sync_key_for(ci, multi, &resume, &url);
+        let ms = self.s.sync.iter().find(|r| r.key == key)?.ms;
+        (ms != 0).then(|| store::sync_label(ms))
+    }
+
+    /// Push each visible pane's offset. Muted panes keep their own, so they are right when focused.
+    pub(crate) fn apply_sync_offsets(&self) {
+        let jobs: Vec<(usize, Option<usize>, bool, String, String)> = {
+            let Some(p) = self.playing.as_ref() else { return };
+            let n = if p.panes > 1 { (p.panes as usize).clamp(1, 4) } else { 1 };
+            (0..n)
+                .map(|slot| {
+                    let (ci, multi, resume, url) = playback_sync_inputs(p, slot);
+                    (slot, ci, multi, resume, url)
+                })
+                .collect()
+        };
+        let default_ms = self.s.settings.audio_offset_ms;
+        for (slot, ci, multi, resume, url) in jobs {
+            let key = self.sync_key_for(ci, multi, &resume, &url);
+            let ms = store::stream_sync_ms(&self.s.sync, (!key.is_empty()).then_some(key.as_str()), default_ms);
+            crate::video::set_offset(slot, ms as i32);
+        }
+    }
+
+    /// Left / Right while Sound sync is open. Writes an absolute offset for this stream.
+    pub(crate) fn nudge_playing_sync(&mut self, delta: i64) {
+        let inputs = self.playing.as_ref().map(|p| {
+            let slot = audible_slot(p);
+            let (ci, multi, resume, url) = playback_sync_inputs(p, slot);
+            (slot, ci, multi, resume, url)
+        });
+        let Some((slot, ci, multi, resume, url)) = inputs else { return };
+        let key = self.sync_key_for(ci, multi, &resume, &url);
+        if key.is_empty() {
+            return;
+        }
+        let cur = store::stream_sync_ms(&self.s.sync, Some(&key), self.s.settings.audio_offset_ms);
+        let ms = store::nudge_sync(cur, delta);
+        store::remember_sync(&mut self.s.sync, &key, ms);
+        self.dirty = true;
+        crate::video::set_offset(slot, ms as i32);
+    }
+
+    /// Down while Sound sync is open: this stream follows Settings again.
+    pub(crate) fn forget_playing_sync(&mut self, now: f64) {
+        let inputs = self.playing.as_ref().map(|p| {
+            let slot = audible_slot(p);
+            let (ci, multi, resume, url) = playback_sync_inputs(p, slot);
+            (slot, ci, multi, resume, url)
+        });
+        let Some((slot, ci, multi, resume, url)) = inputs else { return };
+        let key = self.sync_key_for(ci, multi, &resume, &url);
+        if !key.is_empty() {
+            store::forget_sync(&mut self.s.sync, &key);
+            self.dirty = true;
+        }
+        let ms = self.s.settings.audio_offset_ms.clamp(-store::SYNC_LIMIT_MS, store::SYNC_LIMIT_MS);
+        crate::video::set_offset(slot, ms as i32);
+        self.toast("This stream uses the default sync", now);
     }
 
     fn open_built_in(&mut self, url: &str, title: &str, ua: Option<String>, now: f64, start_ms: i64, slot: Option<usize>) {
@@ -659,6 +789,7 @@ impl App {
             pane_ch: vec![],
             link_wait: false,
             fail: None,
+            syncing: false,
         });
     }
 
@@ -707,6 +838,7 @@ impl App {
                 pane_ch: vec![],
                 link_wait: true,
                 fail: None,
+                syncing: false,
             });
         } else if let Some(p) = self.playing.as_mut() {
             p.title = title.to_string();
@@ -735,20 +867,24 @@ impl App {
             .lib
             .channels
             .iter()
-            .find(|c| c.playlist == playlist && c.kind == Kind::Series && crate::model::norm(&crate::model::show_name(&c.name)) == key.1)
-            .map(|c| c.url.clone())
-            .unwrap_or_default();
-        let Some(creds) = crate::xtream::creds(&pl, &sample) else {
+            .find(|c| c.playlist == playlist && c.kind == Kind::Series && crate::model::norm(&crate::model::show_name(&c.name)) == key.1);
+        let sample_url = sample.map(|c| c.url.clone()).unwrap_or_default();
+        let group = sample.map(|c| c.group.clone()).unwrap_or_default();
+        let Some(creds) = crate::xtream::creds(&pl, &sample_url) else {
             self.series_miss.insert(key);
             return;
         };
         let catalog = self.series_catalog.get(&playlist).cloned();
-        let ua = self.s.settings.user_agent.clone();
+        let ua = if !self.s.settings.user_agent.is_empty() {
+            self.s.settings.user_agent.clone()
+        } else {
+            sample.and_then(|c| c.user_agent.clone()).unwrap_or_default()
+        };
         let show = show.to_string();
         let (tx, rx) = channel();
         let ctx = self.ui_ctx.clone();
         std::thread::spawn(move || {
-            let out = crate::xtream::load_series(&creds, &ua, &show, catalog);
+            let out = crate::xtream::load_series(&creds, &ua, &show, &group, catalog);
             let _ = tx.send(out);
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
@@ -770,7 +906,9 @@ impl App {
         let ready = match job.rx.try_recv() {
             Ok(v) => Some(v),
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(crate::xtream::LoadOut { catalog: None, detail: None, missing: false }),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(crate::xtream::LoadOut { catalog: None, detail: None, missing: false, error: Some("The lookup stopped.".into()) })
+            }
         };
         let Some(ready) = ready else { return };
         let Some(job) = self.series_job.take() else { return };
@@ -781,11 +919,22 @@ impl App {
             self.apply_series(job.key.0, &job.key.1, &detail);
             self.series_info.insert(job.key, detail);
         } else {
+            let known = self.show_has_titles(job.key.0, &job.key.1);
             self.series_miss.insert(job.key);
-            if !ready.missing && self.shot.is_none() {
-                self.toast("Episode names could not be loaded", now);
+            if !ready.missing && !known && self.shot.is_none() {
+                let why = ready.error.unwrap_or_else(|| "The provider did not answer.".into());
+                self.toast(format!("Episode names could not be loaded. {why}"), now);
             }
         }
+    }
+
+    fn show_has_titles(&self, playlist: u64, show_key: &str) -> bool {
+        self.lib.channels.iter().any(|c| {
+            c.playlist == playlist
+                && c.kind == Kind::Series
+                && crate::model::norm(&crate::model::show_name(&c.name)) == show_key
+                && crate::model::episode_title_known(&crate::model::best_episode_title(&c.name, &c.tvg_name, &c.ep_title))
+        })
     }
 
     fn reapply_series(&mut self) {
@@ -793,6 +942,12 @@ impl App {
         for ((playlist, show), detail) in saved {
             self.apply_series(playlist, &show, &detail);
         }
+    }
+
+    fn same_stream_id(a: &str, b: &str) -> bool {
+        let ta = a.trim_start_matches('0');
+        let tb = b.trim_start_matches('0');
+        a == b || (!ta.is_empty() && ta == tb)
     }
 
     fn apply_series(&mut self, playlist: u64, show_key: &str, detail: &crate::xtream::SeriesDetail) {
@@ -805,7 +960,7 @@ impl App {
             }
             let sid = crate::xtream::stream_id(&c.url);
             let (mark, _) = crate::model::episode_label(&c.name);
-            let ep = detail.episodes.iter().find(|e| sid.as_ref().is_some_and(|id| id == &e.id)).or_else(|| {
+            let ep = detail.episodes.iter().find(|e| sid.as_ref().is_some_and(|id| Self::same_stream_id(id, &e.id))).or_else(|| {
                 if mark.season == 0 || mark.episode == 0 {
                     None
                 } else {
@@ -866,6 +1021,7 @@ impl App {
                 }
                 self.push_audio_prefs();
                 crate::video::open_slot(job.slot, &url, job.ua.as_deref(), job.start_ms);
+                self.apply_sync_offsets();
                 if job.slot == 0 {
                     if let Some(p) = self.playing.as_mut() {
                         p.url = url;
@@ -1022,6 +1178,7 @@ impl App {
             self.note_channel(ci);
         }
         crate::video::set_volume(slot, if slot == focus { 1.0 } else { 0.0 });
+        self.apply_sync_offsets();
     }
 
     /// 1 closes the extra pictures. 2 and 4 open live channels beside the one in focus.
@@ -1043,6 +1200,7 @@ impl App {
                 p.pane_ch.clear();
                 p.banner_until = until;
             }
+            self.apply_sync_offsets();
             return;
         }
         let cur = self.playing.as_ref().and_then(|p| p.pane_ch.get(p.pane).copied().or(p.channel));
@@ -1097,6 +1255,7 @@ impl App {
         for s in 0..count {
             crate::video::set_volume(s, if s == 0 { 1.0 } else { 0.0 });
         }
+        self.apply_sync_offsets();
     }
 
     pub(crate) fn focus_pane(&mut self, pane: usize) {
@@ -1111,6 +1270,7 @@ impl App {
         for s in 0..n {
             crate::video::set_volume(s, if s == pane { 1.0 } else { 0.0 });
         }
+        self.apply_sync_offsets();
     }
 
     /// Move the focused pane to another live channel, skipping ones already on screen.
@@ -1470,6 +1630,7 @@ impl App {
             }
             if active {
                 p.rect_filled(r, CornerRadius::same(12), t.sel_strong);
+                p.rect_filled(Rect::from_min_size(egui::pos2(r.left(), r.top() + 10.0), vec2(3.0, (r.height() - 20.0).max(8.0))), CornerRadius::same(2), t.p.accent_light);
             } else if resp.hovered() {
                 p.rect_filled(r, CornerRadius::same(12), t.hover);
             }
@@ -1501,7 +1662,7 @@ impl App {
         let mut moving = false;
         for (k, toast) in self.toasts.iter().enumerate().rev().take(3) {
             let w = 360.0;
-            let h = if toast.action.is_some() { 76.0 } else { 46.0 };
+            let h = if toast.action.is_some() { 88.0 } else { 46.0 };
             let id = egui::Id::unique(("toast_born", &toast.text, toast.until.to_bits()));
             let born = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
             let shot = self.shot.is_some();
@@ -1513,20 +1674,24 @@ impl App {
             egui::Area::new(egui::Id::unique(("toast", k))).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
                 ui.multiply_opacity(ease.min(leave));
                 let p = ui.painter();
-                p.rect_filled(r.translate(vec2(0.0, 4.0)), CornerRadius::same(12), alpha(Color32::BLACK, 90));
-                p.rect_filled(r, CornerRadius::same(12), theme::mix(t.panel, t.p.bg, 0.4));
-                p.rect_stroke(r, CornerRadius::same(12), egui::Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
-                p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 10.0), vec2(3.0, h - 20.0)), CornerRadius::same(2), t.p.accent);
+                p.rect_filled(r.translate(vec2(0.0, 4.0)), CornerRadius::same(theme::RADIUS_CARD), alpha(Color32::BLACK, 90));
+                widgets::status_card(&p, r, &t);
                 let g = widgets::fit_rows(p, &toast.text, t.font(13.0), t.text, w - 32.0, 2);
                 p.galley(r.min + vec2(16.0, 13.0), g, t.text);
                 if let Some(key) = &toast.action {
-                    let br = Rect::from_min_size(egui::pos2(r.left() + 14.0, r.bottom() - 36.0), vec2(90.0, 26.0));
-                    if ui.put(br, egui::Button::new("Watch").fill(t.p.accent)).clicked() {
+                    let watch = egui::Button::new(egui::RichText::new("Watch").color(Color32::WHITE).strong())
+                        .fill(t.p.accent)
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL));
+                    let dismiss = egui::Button::new(egui::RichText::new("Dismiss").color(t.text))
+                        .fill(alpha(Color32::WHITE, 16))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL));
+                    let br = Rect::from_min_size(egui::pos2(r.left() + 16.0, r.bottom() - 42.0), vec2(96.0, 30.0));
+                    if ui.put(br, watch).clicked() {
                         act = Some(key.clone());
                         close = Some(k);
                     }
-                    let br2 = Rect::from_min_size(egui::pos2(r.left() + 112.0, r.bottom() - 36.0), vec2(90.0, 26.0));
-                    if ui.put(br2, egui::Button::new("Dismiss")).clicked() {
+                    let br2 = Rect::from_min_size(egui::pos2(r.left() + 120.0, r.bottom() - 42.0), vec2(96.0, 30.0));
+                    if ui.put(br2, dismiss).clicked() {
                         close = Some(k);
                     }
                 }

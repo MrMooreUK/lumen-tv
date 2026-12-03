@@ -17,36 +17,73 @@ pub const GUIDE_NUMBER_MIN_W: f32 = 30.0; // layout res/2egdl6ep.xml
 pub const GUIDE_DIVIDER: f32 = 1.0; // dimen 0x7f070099
 pub const GUIDE_HALF_HOUR_W: f32 = 230.0; // estimated (guide grid code is encrypted)
 
+/// Guide toolbar, remote order. Index 0 is the category chips. Drawn right to left so
+/// index 1 sits on the left of the cluster and Right walks toward Later.
+pub const GUIDE_TIME: [(usize, &str); 4] = [(1, "Next day"), (2, "Earlier"), (3, "Now"), (4, "Later")];
+
 pub fn card(p: &egui::Painter, r: Rect, t: &theme::Ui) {
-    p.rect_filled(r, CornerRadius::same(16), alpha(t.card, 200));
-    p.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.0, t.line), StrokeKind::Inside);
+    let rad = CornerRadius::same(theme::RADIUS_CARD);
+    p.rect_filled(r, rad, alpha(t.card, 200));
+    p.rect_stroke(r, rad, Stroke::new(1.0, t.line), StrokeKind::Inside);
 }
 
 pub fn accent_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(t.p.accent).min_size(vec2(96.0, 34.0)))
+    ui.add(
+        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
+            .fill(t.p.accent)
+            .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+            .min_size(vec2(96.0, theme::CONTROL_H)),
+    )
 }
 
-pub fn soft_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(text).min_size(vec2(0.0, 34.0)))
+pub fn soft_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).color(t.text))
+            .fill(alpha(Color32::WHITE, 16))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+            .stroke(Stroke::new(1.0, t.line))
+            .min_size(vec2(0.0, theme::CONTROL_H)),
+    )
 }
 
 pub fn section_label(ui: &mut egui::Ui, t: &theme::Ui, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).size(11.0 * t.scale).color(t.faint).strong());
 }
 
+/// Centred explanation. No button: the next step lives on another screen.
+pub fn empty_state(ui: &mut egui::Ui, t: &theme::Ui, icon: Icon, title: &str, hint: &str) {
+    ui.add_space(36.0);
+    ui.vertical_centered(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
+        widgets::icon(ui.painter(), r.center(), 28.0, icon, t.dim);
+        ui.add_space(theme::SPACE_XS);
+        ui.label(RichText::new(title).size(17.0 * t.scale).color(t.text));
+        ui.add_space(4.0);
+        ui.label(RichText::new(hint).color(t.dim));
+    });
+}
+
 impl App {
-    /// Screen title + subtitle; returns the body rect below it.
+    /// Screen title, then the meta line under it. Returns the body rect below both.
     pub fn header(&self, ui: &mut egui::Ui, area: Rect, title: &str, sub: &str) -> Rect {
         let t = self.t;
         let p = ui.painter();
-        p.text(area.left_top() + vec2(2.0, 4.0), Align2::LEFT_TOP, title, t.font(26.0), t.text);
-        let tw = p.layout_no_wrap(title.to_string(), t.font(26.0), t.text).size().x;
-        p.text(pos2(area.left() + tw + 16.0, area.top() + 16.0), Align2::LEFT_TOP, sub, t.font(13.0), t.faint);
+        let reserve = if self.loading.is_some() { 220.0 } else { 0.0 };
+        let title_w = (area.width() - reserve - 8.0).max(40.0);
+        let g = widgets::fit(p, title, t.font(26.0), t.text, title_w);
+        p.galley(area.left_top() + vec2(2.0, 0.0), g.clone(), t.text);
+        let mut bottom = area.top() + g.size().y;
+        if !sub.is_empty() {
+            let sub_w = (area.width() - 8.0).max(40.0);
+            let gs = widgets::fit(p, sub, t.font(13.0), t.dim, sub_w);
+            p.galley(pos2(area.left() + 2.0, bottom + 4.0), gs.clone(), t.dim);
+            bottom += 4.0 + gs.size().y;
+        }
         if let Some(l) = &self.loading {
             let g = p.layout_no_wrap(l.clone(), t.font(12.0), t.text);
             let w = g.size().x + 40.0;
-            let r = Rect::from_min_size(pos2(area.right() - w, area.top() + 6.0), vec2(w, 28.0));
-            p.rect_filled(r, CornerRadius::same(14), t.sel);
+            let r = Rect::from_min_size(pos2(area.right() - w, area.top() + 2.0), vec2(w, 28.0));
+            p.rect_filled(r, CornerRadius::same(theme::RADIUS_CONTROL), t.sel);
             let tt = ui.input(|i| i.time) as f32;
             let c = pos2(r.left() + 16.0, r.center().y);
             for k in 0..3 {
@@ -55,7 +92,7 @@ impl App {
             }
             p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, t.text);
         }
-        Rect::from_min_max(pos2(area.left(), area.top() + 54.0), area.max)
+        Rect::from_min_max(pos2(area.left(), bottom + theme::SPACE_SM), area.max)
     }
 
     // ------------------------------------------------------------------ TV
@@ -158,13 +195,8 @@ impl App {
             });
             if list.is_empty() {
                 let (head, hint) = empty_list_text(self.cat, self.loading.as_deref(), &self.errors, self.lib.live.is_empty());
-                ui.add_space(40.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(head).size(16.0).color(t.dim));
-                    if !hint.is_empty() {
-                        ui.label(RichText::new(hint).color(t.faint));
-                    }
-                });
+                let icon = if self.cat == Cat::Favorites { Icon::Star } else { Icon::Tv };
+                empty_state(ui, &t, icon, &head, &hint);
                 return;
             }
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -368,7 +400,7 @@ impl App {
                 labels.push("From start");
             }
             for (k, l) in labels.iter().enumerate() {
-                let r = if k == 0 { accent_button(ui, &t, l) } else { soft_button(ui, l) };
+                let r = if k == 0 { accent_button(ui, &t, l) } else { soft_button(ui, &t, l) };
                 if ring && az && self.nav.idx == k {
                     widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
                 }
@@ -452,9 +484,9 @@ impl App {
         let pps = GUIDE_HALF_HOUR_W / 1800.0;
 
         // Toolbar: categories + time navigation.
-        let bar = Rect::from_min_size(body.min, vec2(body.width(), 36.0));
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), theme::CONTROL_H + 4.0));
         // Time navigation sits at the right; the category chips scroll in whatever width is left.
-        // Remote: Right past the last category reaches these (1 Tomorrow, 2 Earlier, 3 Now, 4 Later).
+        // Remote: Right past the last category reaches these (1 Next day, 2 Earlier, 3 Now, 4 Later).
         let btn_focus = if self.nav.zone == Zone::GuideCats { self.nav.idx } else { 0 };
         let fired = match self.nav.fire {
             Some((Zone::GuideCats, k)) => k,
@@ -462,13 +494,13 @@ impl App {
         };
         let nav_used = ui
             .scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                // Drawn right to left: Later, Now, Earlier, Tomorrow.
-                for (k, label, w) in [(4usize, "Later", 34.0), (3, "Now", 56.0), (2, "Earlier", 34.0), (1, "Tomorrow", 0.0)] {
-                    let r = ui.add(egui::Button::new(label).min_size(vec2(w, 30.0)));
-                    if btn_focus == k {
-                        widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+                // Right-to-left so the first remote stop (Next day) sits on the left.
+                for (k, label) in GUIDE_TIME.iter().rev() {
+                    let r = soft_button(ui, &t, label);
+                    if btn_focus == *k {
+                        widgets::focus_ring(ui.painter(), r.rect, theme::RADIUS_CONTROL as f32, &t);
                     }
-                    if r.clicked() || fired == k {
+                    if r.clicked() || fired == *k {
                         match k {
                             4 => self.guide_t0 += 3600,
                             3 => self.guide_t0 = self.now - self.now.rem_euclid(1800),
@@ -575,7 +607,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rows), |ui| {
             if list.is_empty() {
                 ui.add_space(40.0);
-                ui.vertical_centered(|ui| ui.label(RichText::new("No channels").color(t.dim)));
+                empty_state(ui, &t, Icon::Guide, "No channels", "Channels appear here once a playlist has loaded.");
                 return;
             }
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -755,8 +787,8 @@ impl App {
             }
         });
         // Actions on the right.
-        let br = Rect::from_min_max(pos2(full.right() - 320.0, full.bottom() - 36.0), full.max);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        let br = Rect::from_min_max(pos2(full.right() - 420.0, full.bottom() - theme::CONTROL_H), full.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
             let Some(pg) = pg else {
                 if accent_button(ui, &t, "Watch").clicked() {
                     self.play(ci, now);
@@ -776,17 +808,17 @@ impl App {
                 if accent_button(ui, &t, if on { "Delete reminder" } else { "Remind me" }).clicked() {
                     self.remind(ci, pg.start, pg.stop, &pg.title, now);
                 }
-                if soft_button(ui, "Record").clicked() {
+                if soft_button(ui, &t, "Record").clicked() {
                     self.schedule_recording(ci, pg.start, pg.stop, &pg.title, now);
                 }
             } else {
                 if accent_button(ui, &t, "Watch").clicked() {
                     self.play(ci, now);
                 }
-                if soft_button(ui, "Record").clicked() {
+                if soft_button(ui, &t, "Record").clicked() {
                     self.schedule_recording(ci, self.now, pg.stop, &pg.title, now);
                 }
-                if c.catchup.is_some() && soft_button(ui, "From start").clicked() {
+                if c.catchup.is_some() && soft_button(ui, &t, "From start").clicked() {
                     if let Some(u) = m3u::catchup_url(&c, pg.start, pg.stop, self.now) {
                         self.play_url(&u, &format!("{} – {}", c.name, pg.title), c.user_agent.clone(), now);
                     }
@@ -913,11 +945,13 @@ impl App {
         let follow = std::mem::take(&mut self.nav.list_scroll) && gz;
         ui.scope_builder(egui::UiBuilder::new().max_rect(lr), |ui| {
             if items.is_empty() {
-                ui.add_space(60.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(if kind == Kind::Movie { "No movies" } else { "No TV shows" }).size(16.0).color(t.dim));
-                    ui.label(RichText::new("Movies and shows appear here when your playlist includes them.").color(t.faint));
-                });
+                empty_state(
+                    ui,
+                    &t,
+                    if kind == Kind::Movie { Icon::Movie } else { Icon::Shows },
+                    if kind == Kind::Movie { "No movies" } else { "No TV shows" },
+                    "Movies and shows appear here when your playlist includes them.",
+                );
                 return;
             }
             ui.spacing_mut().item_spacing.y = gap;
@@ -984,10 +1018,8 @@ impl App {
         });
         if let Some(c) = clicked {
             self.vod_sel = Some(c);
-            if self.nav.fire.is_some() {
-                self.nav.zone = Zone::VodDetail;
-                self.nav.idx = 0;
-            }
+            self.nav.zone = Zone::VodDetail;
+            self.nav.idx = 0;
         }
         if let Some(c) = menu_for {
             self.vod_item_menu(c);
@@ -1126,7 +1158,8 @@ impl App {
         let season_i = self.vod_season.min(seasons.len().saturating_sub(1));
         self.vod_season = season_i;
         let season_eps = seasons.get(season_i).map(|(_, e)| e.clone()).unwrap_or_default();
-        let buttons = if resume.is_some() { 5 } else { 4 };
+        // Play, and From start when there is a saved place. List, later and watched are on Hold OK.
+        let buttons = if resume.is_some() { 2 } else { 1 };
         self.nav.detail_from = buttons;
         self.nav.seasons = seasons.len();
         self.nav.counts[3] = buttons + season_eps.len();
@@ -1144,7 +1177,7 @@ impl App {
         let hue = self.lib.channels[eps[0]].hue;
         widgets::poster(&p, poster, self.art.get_fade(logo.as_deref(), crate::art::FADE_DETAIL_S), hue, &initials(&show), 36.0, 14);
         let x = poster.right() + 22.0;
-        let text_w = (body.right() - x - 80.0).max(40.0);
+        let text_w = (body.right() - x - 16.0).max(40.0);
         let g = widgets::fit(&p, &show, t.font(26.0), t.text, text_w);
         let mut y = body.top() + 6.0;
         let gh = g.size().y;
@@ -1196,10 +1229,9 @@ impl App {
         }
         if let Some(i) = resume {
             if let Some(pr) = self.s.progress.iter().find(|pr| self.lib.channels.get(i).is_some_and(|c| c.key == pr.key)).cloned() {
-                let (mark, mut lab) = crate::model::episode_label(&self.lib.channels[i].name);
-                if let Some(title) = self.lib.channels.get(i).map(|c| c.ep_title.clone()).filter(|s| !s.is_empty()) {
-                    lab = title;
-                }
+                let c = &self.lib.channels[i];
+                let (mark, _) = crate::model::episode_label(&c.name);
+                let lab = crate::model::best_episode_title(&c.name, &c.tvg_name, &c.ep_title);
                 let line = if mark.season > 0 { format!("S{} E{}   {}", mark.season, mark.episode, lab) } else { lab };
                 let gl = widgets::fit(&p, &line, t.font(13.0), t.text, (body.right() - x - 140.0).max(40.0));
                 let lh = gl.size().y;
@@ -1210,13 +1242,6 @@ impl App {
                 p.text(pos2(x, y), Align2::LEFT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.faint);
                 y += 18.0;
             }
-        }
-        let close = Rect::from_min_size(pos2(body.right() - 64.0, body.top() + 4.0), vec2(60.0, 26.0));
-        let close_r = ui.interact(close, ui.scope_id().with(("series_close", &show)), Sense::click());
-        p.text(close.center(), Align2::CENTER_CENTER, "Close", t.font(13.0), if close_r.hovered() { t.text } else { t.dim });
-        if close_r.clicked() {
-            self.vod_sel = None;
-            self.nav.zone = Zone::VodGrid;
         }
         y += 10.0;
         let mut act: Option<usize> = fire.filter(|k| *k < buttons);
@@ -1229,15 +1254,10 @@ impl App {
         };
         let mark_i = if idx >= buttons { season_eps.get(idx - buttons).copied().unwrap_or(rep) } else { rep };
         self.vod_row = Some(mark_i);
-        let in_list = self.lib.channels.get(rep).is_some_and(|c| self.s.my_list.contains(&c.key));
-        let later = self.lib.channels.get(rep).is_some_and(|c| self.s.watch_later.contains(&c.key));
-        let later_label = if later { "In Watch later" } else { "Watch later" };
-        let seen = self.lib.channels.get(mark_i).is_some_and(|c| self.s.watched.contains(&c.key));
-        let seen_label = if seen { "Mark unwatched" } else { "Mark watched" };
         let labels: Vec<(String, bool)> = if resume.is_some() {
-            vec![(play_label, true), ("From start".into(), false), (if in_list { "In My list" } else { "Add to My list" }.into(), false), (later_label.into(), false), (seen_label.into(), false)]
+            vec![(play_label, true), ("From start".into(), false)]
         } else {
-            vec![(play_label, true), (if in_list { "In My list" } else { "Add to My list" }.into(), false), (later_label.into(), false), (seen_label.into(), false)]
+            vec![(play_label, true)]
         };
         let btn_w = (body.right() - x - 8.0).max(88.0);
         let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
@@ -1250,63 +1270,81 @@ impl App {
         match act {
             Some(0) => self.play(resume.unwrap_or(season_eps.first().copied().unwrap_or(eps[0])), now),
             Some(1) if resume.is_some() => self.play_from_start(resume.unwrap(), now),
-            Some(k) if k + 3 == buttons => {
-                if let Some(c) = self.lib.channels.get(rep) {
-                    let key = c.key.clone();
-                    let added = App::toggle_in(&mut self.s.my_list, &key);
-                    self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
-                    self.mark();
-                }
-            }
-            Some(k) if k + 2 == buttons => self.toggle_later(rep, now),
-            Some(k) if k + 1 == buttons => self.set_watched(mark_i, !seen, now),
             _ => {}
         }
         let chip_y = poster.bottom().max(btn_r.bottom()) + 12.0;
-        let mut chip_x = body.left();
+        let labels: Vec<String> = seasons.iter().map(|(n, es)| season_chip_label(*n, es.len())).collect();
+        let widths: Vec<f32> = labels
+            .iter()
+            .map(|label| p.layout_no_wrap(label.clone(), t.font(13.0), Color32::WHITE).size().x + 22.0)
+            .collect();
+        let xs = chip_run(&widths, theme::SPACE_XS);
+        let content_w = xs.last().zip(widths.last()).map(|(x, w)| x + w).unwrap_or(0.0);
         let mut season_click: Option<usize> = None;
-        for (i, (n, es)) in seasons.iter().enumerate() {
-            let label = if *n == 0 { format!("Other  ·  {}", es.len()) } else { format!("Season {n}  ·  {}", es.len()) };
-            let g = p.layout_no_wrap(label, t.font(13.0), if i == season_i { Color32::WHITE } else { t.dim });
-            let cr = Rect::from_min_size(pos2(chip_x, chip_y), g.size() + vec2(22.0, 12.0));
-            if cr.right() > body.right() {
-                break;
+        let strip = Rect::from_min_size(pos2(body.left(), chip_y), vec2(body.width(), theme::CONTROL_H));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| {
+            let mut sa = egui::ScrollArea::horizontal()
+                .id_salt(("seasons", &show))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, false]);
+            if ring && idx >= buttons {
+                if let Some(&x) = xs.get(season_i) {
+                    sa = sa.horizontal_scroll_offset((x - theme::SPACE_LG).max(0.0));
+                }
             }
-            p.rect_filled(cr, CornerRadius::same(14), if i == season_i { t.sel_strong } else { alpha(Color32::WHITE, 14) });
-            p.galley(cr.min + vec2(11.0, 6.0), g, if i == season_i { Color32::WHITE } else { t.dim });
-            if ring && i == season_i && idx >= buttons {
-                widgets::focus_ring(&p, cr, 14.0, &t);
-            }
-            let resp = ui.interact(cr, ui.scope_id().with(("season", &show, i)), Sense::click());
-            if resp.clicked() {
-                season_click = Some(i);
-            }
-            chip_x = cr.right() + 8.0;
-        }
+            sa.show(ui, |ui| {
+                let (band, _) = ui.allocate_exact_size(vec2(content_w.max(1.0), theme::CONTROL_H), Sense::hover());
+                let p = ui.painter();
+                for (i, label) in labels.iter().enumerate() {
+                    let cr = Rect::from_min_size(pos2(band.left() + xs[i], band.top()), vec2(widths[i], theme::CONTROL_H));
+                    let on = i == season_i;
+                    p.rect_filled(cr, CornerRadius::same(theme::RADIUS_CONTROL), if on { t.sel_strong } else { alpha(Color32::WHITE, 14) });
+                    p.text(cr.center(), Align2::CENTER_CENTER, label, t.font(13.0), if on { Color32::WHITE } else { t.dim });
+                    if ring && on && idx >= buttons {
+                        widgets::focus_ring(p, cr, theme::RADIUS_CONTROL as f32, &t);
+                    }
+                    let resp = ui.interact(cr, ui.scope_id().with(("season", &show, i)), Sense::click());
+                    if resp.clicked() {
+                        season_click = Some(i);
+                    }
+                }
+            });
+        });
         if let Some(i) = season_click {
             self.vod_season = i;
             self.nav.idx = buttons;
             self.nav.list_scroll = true;
         }
-        let list = Rect::from_min_max(pos2(body.left(), chip_y + 40.0), body.max);
+        let has_plot = season_eps.iter().any(|&e| {
+            let plot = &self.lib.channels[e].plot;
+            !plot.is_empty() && plot != &overview
+        });
+        let has_prog = season_eps.iter().any(|&e| {
+            let key = &self.lib.channels[e].key;
+            self.s.progress.iter().any(|pr| pr.key == *key)
+        });
+        // A number with no description is one line. A 78pt row left a blank slab, so a season
+        // of six only showed two. The card stops at the last episode when they all fit.
+        let tall = has_plot || has_prog;
+        let row_h = if tall { 88.0 } else { 52.0 };
+        let gap = 6.0;
+        let n = season_eps.len() as f32;
+        let content_h = if n == 0.0 { 72.0 } else { 24.0 + n * row_h + (n - 1.0) * gap };
+        let list_top = chip_y + 40.0;
+        let list = Rect::from_min_max(pos2(body.left(), list_top), pos2(body.right(), (list_top + content_h).min(body.bottom())));
         card(&p, list, &t);
         let mut play_ep: Option<usize> = fire.filter(|k| *k >= buttons).and_then(|k| season_eps.get(k - buttons).copied());
         let here = ring && idx >= buttons;
         let follow = std::mem::take(&mut self.nav.list_scroll) && here;
         let list_vis = self.nav.list_vis.clone();
-        let has_plot = season_eps.iter().any(|&e| {
-            let plot = &self.lib.channels[e].plot;
-            !plot.is_empty() && plot != &overview
-        });
-        let row_h = if has_plot { 104.0 } else { 78.0 };
         ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink(12.0)), |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.spacing_mut().item_spacing.y = gap;
             let mut sa = egui::ScrollArea::vertical()
                 .id_salt(("serieseps", &show, season_i))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false]);
             if follow {
-                if let Some(o) = crate::nav::follow_offset(idx - buttons, row_h + 8.0, &list_vis, ui.available_height()) {
+                if let Some(o) = crate::nav::follow_offset(idx - buttons, row_h + gap, &list_vis, ui.available_height()) {
                     sa = sa.vertical_scroll_offset(o);
                 }
             }
@@ -1320,40 +1358,39 @@ impl App {
                         widgets::focus_ring(ui.painter(), r, 12.0, &t);
                     }
                     let name = self.lib.channels[e].name.clone();
+                    let tvg = self.lib.channels[e].tvg_name.clone();
                     let key = self.lib.channels[e].key.clone();
                     let ep_title = self.lib.channels[e].ep_title.clone();
                     let plot = self.lib.channels[e].plot.clone();
-                    let (mark, parsed) = crate::model::episode_label(&name);
-                    let label = if ep_title.is_empty() { parsed } else { ep_title };
+                    let (mark, _) = crate::model::episode_label(&name);
+                    let label = crate::model::best_episode_title(&name, &tvg, &ep_title);
                     let plot = if plot == overview { String::new() } else { plot };
                     let seen_ep = self.s.watched.contains(&key);
                     let prog = self.s.progress.iter().find(|pr| pr.key == key).cloned();
                     let p = ui.painter();
-                    let badge = Rect::from_min_size(r.min + vec2(8.0, 10.0), vec2(64.0, 58.0));
+                    let badge_h = (r.height() - 12.0).min(48.0);
+                    let badge_w = if badge_h < 46.0 { 52.0 } else { 60.0 };
+                    let badge = Rect::from_center_size(pos2(r.left() + 8.0 + badge_w / 2.0, r.center().y), vec2(badge_w, badge_h));
                     p.rect_filled(badge, CornerRadius::same(10), if focused { t.p.accent } else { alpha(t.p.accent, 46) });
                     let code = if mark.season > 0 { format!("S{:02}", mark.season) } else { "EP".into() };
                     let num = if mark.episode > 0 { format!("E{:02}", mark.episode) } else { format!("{:02}", k + 1) };
-                    p.text(pos2(badge.center().x, badge.top() + 16.0), Align2::CENTER_CENTER, code, t.font(11.0), alpha(Color32::WHITE, 210));
-                    p.text(pos2(badge.center().x, badge.top() + 38.0), Align2::CENTER_CENTER, num, t.font(16.0), Color32::WHITE);
-                    let tw = r.width() - 200.0;
+                    p.text(pos2(badge.center().x, badge.center().y - 9.0), Align2::CENTER_CENTER, code, t.font(11.0), alpha(Color32::WHITE, 210));
+                    p.text(pos2(badge.center().x, badge.center().y + 9.0), Align2::CENTER_CENTER, num, t.font(if badge_h < 46.0 { 14.0 } else { 16.0 }), Color32::WHITE);
+                    let text_x = badge.right() + 12.0;
+                    let tw = (r.right() - text_x - 96.0).max(40.0);
                     let g = widgets::fit(p, &label, t.font(16.0), t.text, tw);
-                    p.galley(r.min + vec2(84.0, 12.0), g, t.text);
+                    let title_h = g.size().y;
+                    let title_y = if plot.is_empty() { r.center().y - title_h / 2.0 } else { r.top() + 8.0 };
+                    p.galley(pos2(text_x, title_y), g, t.text);
                     if !plot.is_empty() {
                         let gp = widgets::fit_rows(p, &plot, t.font(12.5), t.dim, tw, 2);
-                        p.galley(r.min + vec2(84.0, 34.0), gp, t.dim);
+                        p.galley(pos2(text_x, title_y + title_h + 2.0), gp, t.dim);
                     }
                     if let Some(pr) = &prog {
-                        p.text(pos2(r.right() - 16.0, r.top() + 14.0), Align2::RIGHT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.p.accent_light);
-                        let py = if has_plot { r.bottom() - 14.0 } else { r.top() + 48.0 };
-                        widgets::progress(p, Rect::from_min_size(pos2(r.left() + 84.0, py), vec2(r.width() - 110.0, 5.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
-                    } else {
-                        p.text(
-                            pos2(r.right() - 16.0, r.center().y),
-                            Align2::RIGHT_CENTER,
-                            if seen_ep { "Watched" } else { "Play" },
-                            t.font(12.5),
-                            if seen_ep { t.p.accent_light } else { t.faint },
-                        );
+                        p.text(pos2(r.right() - 16.0, r.top() + 8.0), Align2::RIGHT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.p.accent_light);
+                        widgets::progress(p, Rect::from_min_size(pos2(text_x, r.bottom() - 12.0), vec2(r.right() - text_x - 16.0, 4.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
+                    } else if seen_ep {
+                        p.text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, "Watched", t.font(12.5), t.p.accent_light);
                     }
                     if resp.clicked() {
                         play_ep = Some(e);
@@ -1374,13 +1411,6 @@ impl App {
         let t = self.t;
         let c = self.lib.channels[ci].clone();
         let title = if kind == Kind::Series { show_name(&c.name) } else { c.name.clone() };
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.add(egui::Button::new("Close").min_size(vec2(28.0, 28.0))).clicked() {
-                    self.vod_sel = None;
-                }
-            });
-        });
         let w = ui.available_width();
         let saved = self.s.progress.iter().find(|p| p.key == c.key).cloned();
         let tags = crate::model::genres(kind, &c.group).join(" · ");
@@ -1389,7 +1419,7 @@ impl App {
             parts.push(format!("{} episode{}", eps.len(), if eps.len() == 1 { "" } else { "s" }));
         }
         let facts = join_facts(&parts);
-        // Remote order: Resume or Play, From start when there is a saved place, My list, Watch later, Mark watched, then episodes.
+        // Play, and From start when there is a saved place. List, later and watched are on Hold OK.
         let ring = self.nav.show_focus() && self.nav.zone == Zone::VodDetail;
         let fire = match self.nav.fire {
             Some((Zone::VodDetail, k)) => Some(k),
@@ -1397,21 +1427,16 @@ impl App {
         };
         let show_eps = kind == Kind::Series && eps.len() > 1;
         let resume = saved.is_some();
-        let nbtn = if resume { 5 } else { 4 };
+        let nbtn = if resume { 2 } else { 1 };
         self.nav.detail_from = 0;
         self.nav.seasons = 0;
         self.nav.counts[3] = nbtn + if show_eps { eps.len() } else { 0 };
         let idx = self.nav.idx;
         let mut hit = fire.filter(|k| *k < nbtn);
-        let inlist = self.s.my_list.contains(&c.key);
-        let later = self.s.watch_later.contains(&c.key);
-        let later_label = if later { "In Watch later" } else { "Watch later" };
-        let seen = self.s.watched.contains(&c.key);
-        let seen_label = if seen { "Mark unwatched" } else { "Mark watched" };
         let labels: Vec<(String, bool)> = if resume {
-            vec![("Resume".into(), true), ("From start".into(), false), ((if inlist { "In My list" } else { "Add to My list" }).into(), false), (later_label.into(), false), (seen_label.into(), false)]
+            vec![("Resume".into(), true), ("From start".into(), false)]
         } else {
-            vec![("Play".into(), true), ((if inlist { "In My list" } else { "Add to My list" }).into(), false), (later_label.into(), false), (seen_label.into(), false)]
+            vec![("Play".into(), true)]
         };
         let p = ui.painter().clone();
         let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
@@ -1457,13 +1482,6 @@ impl App {
         match hit {
             Some(0) => self.play(ci, now),
             Some(1) if resume => self.play_from_start(ci, now),
-            Some(k) if k + 3 == nbtn => {
-                let added = App::toggle_in(&mut self.s.my_list, &c.key);
-                self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
-                self.dirty = true;
-            }
-            Some(k) if k + 2 == nbtn => self.toggle_later(ci, now),
-            Some(k) if k + 1 == nbtn => self.set_watched(ci, !seen, now),
             _ => {}
         }
         if show_eps {
@@ -1510,8 +1528,8 @@ impl App {
                 // A button that opens the on-screen keyboard (OK on the remote).
                 let (r, resp) = ui.allocate_exact_size(bar.size(), Sense::CLICK);
                 let p = ui.painter();
-                p.rect_filled(r, CornerRadius::same(10), theme::mix(t.base, Color32::BLACK, 0.25));
-                p.rect_stroke(r, CornerRadius::same(10), Stroke::new(1.0, t.line), StrokeKind::Inside);
+                p.rect_filled(r, CornerRadius::same(theme::RADIUS_CONTROL), theme::mix(t.base, Color32::BLACK, 0.25));
+                p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(1.0, t.line), StrokeKind::Inside);
                 widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Search, t.dim);
                 let (s, col) = if self.query.is_empty() { ("Press OK, type a name, then Done", t.faint) } else { (self.query.as_str(), t.text) };
                 p.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, s, t.font(17.0), col);
@@ -1529,8 +1547,7 @@ impl App {
         if q.is_empty() {
             self.nav.search_n = [0; 3];
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
-                ui.add_space(30.0);
-                ui.label(RichText::new("Press OK, type a channel, film, show or programme, then Done.").color(t.dim));
+                empty_state(ui, &t, Icon::Search, "Search", "Press OK, type a channel, film, show or programme, then Done.");
             });
             return;
         }
@@ -1821,6 +1838,26 @@ impl App {
     }
 }
 
+/// Every season is a chip, including titles with no episode code (season 0).
+pub fn season_chip_label(season: u32, episodes: usize) -> String {
+    if season == 0 {
+        format!("Other  ·  {episodes}")
+    } else {
+        format!("Season {season}  ·  {episodes}")
+    }
+}
+
+/// Left edge of each chip. Nothing is dropped when the run is wider than the screen.
+pub fn chip_run(widths: &[f32], gap: f32) -> Vec<f32> {
+    let mut x = 0.0;
+    let mut xs = Vec::with_capacity(widths.len());
+    for w in widths {
+        xs.push(x);
+        x += w + gap;
+    }
+    xs
+}
+
 fn remain(pos: u64, dur: u64) -> String {
     let left = dur.saturating_sub(pos) / 1000;
     if left >= 3600 { format!("{}h {:02}m left", left / 3600, left / 60 % 60) } else { format!("{}m left", (left / 60).max(1)) }
@@ -1986,19 +2023,19 @@ fn action_row(ui: &mut egui::Ui, t: &theme::Ui, area: Rect, labels: &[(String, b
             let (label, accent) = &labels[i];
             let p = ui.painter();
             if *accent {
-                p.rect_filled(r, CornerRadius::same(8), t.p.accent);
+                p.rect_filled(r, CornerRadius::same(theme::RADIUS_CONTROL), t.p.accent);
             } else {
-                p.rect_filled(r, CornerRadius::same(8), alpha(Color32::WHITE, 16));
-                p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, t.line), StrokeKind::Inside);
+                p.rect_filled(r, CornerRadius::same(theme::RADIUS_CONTROL), alpha(Color32::WHITE, 16));
+                p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(1.0, t.line), StrokeKind::Inside);
             }
             let g = widgets::fit(p, label, t.font(14.0), Color32::WHITE, (w - ACTION_PAD * 2.0).max(1.0));
             p.galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
             if focus == Some(i) {
-                widgets::focus_ring(p, r, 8.0, t);
+                widgets::focus_ring(p, r, theme::RADIUS_CONTROL as f32, t);
             }
             let resp = ui.interact(r, id.with(i), Sense::click());
             if resp.hovered() && focus != Some(i) {
-                p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5, alpha(Color32::WHITE, 90)), StrokeKind::Outside);
+                p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(1.5, alpha(Color32::WHITE, 90)), StrokeKind::Outside);
             }
             if resp.clicked() {
                 clicked = Some(i);
@@ -2033,7 +2070,7 @@ fn empty_list_text(cat: Cat, loading: Option<&str>, errors: &[String], no_live: 
 
 #[cfg(test)]
 mod tests {
-    use super::{action_block_height, action_rows, clock_len, join_facts, rating_label, empty_list_text};
+    use super::{action_block_height, action_rows, chip_run, clock_len, empty_list_text, join_facts, rating_label, season_chip_label, GUIDE_TIME};
 
     #[test]
     fn clock_and_facts_skip_blanks() {
@@ -2069,5 +2106,26 @@ mod tests {
         assert_eq!(empty_list_text(Cat::All, None, &[], true).0, "No live channels");
         // Channels exist elsewhere: an empty group is just empty, with no Favorites hint.
         assert_eq!(empty_list_text(Cat::Group(0), None, &err, false), ("No channels".to_string(), String::new()));
+    }
+
+    #[test]
+    fn guide_time_labels_follow_the_remote() {
+        assert_eq!(GUIDE_TIME, [(1, "Next day"), (2, "Earlier"), (3, "Now"), (4, "Later")]);
+    }
+
+    #[test]
+    fn every_season_stays_in_the_row_when_it_is_wider_than_the_screen() {
+        let seasons = [(1u32, 8usize), (2, 10), (3, 6), (4, 9), (0, 2)];
+        let labels: Vec<String> = seasons.iter().map(|(n, c)| season_chip_label(*n, *c)).collect();
+        assert_eq!(labels.len(), seasons.len());
+        assert_eq!(labels[0], "Season 1  ·  8");
+        assert_eq!(labels[4], "Other  ·  2");
+        let widths = vec![120.0; seasons.len()];
+        let xs = chip_run(&widths, 8.0);
+        assert_eq!(xs.len(), seasons.len());
+        let body = 400.0;
+        let end = xs[4] + widths[4];
+        assert!(end > body);
+        assert!((xs[4] - (120.0 + 8.0) * 4.0).abs() < 0.1);
     }
 }

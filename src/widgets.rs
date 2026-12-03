@@ -332,13 +332,23 @@ impl FocusRing {
 pub fn row(ui: &mut egui::Ui, h: f32, selected: bool, t: &Ui) -> (egui::Response, Rect) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::CLICK);
     let p = ui.painter();
+    let rad = CornerRadius::same(crate::theme::RADIUS_ROW);
     if selected {
-        p.rect_filled(r, CornerRadius::same(8), t.sel_strong);
-        p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, h - 16.0)), CornerRadius::same(2), t.p.accent_light);
+        p.rect_filled(r, rad, t.sel_strong);
+        p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, (h - 16.0).max(8.0))), CornerRadius::same(2), t.p.accent_light);
     } else if resp.hovered() {
-        p.rect_filled(r, CornerRadius::same(8), t.hover);
+        p.rect_filled(r, rad, t.hover);
     }
     (resp, r)
+}
+
+/// Shared panel for a toast, a playback error, and the sound-sync card.
+pub fn status_card(p: &Painter, r: Rect, t: &Ui) {
+    let rad = CornerRadius::same(crate::theme::RADIUS_CARD);
+    p.rect_filled(r, rad, alpha(t.panel, 235));
+    p.rect_stroke(r, rad, Stroke::new(1.0, t.line), StrokeKind::Inside);
+    let bar_h = (r.height() - 24.0).max(8.0);
+    p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 12.0), vec2(3.0, bar_h)), CornerRadius::same(2), t.p.accent);
 }
 
 /// Text truncated with an ellipsis to fit `width`.

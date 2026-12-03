@@ -8,6 +8,8 @@
 //!   back / forward 10 s; hold OK = player options; Back = close.
 //! * Multi-view: Left / Right choose a picture, Up / Down change that channel, OK fills the
 //!   screen with it, Back returns to one picture.
+//! * Sound sync (Hold OK → Sound sync): Left / Right move this stream's sound, Down uses the
+//!   default again, OK or Back leaves the adjustment. Those keys do nothing else until then.
 //! * If a stream fails: OK = try again; Right = open it in another player app on the TV.
 
 use crate::app::{hm, App};
@@ -120,8 +122,23 @@ impl App {
         let st = p.status;
         let seekable = st.dur_ms > 0;
         let channel = p.channel;
+        let syncing = p.syncing;
         if let Some(p) = self.playing.as_mut() {
             p.banner_until = now + banner;
+        }
+        if syncing {
+            match b {
+                Btn::Left => self.nudge_playing_sync(-crate::store::SYNC_STEP_MS),
+                Btn::Right => self.nudge_playing_sync(crate::store::SYNC_STEP_MS),
+                Btn::Down => self.forget_playing_sync(now),
+                Btn::Ok | Btn::Back => {
+                    if let Some(p) = self.playing.as_mut() {
+                        p.syncing = false;
+                    }
+                }
+                _ => {}
+            }
+            return;
         }
         if panes > 1 {
             match b {
@@ -241,9 +258,14 @@ impl App {
         }
         // New frames arrive all the time: draw at the screen's rate while video is up.
         ui.ctx().request_repaint();
+        let sync_line = self.sync_card_line();
+        let own_note = if sync_line.is_none() { self.own_sync_note() } else { None };
         let panes = self.playing.as_ref().map(|p| p.panes).unwrap_or(1);
         if panes > 1 {
             self.paint_panes(ui, r, now);
+            if let Some(line) = &sync_line {
+                paint_sync_card(ui.painter(), r, t, line);
+            }
             return;
         }
         let link_wait = self.playing.as_ref().is_some_and(|p| p.link_wait);
@@ -270,18 +292,20 @@ impl App {
             ui.put(Rect::from_center_size(c, vec2(56.0, 56.0)), egui::Spinner::new().size(52.0).color(t.p.accent_light));
             if link_wait || st.state == State::Loading {
                 let line = if link_wait { format!("Opening {title}…") } else { format!("Connecting to {title}…") };
-                painter.text(c + vec2(0.0, 52.0), Align2::CENTER_TOP, line, t.font(16.0), Color32::from_gray(220));
+                painter.text(c + vec2(0.0, 52.0), Align2::CENTER_TOP, line, t.font(16.0), t.text);
             }
         }
         if let Some(msg) = fail {
             let card = Rect::from_center_size(r.center(), vec2(560.0, 170.0));
-            painter.rect_filled(card, CornerRadius::same(16), alpha(t.panel, 240));
-            painter.rect_stroke(card, CornerRadius::same(16), Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
-            painter.text(card.min + vec2(24.0, 22.0), Align2::LEFT_TOP, format!("Can't play {title}"), t.font(19.0), Color32::WHITE);
+            widgets::status_card(&painter, card, &t);
+            painter.text(card.min + vec2(24.0, 22.0), Align2::LEFT_TOP, format!("Can't play {title}"), t.font(19.0), t.text);
             let g = widgets::fit_rows(&painter, &msg, t.font(14.0), t.dim, card.width() - 48.0, 3);
             painter.galley(card.min + vec2(24.0, 56.0), g, t.dim);
             let hint = if channel.is_some() { "OK  try again     Up / Down  other channels     Right  another player app     Back  close" } else { "OK  try again     Right  another player app     Back  close" };
             painter.text(pos2(card.left() + 24.0, card.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), t.p.accent_light);
+            if let Some(line) = &sync_line {
+                paint_sync_card(&painter, r, t, line);
+            }
             return;
         }
         // Paused: two bars in the middle.
@@ -295,14 +319,20 @@ impl App {
         // Error card.
         if st.state == State::Error && peek.is_none() {
             let card = Rect::from_center_size(r.center(), vec2(560.0, 170.0));
-            painter.rect_filled(card, CornerRadius::same(16), alpha(t.panel, 240));
-            painter.rect_stroke(card, CornerRadius::same(16), Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
-            painter.text(card.min + vec2(24.0, 22.0), Align2::LEFT_TOP, format!("Can't play {title}"), t.font(19.0), Color32::WHITE);
+            widgets::status_card(&painter, card, &t);
+            painter.text(card.min + vec2(24.0, 22.0), Align2::LEFT_TOP, format!("Can't play {title}"), t.font(19.0), t.text);
             let msg = if video::AVAILABLE { st.error_text() } else { "Video plays on the TV.".to_string() };
             let g = widgets::fit_rows(&painter, &msg, t.font(14.0), t.dim, card.width() - 48.0, 3);
             painter.galley(card.min + vec2(24.0, 56.0), g, t.dim);
             let hint = if channel.is_some() { "OK  try again     Up / Down  other channels     Right  another player app     Back  close" } else { "OK  try again     Right  another player app     Back  close" };
             painter.text(pos2(card.left() + 24.0, card.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), t.p.accent_light);
+            if let Some(line) = &sync_line {
+                paint_sync_card(&painter, r, t, line);
+            }
+            return;
+        }
+        if let Some(line) = &sync_line {
+            paint_sync_card(&painter, r, t, line);
             return;
         }
         if video::in_pip() || !banner {
@@ -314,51 +344,54 @@ impl App {
         // Info banner along the bottom over a dark fade.
         let h = 150.0;
         let band = Rect::from_min_max(pos2(r.left(), r.bottom() - h - 40.0), r.max);
-        widgets::gradient(&painter, band, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 225), alpha(Color32::BLACK, 225));
+        widgets::gradient(&painter, band, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 217), alpha(Color32::BLACK, 217));
         let left = r.left() + 48.0;
         let right = r.right() - 48.0;
         let top = r.bottom() - h;
-        painter.text(pos2(right, top + 4.0), Align2::RIGHT_TOP, hm(self.now), t.font(24.0), Color32::WHITE);
+        painter.text(pos2(right, top + 4.0), Align2::RIGHT_TOP, hm(self.now), t.font(24.0), t.text);
         match channel {
             Some(ci) => {
                 let c = &self.lib.channels[ci];
                 let lr = Rect::from_min_size(pos2(left, top + 4.0), vec2(88.0, 60.0));
                 widgets::logo(&painter, lr, self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 22.0, 10);
                 let x = lr.right() + 18.0;
-                painter.text(pos2(x, top), Align2::LEFT_TOP, format!("{}  {}", c.number, c.name), t.font(22.0), Color32::WHITE);
+                painter.text(pos2(x, top), Align2::LEFT_TOP, format!("{}  {}", c.number, c.name), t.font(22.0), t.text);
                 match self.lib.program_at(ci, self.now) {
                     Some(pg) => {
-                        let g = widgets::fit(&painter, &pg.title, t.font(17.0), Color32::from_gray(225), right - x - 120.0);
-                        painter.galley(pos2(x, top + 32.0), g, Color32::from_gray(225));
+                        let g = widgets::fit(&painter, &pg.title, t.font(17.0), t.text, right - x - 120.0);
+                        painter.galley(pos2(x, top + 32.0), g, t.text);
                         let bar = Rect::from_min_size(pos2(x, top + 64.0), vec2((right - x).min(520.0), 5.0));
                         widgets::progress(&painter, bar, (self.now - pg.start) as f32 / (pg.stop - pg.start).max(1) as f32, &t);
-                        painter.text(pos2(bar.right() + 12.0, bar.center().y), Align2::LEFT_CENTER, format!("{} – {}", hm(pg.start), hm(pg.stop)), t.font(13.0), Color32::from_gray(190));
+                        painter.text(pos2(bar.right() + 12.0, bar.center().y), Align2::LEFT_CENTER, format!("{} – {}", hm(pg.start), hm(pg.stop)), t.font(13.0), t.dim);
                         if let Some(nx) = self.lib.upcoming(ci, self.now, 2).get(1) {
-                            let g = widgets::fit(&painter, &format!("Next  {}  {}", hm(nx.start), nx.title), t.font(14.0), Color32::from_gray(170), right - x);
-                            painter.galley(pos2(x, top + 80.0), g, Color32::from_gray(170));
+                            let g = widgets::fit(&painter, &format!("Next  {}  {}", hm(nx.start), nx.title), t.font(14.0), t.dim, right - x);
+                            painter.galley(pos2(x, top + 80.0), g, t.dim);
                         }
                     }
                     None => {
-                        painter.text(pos2(x, top + 32.0), Align2::LEFT_TOP, "No programme information", t.font(16.0), Color32::from_gray(190));
+                        painter.text(pos2(x, top + 32.0), Align2::LEFT_TOP, "No programme information", t.font(16.0), t.dim);
                     }
                 }
                 let hint = if peek.is_some() { "OK  turn on this channel     Up / Down  more channels     Back  keep watching" } else { "Up / Down  change channel     Hold OK  options     Back  close" };
-                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), if peek.is_some() { t.p.accent_light } else { Color32::from_gray(150) });
+                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), if peek.is_some() { t.p.accent_light } else { t.faint });
             }
             None => {
-                let g = widgets::fit(&painter, &title, t.font(22.0), Color32::WHITE, right - left - 120.0);
-                painter.galley(pos2(left, top), g, Color32::WHITE);
+                let g = widgets::fit(&painter, &title, t.font(22.0), t.text, right - left - 120.0);
+                painter.galley(pos2(left, top), g, t.text);
                 if st.dur_ms > 0 {
                     let bar = Rect::from_min_size(pos2(left, top + 52.0), vec2(right - left, 6.0));
                     widgets::progress(&painter, bar, st.pos_ms as f32 / st.dur_ms as f32, &t);
-                    painter.text(pos2(left, top + 72.0), Align2::LEFT_TOP, clock(st.pos_ms), t.font(14.0), Color32::from_gray(210));
-                    painter.text(pos2(right, top + 72.0), Align2::RIGHT_TOP, format!("-{}", clock(st.dur_ms - st.pos_ms)), t.font(14.0), Color32::from_gray(170));
+                    painter.text(pos2(left, top + 72.0), Align2::LEFT_TOP, clock(st.pos_ms), t.font(14.0), t.text);
+                    painter.text(pos2(right, top + 72.0), Align2::RIGHT_TOP, format!("-{}", clock(st.dur_ms - st.pos_ms)), t.font(14.0), t.dim);
                 }
-                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Hold OK  options     Back  save your place and close", t.font(12.5), Color32::from_gray(150));
+                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Hold OK  options     Back  save your place and close", t.font(12.5), t.faint);
             }
         }
         if let Some(label) = self.sleep_label() {
             painter.text(pos2(right, r.bottom() - 22.0), Align2::RIGHT_CENTER, label, t.font(12.5), t.p.accent_light);
+        }
+        if let Some(note) = &own_note {
+            painter.text(pos2(right, r.bottom() - 42.0), Align2::RIGHT_CENTER, format!("Sound sync · {note}"), t.font(12.5), t.p.accent_light);
         }
     }
 
@@ -405,22 +438,36 @@ impl App {
                 ui.put(Rect::from_center_size(cell.center(), vec2(36.0, 36.0)), egui::Spinner::new().size(32.0).color(t.p.accent_light));
             }
             if st.state == State::Error {
-                painter.text(cell.center(), Align2::CENTER_CENTER, "Can't play", t.font(16.0), Color32::from_gray(220));
+                painter.text(cell.center(), Align2::CENTER_CENTER, "Can't play", t.font(16.0), t.text);
             }
             if let Some((name, number, _, _, _, _)) = infos.get(i).and_then(|x| x.as_ref()) {
                 let band = Rect::from_min_max(pos2(cell.left(), cell.bottom() - 36.0), cell.max);
                 painter.rect_filled(band, CornerRadius::ZERO, alpha(Color32::BLACK, 160));
-                painter.text(band.min + vec2(12.0, 8.0), Align2::LEFT_TOP, format!("{number}  {name}"), t.font(15.0), Color32::WHITE);
+                painter.text(band.min + vec2(12.0, 8.0), Align2::LEFT_TOP, format!("{number}  {name}"), t.font(15.0), t.text);
             }
             let col = if i == focus { t.p.accent_light } else { alpha(Color32::WHITE, 50) };
             painter.rect_stroke(cell, CornerRadius::ZERO, Stroke::new(if i == focus { 3.0 } else { 1.0 }, col), egui::StrokeKind::Inside);
         }
         let hint = "Left / Right  choose a picture     Up / Down  change channel     OK  full screen     Back  one picture";
-        painter.text(pos2(area.left() + 16.0, area.bottom() - 14.0), Align2::LEFT_CENTER, hint, t.font(12.5), Color32::from_gray(180));
+        painter.text(pos2(area.left() + 16.0, area.bottom() - 14.0), Align2::LEFT_CENTER, hint, t.font(12.5), t.dim);
         if let Some(label) = self.sleep_label() {
             painter.text(pos2(area.right() - 16.0, area.bottom() - 14.0), Align2::RIGHT_CENTER, label, t.font(12.5), t.p.accent_light);
         }
     }
+}
+
+/// Card over the picture while Hold OK → Sound sync is open.
+fn paint_sync_card(painter: &egui::Painter, area: Rect, t: crate::theme::Ui, line: &str) {
+    let card = Rect::from_center_size(pos2(area.center().x, area.bottom() - 78.0), vec2(780.0, 92.0));
+    widgets::status_card(painter, card, &t);
+    painter.text(pos2(card.center().x, card.top() + 28.0), Align2::CENTER_CENTER, line, t.font(20.0), t.text);
+    painter.text(
+        pos2(card.center().x, card.top() + 62.0),
+        Align2::CENTER_CENTER,
+        "Left  sound sooner     Right  sound later     Down  use the default     OK  done",
+        t.font(13.0),
+        t.p.accent_light,
+    );
 }
 
 #[cfg(test)]

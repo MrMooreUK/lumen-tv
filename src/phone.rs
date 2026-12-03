@@ -229,17 +229,19 @@ fn decode(v: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-const STYLE: &str = "*{box-sizing:border-box}body{margin:0;font:17px -apple-system,system-ui,sans-serif;background:#0d1b2a;color:#e8eef5;padding:28px 20px}\
-h1{font-size:24px;margin:0 0 4px}p{color:#8fa3b8;margin:0 0 22px}label{display:block;font-size:14px;color:#8fa3b8;margin:16px 0 6px}\
-input[type=text],input[type=password],input[type=url]{width:100%;padding:14px;border-radius:12px;border:1px solid #2a3d52;background:#12263a;color:#fff;font-size:17px}\
-.seg{display:flex;gap:8px}.seg label{flex:1;margin:0;text-align:center;padding:12px;border-radius:12px;background:#12263a;border:1px solid #2a3d52;color:#e8eef5}\
-.seg input{display:none}.seg input:checked+span{color:#fff;font-weight:600}.seg label:has(input:checked){background:#1e88e5;border-color:#1e88e5}\
-button{margin-top:26px;width:100%;padding:16px;border:0;border-radius:14px;background:#1e88e5;color:#fff;font-size:18px;font-weight:600}\
-.x{display:none}.err{color:#ff8a80}";
+const STYLE: &str = "*{box-sizing:border-box}body{margin:0;font:17px -apple-system,system-ui,sans-serif;background:#080f1a;color:#ecf0f4;padding:28px 20px}\
+main{max-width:480px;margin:0 auto;background:#142433;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:24px 20px}\
+h1{font-size:26px;font-weight:650;margin:0 0 6px}p{color:#a8b2be;margin:0 0 18px;line-height:1.4}\
+label{display:block;font-size:13px;color:#a8b2be;margin:14px 0 6px}\
+input[type=text],input[type=password],input[type=url]{width:100%;padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:#0c1824;color:#fff;font-size:17px}\
+.seg{display:flex;gap:8px}.seg label{flex:1;margin:0;text-align:center;padding:12px 8px;border-radius:10px;background:#0c1824;border:1px solid rgba(255,255,255,.14);color:#ecf0f4}\
+.seg input{display:none}.seg input:checked+span{color:#fff;font-weight:650}.seg label:has(input:checked){background:#2196f3;border-color:#2196f3}\
+button{margin-top:22px;width:100%;padding:14px;border:0;border-radius:10px;background:#2196f3;color:#fff;font-size:17px;font-weight:650}\
+a{color:#90caf9}.x{display:none}.err{color:#ef9a9a}";
 
 fn page(err: Option<&str>) -> String {
     format!(
-        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Add playlist</title><style>{STYLE}</style></head><body>\
+        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Add playlist</title><style>{STYLE}</style></head><body><main>\
 <h1>Add a playlist</h1><p>It appears on your TV as soon as you tap Add.</p>{}\
 <form method=post><div class=seg><label><input type=radio name=kind value=m3u checked onchange=t()><span>M3U link</span></label>\
 <label><input type=radio name=kind value=xtream onchange=t()><span>Xtream</span></label>\
@@ -255,15 +257,15 @@ document.getElementById('userbox').style.display=(xt||st)?'block':'none';documen
 document.getElementById('ul').textContent=st?'MAC address':'Username';\
 document.getElementById('ll').textContent=st?'Portal address':(xt?'Server address':'Playlist link');\
 document.querySelector('input[name=loc]').placeholder=st?'http://server/stalker_portal/c/':(xt?'http://server:port':'https://…/playlist.m3u')}}</script>\
-</body></html>",
+</main></body></html>",
         err.map(|e| format!("<p class=err>{e}</p>")).unwrap_or_default()
     )
 }
 
 fn done_page() -> String {
     format!(
-        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Added</title><style>{STYLE}</style></head><body>\
-<h1>Sent to your TV ✓</h1><p>The playlist is loading on the TV now. You can close this page.</p><a href='' style='color:#64b5f6'>Add another</a></body></html>"
+        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Added</title><style>{STYLE}</style></head><body><main>\
+<h1>Sent to your TV</h1><p>The playlist is loading on the TV now. You can close this page.</p><a href=''>Add another</a></main></body></html>"
     )
 }
 

@@ -78,11 +78,13 @@ mod imp {
         failed: Option<String>,
         /// 0 = mute, 1 = full. Kept until the player object exists.
         volume: f32,
+        /// This pane's sound sync in milliseconds. Kept until the player object exists.
+        offset_ms: i32,
     }
 
     impl Default for Slot {
         fn default() -> Self {
-            Slot { player: None, pending: None, last: None, failed: None, volume: 1.0 }
+            Slot { player: None, pending: None, last: None, failed: None, volume: 1.0, offset_ms: 0 }
         }
     }
 
@@ -224,6 +226,19 @@ mod imp {
         };
         if let Some(p) = p {
             with_env(|env| env.call_method(p, "setVolume", "(F)V", &[JValue::Float(volume)]).map(|_| ()));
+        }
+    }
+
+    /// This pane's sound sync. Positive plays the sound later. Takes effect without reopening the stream.
+    pub fn set_offset(slot: usize, offset_ms: i32) {
+        let p = {
+            let mut s = shared().lock().unwrap();
+            let i = slot.min(SLOTS - 1);
+            s.slots[i].offset_ms = offset_ms;
+            s.slots[i].player.clone()
+        };
+        if let Some(p) = p {
+            with_env(|env| env.call_method(p, "setOffsetMs", "(I)V", &[JValue::Int(offset_ms)]).map(|_| ()));
         }
     }
 
@@ -466,7 +481,12 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
         }
         if push_vol {
             let volume = s.slots[slot].volume;
-            with_env(|env| env.call_method(&player, "setVolume", "(F)V", &[JValue::Float(volume)]).map(|_| ()));
+            let offset_ms = s.slots[slot].offset_ms;
+            with_env(|env| {
+                env.call_method(&player, "setVolume", "(F)V", &[JValue::Float(volume)])?;
+                env.call_method(&player, "setOffsetMs", "(I)V", &[JValue::Int(offset_ms)])?;
+                Ok(())
+            });
         }
         let m = with_env(|env| {
             let arr = JFloatArray::from(env.call_method(&player, "frame", "()[F", &[])?.l()?);
@@ -519,6 +539,7 @@ mod imp {
     pub fn resume() {}
     pub fn seek_by(_ms: i32) {}
     pub fn set_volume(_slot: usize, _volume: f32) {}
+    pub fn set_offset(_slot: usize, _offset_ms: i32) {}
     pub fn configure(_decoder: i32, _passthrough: bool, _offset_ms: i32) {}
     pub fn select_audio(_slot: usize, _index: i32) {}
     pub fn audio_tracks(_slot: usize) -> Vec<(bool, String)> {
@@ -546,7 +567,7 @@ mod imp {
 }
 
 pub use imp::{
-    audio_tracks, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_volume, status,
+    audio_tracks, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
     status_slot, stop, stop_slot, AVAILABLE,
 };
 #[cfg(target_os = "android")]

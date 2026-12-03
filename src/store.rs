@@ -146,7 +146,7 @@ pub struct Settings {
     pub up_down: usize,
     /// Sleep timer. 0 = off, -1 = end of the current programme, otherwise minutes.
     pub sleep_min: i64,
-    /// Sound delay. Positive values play the sound later than the picture.
+    /// Default sound sync for a stream with no saved offset. Positive values play the sound later than the picture.
     pub audio_offset_ms: i64,
     /// 0 = device chip, then FFmpeg. 1 = device only. 2 = FFmpeg first.
     pub audio_decoder: usize,
@@ -173,8 +173,61 @@ pub const UP_DOWN_ACTIONS: [&str; 2] = ["Turn on previous / next channel", "Show
 /// Sleep timer. -1 waits until the programme being watched ends.
 pub const SLEEP_MINUTES: [i64; 8] = [0, 15, 30, 45, 60, 90, 120, -1];
 pub const AUDIO_DECODERS: [&str; 3] = ["Device, then FFmpeg", "Device only", "FFmpeg first"];
-/// Audio offset in milliseconds, from sound sooner to sound later.
+/// Default sound sync choices in Settings, in milliseconds. A single stream can be nudged further.
 pub const AUDIO_OFFSETS: [i64; 21] = [-500, -450, -400, -350, -300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
+/// How far one press moves a stream's sound sync.
+pub const SYNC_STEP_MS: i64 = 50;
+/// Furthest a single stream's sound can sit from its picture.
+pub const SYNC_LIMIT_MS: i64 = 2_000;
+const SYNC_KEEP: usize = 200;
+
+/// One stream's saved sound sync. `ms` is absolute: 0 is kept, because the default may not be 0.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StreamSync {
+    pub key: String,
+    pub ms: i64,
+}
+
+/// Move a sync value by one press and stop at ±2 s.
+pub fn nudge_sync(ms: i64, delta: i64) -> i64 {
+    (ms + delta).clamp(-SYNC_LIMIT_MS, SYNC_LIMIT_MS)
+}
+
+/// Saved offset for `key`, or `default_ms` when this stream has none. Always inside ±2 s.
+pub fn stream_sync_ms(rows: &[StreamSync], key: Option<&str>, default_ms: i64) -> i64 {
+    let ms = match key {
+        Some(k) if !k.is_empty() => rows.iter().find(|r| r.key == k).map(|r| r.ms).unwrap_or(default_ms),
+        _ => default_ms,
+    };
+    ms.clamp(-SYNC_LIMIT_MS, SYNC_LIMIT_MS)
+}
+
+/// Remember an absolute offset for this stream. Newest first, and only the last 200.
+pub fn remember_sync(rows: &mut Vec<StreamSync>, key: &str, ms: i64) {
+    if key.is_empty() {
+        return;
+    }
+    let ms = ms.clamp(-SYNC_LIMIT_MS, SYNC_LIMIT_MS);
+    rows.retain(|r| r.key != key);
+    rows.insert(0, StreamSync { key: key.to_string(), ms });
+    rows.truncate(SYNC_KEEP);
+}
+
+/// Drop this stream's offset so it follows the default again.
+pub fn forget_sync(rows: &mut Vec<StreamSync>, key: &str) {
+    rows.retain(|r| r.key != key);
+}
+
+/// Short line for the menu and the sync card.
+pub fn sync_label(ms: i64) -> String {
+    if ms == 0 {
+        "in sync".into()
+    } else if ms > 0 {
+        format!("sound {ms} ms later")
+    } else {
+        format!("sound {} ms sooner", ms.abs())
+    }
+}
 
 pub fn sleep_name(m: i64) -> String {
     match m {
@@ -292,6 +345,8 @@ pub struct Saved {
     pub last_channel: Option<String>,
     pub next_id: u64,
     pub progress: Vec<WatchProgress>,
+    /// Per-stream sound sync. Empty means every stream uses `settings.audio_offset_ms`.
+    pub sync: Vec<StreamSync>,
 }
 
 pub fn dir() -> PathBuf {
@@ -354,5 +409,52 @@ mod tests {
         assert_eq!(super::kept_position(10_000, 3_600_000), None);
         assert_eq!(super::kept_position(30 * 60 * 1000, 2 * 3_600_000), Some(30 * 60 * 1000));
         assert_eq!(super::kept_position(96 * 60 * 1000, 100 * 60 * 1000), None);
+    }
+
+    #[test]
+    fn a_saved_sync_overrides_the_default_and_zero_is_kept() {
+        let mut rows = Vec::new();
+        assert_eq!(super::stream_sync_ms(&rows, Some("bbc"), 100), 100);
+        super::remember_sync(&mut rows, "bbc", 0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(super::stream_sync_ms(&rows, Some("bbc"), 100), 0);
+        super::remember_sync(&mut rows, "bbc", 250);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ms, 250);
+        super::forget_sync(&mut rows, "bbc");
+        assert!(rows.is_empty());
+        assert_eq!(super::stream_sync_ms(&rows, Some("bbc"), 100), 100);
+        assert_eq!(super::stream_sync_ms(&rows, None, 100), 100);
+    }
+
+    #[test]
+    fn nudge_stops_at_two_seconds_and_the_list_keeps_the_newest() {
+        assert_eq!(super::nudge_sync(1_950, super::SYNC_STEP_MS), 2_000);
+        assert_eq!(super::nudge_sync(2_000, super::SYNC_STEP_MS), 2_000);
+        assert_eq!(super::nudge_sync(-1_950, -super::SYNC_STEP_MS), -2_000);
+        assert_eq!(super::nudge_sync(-2_000, -super::SYNC_STEP_MS), -2_000);
+        let mut rows = Vec::new();
+        super::remember_sync(&mut rows, "late", 9_000);
+        assert_eq!(rows[0].ms, 2_000);
+        for i in 0..201 {
+            super::remember_sync(&mut rows, &format!("k{i}"), i as i64);
+        }
+        assert_eq!(rows.len(), 200);
+        assert_eq!(rows[0].key, "k200");
+        assert!(rows.iter().all(|r| r.key != "k0"));
+    }
+
+    #[test]
+    fn sync_label_reads_in_plain_language() {
+        assert_eq!(super::sync_label(0), "in sync");
+        assert_eq!(super::sync_label(200), "sound 200 ms later");
+        assert_eq!(super::sync_label(-50), "sound 50 ms sooner");
+    }
+
+    #[test]
+    fn old_state_without_sync_still_loads() {
+        let s: super::Saved = serde_json::from_str(r#"{"settings":{"audio_offset_ms":50}}"#).unwrap();
+        assert!(s.sync.is_empty());
+        assert_eq!(s.settings.audio_offset_ms, 50);
     }
 }

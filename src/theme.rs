@@ -141,6 +141,18 @@ pub fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
+/// One scale for every screen. Radii are in points. Spacing is the gap between blocks.
+pub const RADIUS_CONTROL: u8 = 10;
+pub const RADIUS_ROW: u8 = 10;
+pub const RADIUS_CARD: u8 = 14;
+pub const RADIUS_POSTER: u8 = 12;
+pub const SPACE_XS: f32 = 8.0;
+pub const SPACE_SM: f32 = 12.0;
+pub const SPACE_MD: f32 = 16.0;
+pub const SPACE_LG: f32 = 24.0;
+/// Sofa height for a button, a field, or a pill at the Medium font size.
+pub const CONTROL_H: f32 = 36.0;
+
 impl Ui {
     pub fn new(theme: usize, font: usize) -> Self {
         let p = THEMES[theme.min(THEMES.len() - 1)];
@@ -179,9 +191,9 @@ impl Ui {
                 (TextStyle::Small, FontId::new(11.5 * s, FontFamily::Proportional)),
             ]
             .into();
-            st.spacing.item_spacing = egui::vec2(8.0, 8.0);
-            st.spacing.button_padding = egui::vec2(14.0, 7.0);
-            st.spacing.interact_size.y = 30.0;
+            st.spacing.item_spacing = egui::vec2(SPACE_XS, SPACE_XS);
+            st.spacing.button_padding = egui::vec2(14.0, 8.0);
+            st.spacing.interact_size.y = CONTROL_H;
             let v = &mut st.visuals;
             *v = egui::Visuals::dark();
             v.panel_fill = self.base;
@@ -192,10 +204,10 @@ impl Ui {
             v.hyperlink_color = self.p.accent_light;
             v.selection.bg_fill = self.sel_strong;
             v.selection.stroke = Stroke::new(1.0, self.p.accent_light);
-            v.window_corner_radius = CornerRadius::same(14);
+            v.window_corner_radius = CornerRadius::same(RADIUS_CARD);
             v.window_stroke = Stroke::new(1.0, self.line);
             v.popup_shadow.color = alpha(Color32::BLACK, 120);
-            let r = CornerRadius::same(8);
+            let r = CornerRadius::same(RADIUS_CONTROL);
             for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
                 w.corner_radius = r;
             }

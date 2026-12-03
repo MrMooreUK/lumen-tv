@@ -92,7 +92,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     static final long INITIAL_BITRATE = 25_000_000L;
     static final int QUALITY_UP_MS = 4_000, QUALITY_DOWN_MS = 25_000, QUALITY_KEEP_MS = 15_000;
     static final float BANDWIDTH_FRACTION = 0.9f;
-    // Shared by every pane. Positive offset releases the picture earlier, so the sound is later.
+    // Default for a stream with no saved sync. Positive offset releases the picture earlier, so the sound is later.
     static volatile int audioDecoder;
     static volatile boolean audioPassthrough = true;
     static volatile long audioOffsetUs;
@@ -121,6 +121,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private volatile boolean pip;
     /** Applied again in start(), so a mute that arrives before the engine exists still holds. */
     private volatile float volume = 1f;
+    /** This pane's sound sync, in microseconds. Positive releases the picture earlier so the sound is later. */
+    private volatile long offsetUs;
+    /** Set once Rust has chosen this pane's offset, so start() does not replace it with the default. */
+    private volatile boolean offsetSet;
     private String url, userAgent;
     private long startMs, openedAt, lastPaceMs;
     private boolean triedHls;
@@ -202,6 +206,12 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 }
             }
         });
+    }
+
+    /** Sound sync for this pane, in milliseconds. Positive plays the sound later. Read on the next frame. */
+    public void setOffsetMs(int offsetMs) {
+        offsetUs = offsetMs * 1000L;
+        offsetSet = true;
     }
 
     /** 0 = mute, 1 = full. Other panes of multi-view stay quiet. */
@@ -414,6 +424,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 : audioDecoder == 2
                 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
+        // A value Rust already wrote (before this posted start runs) must win over the shared default.
+        if (!offsetSet) {
+            offsetUs = audioOffsetUs;
+        }
         DefaultRenderersFactory renderers = new Factory(context)
                 .setEnableDecoderFallback(true)
                 .setExtensionRendererMode(ext)
@@ -918,8 +932,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
     }
 
-    /** Hardware video plus the sound path from {@link DefaultRenderersFactory}. Applies the audio offset. */
-    static final class Factory extends DefaultRenderersFactory {
+    /** Hardware video plus the sound path from {@link DefaultRenderersFactory}. Applies this pane's audio offset. */
+    final class Factory extends DefaultRenderersFactory {
         Factory(Context context) {
             super(context);
         }
@@ -929,7 +943,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 boolean enableDecoderFallback, Handler eventHandler, VideoRendererEventListener eventListener,
                 long allowedVideoJoiningTimeMs, ArrayList<Renderer> out) {
             // No software video renderer: those stutter on television chips. Sound extensions stay.
-            out.add(new OffsetVideoRenderer(context, getCodecAdapterFactory(), mediaCodecSelector, allowedVideoJoiningTimeMs,
+            out.add(new OffsetVideoRenderer(VideoPlayer.this, context, getCodecAdapterFactory(), mediaCodecSelector, allowedVideoJoiningTimeMs,
                     enableDecoderFallback, eventHandler, eventListener, MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY));
         }
 
@@ -945,18 +959,21 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     /** Releases pictures early or late so the sound can sit ahead of or behind the image. */
     static final class OffsetVideoRenderer extends MediaCodecVideoRenderer {
-        OffsetVideoRenderer(Context context, MediaCodecAdapter.Factory codecAdapterFactory, MediaCodecSelector mediaCodecSelector,
+        private final VideoPlayer owner;
+
+        OffsetVideoRenderer(VideoPlayer owner, Context context, MediaCodecAdapter.Factory codecAdapterFactory, MediaCodecSelector mediaCodecSelector,
                 long allowedJoiningTimeMs, boolean enableDecoderFallback, Handler eventHandler, VideoRendererEventListener eventListener,
                 int maxDroppedFramesToNotify) {
             super(context, codecAdapterFactory, mediaCodecSelector, allowedJoiningTimeMs, enableDecoderFallback, eventHandler, eventListener,
                     maxDroppedFramesToNotify);
+            this.owner = owner;
         }
 
         @Override
         protected boolean processOutputBuffer(long positionUs, long elapsedRealtimeUs, MediaCodecAdapter codec, java.nio.ByteBuffer buffer,
                 int bufferIndex, int bufferFlags, int sampleCount, long bufferPresentationTimeUs, boolean isDecodeOnlyBuffer, boolean isLastBuffer,
                 Format format) throws androidx.media3.exoplayer.ExoPlaybackException {
-            return super.processOutputBuffer(positionUs + audioOffsetUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount,
+            return super.processOutputBuffer(positionUs + owner.offsetUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount,
                     bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format);
         }
     }

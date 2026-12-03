@@ -94,16 +94,53 @@ pub fn show_name(name: &str) -> String {
 
 /// Name shown while an episode plays. A provider title replaces the bare `S01E02` line.
 pub fn watch_title(c: &Channel) -> String {
-    if c.kind == Kind::Series && !c.ep_title.is_empty() {
-        let show = show_name(&c.name);
-        if show.is_empty() || show.eq_ignore_ascii_case(&c.ep_title) {
-            c.ep_title.clone()
-        } else {
-            format!("{show} · {}", c.ep_title)
+    if c.kind == Kind::Series {
+        let ep = best_episode_title(&c.name, &c.tvg_name, &c.ep_title);
+        if episode_title_known(&ep) {
+            let show = show_name(&c.name);
+            if show.is_empty() || show.eq_ignore_ascii_case(&ep) {
+                return ep;
+            }
+            return format!("{show} · {ep}");
         }
-    } else {
-        c.name.clone()
     }
+    c.name.clone()
+}
+
+/// Title to show on an episode row. Provider title wins, then a real title in the playlist line.
+/// The show's own name is not an episode title.
+pub fn best_episode_title(name: &str, tvg_name: &str, ep_title: &str) -> String {
+    let show = show_name(name);
+    if episode_title_known(ep_title) && !same_text(ep_title, &show) {
+        return ep_title.to_string();
+    }
+    let (_, from_name) = episode_label(name);
+    let (_, from_tvg) = episode_label(tvg_name);
+    let tvg_ok = episode_title_known(&from_tvg) && !same_text(&from_tvg, &show) && !same_text(tvg_name, &show);
+    if tvg_ok && !episode_title_known(&from_name) {
+        from_tvg
+    } else if !from_name.is_empty() {
+        from_name
+    } else if tvg_ok {
+        from_tvg
+    } else {
+        from_name
+    }
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    let b = norm(b);
+    !b.is_empty() && norm(a) == b
+}
+
+/// "Episode 2" is a placeholder. A real title has words of its own.
+pub fn episode_title_known(title: &str) -> bool {
+    let n = norm(title);
+    if n.is_empty() {
+        return false;
+    }
+    let rest = n.strip_prefix("episode").or_else(|| n.strip_prefix("ep")).unwrap_or("");
+    !(rest != n && !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Episode code plus the title that follows it. Films and unmatched names come back as season 0.
@@ -478,6 +515,12 @@ mod tests {
         assert_eq!((m.season, m.episode), (2, 5));
         assert_eq!(t, "Episode 5");
         assert_eq!(episode_label("A Film").0.season, 0);
+        assert_eq!(best_episode_title("North S01E02", "North S01E02 The Door", ""), "The Door");
+        assert_eq!(best_episode_title("The Golden Life S01E01", "The Golden Life", ""), "Episode 1");
+        assert_eq!(best_episode_title("The Golden Life S01E01", "The Golden Life", "The Golden Life"), "Episode 1");
+        assert_eq!(best_episode_title("North S01E02", "North", "The Door"), "The Door");
+        assert!(!episode_title_known("Episode 2"));
+        assert!(episode_title_known("The Door"));
     }
 }
 

@@ -178,7 +178,6 @@ pub enum MenuAct {
     /// Supported audio track, or -1 to let the player choose.
     SelectAudio(i32),
     SleepMin(i64),
-    SetOffset(i64),
     SetPanes(u8),
     Pip,
     WatchLater(usize),
@@ -209,7 +208,7 @@ pub fn choice(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, t
     let id = ui.scope_id().with(("choice", salt));
     let cur = cur.min(labels.len().saturating_sub(1));
     let text = format!("{}        ", labels.get(cur).copied().unwrap_or(""));
-    let r = ui.add(egui::Button::new(text).min_size(egui::vec2(150.0, 30.0)));
+    let r = ui.add(egui::Button::new(text).min_size(egui::vec2(150.0, crate::theme::CONTROL_H)));
     // Down-pointing chevron on the right.
     let c = egui::pos2(r.rect.right() - 16.0, r.rect.center().y);
     let col = ui.visuals().text_color();
@@ -880,7 +879,7 @@ impl App {
             Zone::GuideCats => {
                 let cats = self.guide_cats();
                 let pos = cats.iter().position(|c| *c == self.guide_cat).unwrap_or(0);
-                // idx 0 = category chips; 1..=4 = Tomorrow, Earlier, Now, Later buttons.
+                // idx 0 = category chips; 1..=4 = Next day, Earlier, Now, Later buttons.
                 let on_btn = self.nav.idx > 0;
                 match b {
                     Right if !on_btn && pos + 1 == cats.len() => self.nav.idx = 1,
@@ -1125,7 +1124,7 @@ impl App {
         let list = self.guide_list(self.guide_cat);
         if let Some(&first) = list.first() {
             // Keep the focused programme if it is still on screen (the toolbar's Earlier / Later /
-            // Tomorrow move the time window); otherwise land on what is showing in the window.
+            // Next day move the time window); otherwise land on what is showing in the window.
             let (t0, t1) = (self.guide_t0, self.guide_t0 + self.nav.guide_span.max(3600));
             let anchor = if self.now >= t0 && self.now < t1 { self.now } else { t0 + 60 };
             let ci = self.guide_sel.map(|(c, _)| c).filter(|c| list.contains(c)).unwrap_or(first);
@@ -1201,7 +1200,7 @@ impl App {
         if watching {
             items.push(("Sleep timer".into(), MenuAct::SleepList));
             items.push(("Audio track".into(), MenuAct::AudioList));
-            items.push(("Audio offset".into(), MenuAct::OffsetList));
+            items.push((self.sound_sync_menu_label(), MenuAct::OffsetList));
             items.push(("Picture-in-picture".into(), MenuAct::Pip));
             if c.kind == Kind::Live {
                 items.push(("Multi-view".into(), MenuAct::MultiList));
@@ -1245,7 +1244,7 @@ impl App {
         let mut items = vec![
             ("Sleep timer".into(), MenuAct::SleepList),
             ("Audio track".into(), MenuAct::AudioList),
-            ("Audio offset".into(), MenuAct::OffsetList),
+            (self.sound_sync_menu_label(), MenuAct::OffsetList),
             ("Picture-in-picture".into(), MenuAct::Pip),
         ];
         if self.playing.as_ref().and_then(|p| p.channel).is_some() {
@@ -1289,13 +1288,6 @@ impl App {
         let items = crate::store::SLEEP_MINUTES.iter().map(|m| (crate::store::sleep_name(*m), MenuAct::SleepMin(*m))).collect();
         let cur = crate::store::SLEEP_MINUTES.iter().position(|m| *m == cur_v).unwrap_or(0);
         self.open_checked("Sleep timer", items, cur);
-    }
-
-    fn offset_menu(&mut self) {
-        let cur_v = self.s.settings.audio_offset_ms;
-        let items = crate::store::AUDIO_OFFSETS.iter().map(|m| (crate::store::offset_name(*m), MenuAct::SetOffset(*m))).collect();
-        let cur = crate::store::AUDIO_OFFSETS.iter().position(|m| *m == cur_v).unwrap_or(0);
-        self.open_checked("Audio offset", items, cur);
     }
 
     fn multi_menu(&mut self) {
@@ -1419,12 +1411,6 @@ impl App {
                 self.dirty = true;
                 self.toast(format!("Sleep timer · {}", crate::store::sleep_name(m)), now);
             }
-            MenuAct::SetOffset(ms) => {
-                self.s.settings.audio_offset_ms = ms;
-                self.dirty = true;
-                self.push_audio_prefs();
-                self.toast(format!("Audio offset · {}", crate::store::offset_name(ms)), now);
-            }
             MenuAct::SetPanes(n) => self.set_panes(n, now),
             MenuAct::Pip => {
                 if self.playing.as_ref().is_some_and(|p| p.panes > 1) {
@@ -1441,7 +1427,11 @@ impl App {
             }
             MenuAct::AudioList => self.audio_menu(),
             MenuAct::SleepList => self.sleep_menu(),
-            MenuAct::OffsetList => self.offset_menu(),
+            MenuAct::OffsetList => {
+                if let Some(p) = self.playing.as_mut() {
+                    p.syncing = true;
+                }
+            }
             MenuAct::MultiList => self.multi_menu(),
         }
     }
@@ -1704,11 +1694,12 @@ impl App {
 /// the target to open).
 pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, password: bool, target: OskTarget, t: &crate::theme::Ui) -> Option<OskTarget> {
     let width = width.min(ui.available_width());
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, 34.0), egui::Sense::click());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, crate::theme::CONTROL_H), egui::Sense::click());
     let p = ui.painter();
     let fill = if resp.has_focus() { t.sel_strong } else { crate::theme::mix(t.base, egui::Color32::BLACK, 0.25) };
-    p.rect_filled(r, egui::CornerRadius::same(7), fill);
-    p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+    let rad = egui::CornerRadius::same(crate::theme::RADIUS_CONTROL);
+    p.rect_filled(r, rad, fill);
+    p.rect_stroke(r, rad, egui::Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
     let (text, col) = if value.is_empty() {
         (hint.to_string(), t.faint)
     } else if password {

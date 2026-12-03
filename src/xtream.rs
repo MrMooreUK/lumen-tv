@@ -4,6 +4,7 @@
 use crate::model::{self, episode_label};
 use crate::store::{PlaylistSource, SourceKind};
 use serde_json::Value;
+use std::io::Read;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
@@ -46,13 +47,15 @@ pub struct LoadOut {
     pub detail: Option<SeriesDetail>,
     /// The provider answered, and this show is not in its series list.
     pub missing: bool,
+    /// Why the lookup failed, when it did not simply miss.
+    pub error: Option<String>,
 }
 
 /// Login for an Xtream playlist, or for an M3U link that is really an Xtream server.
 pub fn creds(pl: &PlaylistSource, sample_url: &str) -> Option<Creds> {
     match pl.kind {
         SourceKind::Xtream => {
-            let base = pl.location.trim().trim_end_matches('/').to_string();
+            let base = api_base(&pl.location);
             if base.is_empty() || pl.username.is_empty() {
                 None
             } else {
@@ -76,53 +79,99 @@ pub fn stream_id(url: &str) -> Option<String> {
     }
 }
 
-pub fn load_series(creds: &Creds, ua: &str, show: &str, catalog: Option<Vec<SeriesHit>>) -> LoadOut {
-    let (catalog, fetched) = match catalog {
-        Some(c) => (c, false),
-        None => match fetch_catalog(creds, ua) {
-            Ok(c) => (c, true),
-            Err(_) => return LoadOut { catalog: None, detail: None, missing: false },
-        },
-    };
-    let catalog_out = fetched.then(|| catalog.clone());
-    let Some(hit) = find_hit(&catalog, show) else {
-        return LoadOut { catalog: catalog_out, detail: None, missing: true };
+pub fn load_series(creds: &Creds, ua: &str, show: &str, group: &str, catalog: Option<Vec<SeriesHit>>) -> LoadOut {
+    if let Some(catalog) = catalog {
+        return finish(creds, ua, show, catalog, true);
+    }
+    // One category is small enough for the TV. The full series list often is not.
+    if let Some(cat) = category_id(creds, ua, group) {
+        if let Ok(hits) = fetch_catalog(creds, ua, Some(cat.as_str())) {
+            if find_hit(&hits, show).is_some() {
+                return finish(creds, ua, show, hits, false);
+            }
+        }
+    }
+    match fetch_catalog(creds, ua, None) {
+        Ok(hits) => finish(creds, ua, show, hits, true),
+        Err(e) => LoadOut { catalog: None, detail: None, missing: false, error: Some(e) },
+    }
+}
+
+fn finish(creds: &Creds, ua: &str, show: &str, catalog: Vec<SeriesHit>, full: bool) -> LoadOut {
+    let keep = full.then(|| catalog.clone());
+    let Some(hit) = find_hit(&catalog, show).cloned() else {
+        return LoadOut { catalog: keep, detail: None, missing: true, error: None };
     };
     match fetch_detail(creds, ua, &hit.id) {
-        Ok(d) => LoadOut { catalog: catalog_out, detail: Some(d), missing: false },
-        Err(_) => LoadOut { catalog: catalog_out, detail: None, missing: false },
+        Ok(d) => LoadOut { catalog: keep, detail: Some(d), missing: false, error: None },
+        Err(e) => LoadOut { catalog: keep, detail: None, missing: false, error: Some(e) },
     }
 }
 
 pub fn find_hit<'a>(hits: &'a [SeriesHit], show: &str) -> Option<&'a SeriesHit> {
     let n = model::norm(show);
     let b = base_name(show);
-    hits.iter().find(|h| h.norm == n).or_else(|| hits.iter().find(|h| !b.is_empty() && h.base == b))
+    hits.iter()
+        .find(|h| h.norm == n || same_show(&h.norm, &n))
+        .or_else(|| hits.iter().find(|h| !b.is_empty() && (h.base == b || same_show(&h.base, &b))))
 }
 
-fn fetch_catalog(creds: &Creds, ua: &str) -> Result<Vec<SeriesHit>, String> {
-    let v = get_api(creds, ua, "get_series", &[])?;
+/// "North" and "North 2019" are the same show. A short shared prefix is not.
+fn same_show(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    short.len() >= 4 && long.starts_with(short) && long[short.len()..].chars().all(|c| c.is_ascii_digit()) && (long.len() - short.len()) == 4
+}
+
+fn category_id(creds: &Creds, ua: &str, group: &str) -> Option<String> {
+    let g = model::norm(group);
+    if g.len() < 3 {
+        return None;
+    }
+    let v = get_api(creds, ua, "get_series_categories", &[]).ok()?;
+    let mut exact = None;
+    let mut loose = None;
+    for row in rows_of(&v) {
+        let Some(name) = text(row.get("category_name")).or_else(|| text(row.get("name"))) else { continue };
+        let Some(id) = text(row.get("category_id")).or_else(|| text(row.get("id"))) else { continue };
+        let n = model::norm(&name);
+        if n == g {
+            exact = Some(id);
+            break;
+        }
+        if loose.is_none() && n.len() >= 4 && (g.contains(n.as_str()) || n.contains(g.as_str())) {
+            loose = Some(id);
+        }
+    }
+    exact.or(loose)
+}
+
+fn fetch_catalog(creds: &Creds, ua: &str, category: Option<&str>) -> Result<Vec<SeriesHit>, String> {
+    let extra: Vec<(&str, &str)> = match category {
+        Some(id) => vec![("category_id", id)],
+        None => vec![],
+    };
+    let v = get_api(creds, ua, "get_series", &extra)?;
     let hits = hits_from(&v);
     if hits.is_empty() { Err("The provider returned no series.".into()) } else { Ok(hits) }
 }
 
 fn fetch_detail(creds: &Creds, ua: &str, series_id: &str) -> Result<SeriesDetail, String> {
     let v = get_api(creds, ua, "get_series_info", &[("series_id", series_id)])?;
+    detail_from(&v)
+}
+
+pub fn detail_from(v: &Value) -> Result<SeriesDetail, String> {
     let info = v.get("info").and_then(|i| i.as_object());
-    let plot = info.and_then(|i| text(i.get("plot"))).unwrap_or_default();
-    let cover = info.and_then(|i| text(i.get("cover"))).filter(|s| s.starts_with("http"));
+    let plot = info.and_then(|i| text(i.get("plot")).or_else(|| text(i.get("description")))).unwrap_or_default();
+    let cover = info.and_then(|i| text(i.get("cover")).or_else(|| text(i.get("cover_big")))).filter(|s| s.starts_with("http"));
     let rating = info.and_then(|i| text(i.get("rating"))).unwrap_or_default();
     let mut episodes = Vec::new();
-    if let Some(map) = v.get("episodes").and_then(|e| e.as_object()) {
-        for (key, val) in map {
-            let season_key = key.parse().unwrap_or(0);
-            let Some(rows) = val.as_array() else { continue };
-            for row in rows {
-                if let Some(ep) = episode_from(row, season_key) {
-                    episodes.push(ep);
-                }
-            }
-        }
+    if let Some(eps) = v.get("episodes") {
+        let parsed = eps.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+        collect_episodes(parsed.as_ref().unwrap_or(eps), 0, &mut episodes);
     }
     if plot.is_empty() && episodes.is_empty() {
         return Err("The provider returned no episode details.".into());
@@ -130,38 +179,129 @@ fn fetch_detail(creds: &Creds, ua: &str, series_id: &str) -> Result<SeriesDetail
     Ok(SeriesDetail { plot, cover, rating, episodes })
 }
 
+fn episode_like(v: &Value) -> bool {
+    v.get("id").is_some() || v.get("stream_id").is_some() || v.get("episode_num").is_some() || v.get("title").is_some()
+}
+
+fn collect_episodes(v: &Value, season_hint: u32, out: &mut Vec<EpisodeInfo>) {
+    match v {
+        Value::Array(rows) => {
+            for row in rows {
+                if row.get("episodes").is_some() && row.get("id").is_none() && row.get("stream_id").is_none() && row.get("episode_num").is_none() {
+                    let season = num_at(row, "season").or_else(|| num_at(row, "season_number")).unwrap_or(season_hint);
+                    if let Some(inner) = row.get("episodes") {
+                        collect_episodes(inner, season, out);
+                    }
+                } else if let Some(ep) = episode_from(row, season_hint) {
+                    out.push(ep);
+                }
+            }
+        }
+        Value::Object(map) => {
+            if map.contains_key("id") || map.contains_key("stream_id") || map.contains_key("episode_num") || map.contains_key("title") {
+                if let Some(ep) = episode_from(v, season_hint) {
+                    out.push(ep);
+                }
+                return;
+            }
+            for (key, val) in map {
+                let season = if episode_like(val) { season_hint } else { key.parse().ok().unwrap_or(season_hint) };
+                collect_episodes(val, season, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn hits_from(v: &Value) -> Vec<SeriesHit> {
-    let rows: Vec<&Value> = if let Some(a) = v.as_array() {
+    let mut out = Vec::new();
+    walk_hits(v, &mut out);
+    out
+}
+
+fn walk_hits(v: &Value, out: &mut Vec<SeriesHit>) {
+    match v {
+        Value::Array(rows) => {
+            for row in rows {
+                walk_hits(row, out);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(hit) = hit_from(map) {
+                out.push(hit);
+            } else {
+                for val in map.values() {
+                    walk_hits(val, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn hit_from(map: &serde_json::Map<String, Value>) -> Option<SeriesHit> {
+    if map.contains_key("episode_num") || map.contains_key("category_name") {
+        return None;
+    }
+    let name = text(map.get("name")).or_else(|| text(map.get("title")))?;
+    let id = text(map.get("series_id")).or_else(|| text(map.get("id")))?;
+    Some(SeriesHit { id, norm: model::norm(&name), base: base_name(&name) })
+}
+
+fn rows_of(v: &Value) -> Vec<&Value> {
+    if let Some(a) = v.as_array() {
         a.iter().collect()
     } else if let Some(o) = v.as_object() {
-        o.get("data").and_then(|d| d.as_array()).map(|a| a.iter().collect()).unwrap_or_else(|| o.values().filter(|x| x.get("series_id").is_some() || x.get("name").is_some()).collect())
+        o.get("data").and_then(|d| d.as_array()).map(|a| a.iter().collect()).unwrap_or_else(|| o.values().collect())
     } else {
         Vec::new()
-    };
-    rows.into_iter()
-        .filter_map(|row| {
-            let name = text(row.get("name"))?;
-            let id = text(row.get("series_id")).or_else(|| text(row.get("id")))?;
-            Some(SeriesHit { id, norm: model::norm(&name), base: base_name(&name) })
-        })
-        .collect()
+    }
 }
 
 pub fn episode_from(row: &Value, season_key: u32) -> Option<EpisodeInfo> {
-    let id = text(row.get("id"))?;
     let info = row.get("info").and_then(|i| i.as_object());
-    let season = text(row.get("season"))
-        .and_then(|s| s.parse().ok())
-        .or_else(|| info.and_then(|i| text(i.get("season")).and_then(|s| s.parse().ok())))
-        .filter(|s| *s > 0)
-        .unwrap_or(season_key);
-    let episode = text(row.get("episode_num")).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let title = useful_title(&text(row.get("title")).unwrap_or_default(), episode);
-    let plot = info.and_then(|i| text(i.get("plot"))).unwrap_or_default();
+    let id = text(row.get("id"))
+        .or_else(|| text(row.get("stream_id")))
+        .or_else(|| text(row.get("episode_id")))
+        .or_else(|| text(row.get("direct_source")).as_deref().and_then(stream_id))
+        .unwrap_or_default();
+    let season = num_at(row, "season").or_else(|| info.and_then(|i| num_in(i, "season"))).filter(|s| *s > 0).unwrap_or(season_key);
+    let mut episode = num_at(row, "episode_num").or_else(|| info.and_then(|i| num_in(i, "episode_num"))).unwrap_or(0);
+    let raw_title = text(row.get("title"))
+        .or_else(|| text(row.get("name")))
+        .or_else(|| info.and_then(|i| text(i.get("title")).or_else(|| text(i.get("name")))))
+        .unwrap_or_default();
+    if episode == 0 {
+        let (mark, _) = episode_label(&raw_title);
+        if mark.episode > 0 {
+            episode = mark.episode;
+        }
+    }
+    let title = useful_title(&raw_title, episode);
+    let plot = text(row.get("plot")).or_else(|| info.and_then(|i| text(i.get("plot")).or_else(|| text(i.get("description"))))).unwrap_or_default();
     let runtime_s = info.map(runtime_of).unwrap_or(0);
     let image = info.and_then(|i| text(i.get("movie_image")).or_else(|| text(i.get("cover_big")))).filter(|s| s.starts_with("http"));
     let rating = info.and_then(|i| text(i.get("rating"))).unwrap_or_default();
+    if id.is_empty() && title.is_empty() && episode == 0 && plot.is_empty() {
+        return None;
+    }
     Some(EpisodeInfo { id, season, episode, title, plot, runtime_s, image, rating })
+}
+
+fn num_at(v: &Value, key: &str) -> Option<u32> {
+    v.get(key).and_then(as_u32)
+}
+
+fn num_in(map: &serde_json::Map<String, Value>, key: &str) -> Option<u32> {
+    map.get(key).and_then(as_u32)
+}
+
+fn as_u32(raw: &Value) -> Option<u32> {
+    raw.as_u64()
+        .map(|n| n as u32)
+        .or_else(|| raw.as_f64().map(|n| n as u32))
+        .or_else(|| raw.as_str().and_then(|s| s.trim().parse().ok()))
+        .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<f64>().ok().map(|n| n as u32)))
 }
 
 /// Drop titles that are only the episode number. A title after `S01E02` is kept.
@@ -288,7 +428,8 @@ fn creds_from_series_url(url: &str) -> Option<Creds> {
 }
 
 fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)]) -> Result<Value, String> {
-    let mut url = format!("{}/player_api.php?username={}&password={}&action={action}", creds.base.trim_end_matches('/'), enc(&creds.user), enc(&creds.pass));
+    let base = api_base(&creds.base);
+    let mut url = format!("{base}/player_api.php?username={}&password={}&action={action}", enc(&creds.user), enc(&creds.pass));
     for (k, v) in extra {
         url.push('&');
         url.push_str(k);
@@ -296,10 +437,57 @@ fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)]) -> Res
         url.push_str(&enc(v));
     }
     let agent = if ua.is_empty() { "LumenTV/1.0" } else { ua };
-    let resp = ureq::get(&url).header("User-Agent", agent).config().timeout_global(Some(Duration::from_secs(40))).build().call().map_err(|e| crate::redact::redact_urls(&e.to_string()))?;
+    let resp = ureq::get(&url)
+        .header("User-Agent", agent)
+        .header("Accept", "application/json")
+        .config()
+        .timeout_global(Some(Duration::from_secs(90)))
+        .build()
+        .call()
+        .map_err(|e| short_err(&e.to_string()))?;
     let mut body = resp.into_body();
-    let body = body.with_config().limit(crate::loader::API_MAX).read_to_string().map_err(|e| crate::redact::redact_urls(&e.to_string()))?;
-    serde_json::from_str(&body).map_err(|_| "The provider's series list could not be read.".to_string())
+    let bytes = body.with_config().limit(crate::loader::API_MAX).read_to_vec().map_err(|e| short_err(&e.to_string()))?;
+    parse_json(&bytes)
+}
+
+fn api_base(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let cut = url.split('?').next().unwrap_or(url);
+    let cut = cut.split("/get.php").next().unwrap_or(cut);
+    let cut = cut.split("/player_api.php").next().unwrap_or(cut);
+    cut.trim_end_matches('/').to_string()
+}
+
+fn parse_json(body: &[u8]) -> Result<Value, String> {
+    let owned;
+    let bytes = if body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(body).read_to_end(&mut out).map_err(|e| short_err(&e.to_string()))?;
+        owned = out;
+        owned.as_slice()
+    } else {
+        body
+    };
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if let Ok(v) = serde_json::from_str::<Value>(text) {
+        return Ok(v);
+    }
+    let start = text.find(['{', '[']).ok_or_else(|| "The provider's series list could not be read.".to_string())?;
+    let end = text.rfind(['}', ']']).ok_or_else(|| "The provider's series list could not be read.".to_string())?;
+    if end < start {
+        return Err("The provider's series list could not be read.".into());
+    }
+    serde_json::from_str(&text[start..=end]).map_err(|_| "The provider's series list could not be read.".to_string())
+}
+
+fn short_err(e: &str) -> String {
+    let e = crate::redact::redact_urls(e).replace('\n', " ");
+    let mut s: String = e.chars().take(90).collect();
+    if e.chars().count() > 90 {
+        s.push('…');
+    }
+    s
 }
 
 /// Percent-encodes a query value (everything but letters, digits and `-_.~`).
@@ -360,6 +548,26 @@ mod tests {
         assert_eq!((ep.season, ep.episode, ep.runtime_s), (1, 2, 2400));
         assert_eq!(episode_from(&named, 1).unwrap().title, "The Door");
         assert_eq!(useful_title("Pilot", 2), "Pilot");
+        let wrapped = hits_from(&serde_json::json!({"series": [{"series_id": 12, "name": "North (2019)"}]}));
+        assert_eq!(find_hit(&wrapped, "North 2019").unwrap().id, "12");
+        let odd = serde_json::json!({
+            "info": {"plot": ""},
+            "episodes": {
+                "1": {"2": {"stream_id": "55", "episode_num": "2", "title": "The Door", "season": 1, "info": {"plot": "They open the door."}}}
+            }
+        });
+        let detail = detail_from(&odd).unwrap();
+        assert_eq!(detail.episodes.len(), 1);
+        assert_eq!(detail.episodes[0].id, "55");
+        assert_eq!(detail.episodes[0].title, "The Door");
+        let listed = serde_json::json!({
+            "info": {"plot": "A show"},
+            "episodes": [{"id": "9", "season": 1, "episode_num": 4, "title": "Pilot"}]
+        });
+        let detail = detail_from(&listed).unwrap();
+        assert_eq!((detail.episodes[0].season, detail.episodes[0].episode, detail.episodes[0].title.as_str()), (1, 4, "Pilot"));
+        let messy = parse_json(b"\xef\xbb\xbfwarning\n[{\"series_id\":3,\"name\":\"Quiz\"}]").unwrap();
+        assert_eq!(hits_from(&messy)[0].id, "3");
     }
 
     #[test]

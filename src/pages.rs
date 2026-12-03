@@ -36,11 +36,11 @@ fn tabs(ui: &mut egui::Ui, t: &theme::Ui, sel: &mut usize, names: &[&str], ring:
             let on = *sel == i;
             let b = egui::Button::new(RichText::new(*n).color(if on { Color32::WHITE } else { t.dim }))
                 .fill(if on { t.sel_strong } else { alpha(Color32::WHITE, 10) })
-                .corner_radius(CornerRadius::same(15))
-                .min_size(vec2(0.0, 32.0));
+                .corner_radius(CornerRadius::same((theme::CONTROL_H / 2.0) as u8))
+                .min_size(vec2(0.0, theme::CONTROL_H));
             let r = ui.add(b);
             if ring && on {
-                widgets::focus_ring(ui.painter(), r.rect, 15.0, t);
+                widgets::focus_ring(ui.painter(), r.rect, theme::CONTROL_H / 2.0, t);
             }
             if r.clicked() {
                 *sel = i;
@@ -68,7 +68,7 @@ impl App {
         let now = ui.input(|i| i.time);
         let area = ui.max_rect();
         let body = self.header(ui, area, "Library", "Continue watching, recordings, reminders and your lists");
-        let bar = Rect::from_min_size(body.min, vec2(body.width(), 36.0));
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), theme::CONTROL_H + 4.0));
         self.nav.tabs_rect = bar;
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
             let later_n = if self.loading.is_some() { self.s.watch_later.len() } else { self.s.watch_later.iter().filter(|k| self.lib.by_key.contains_key(*k)).count() };
@@ -116,7 +116,7 @@ impl App {
             .cloned()
             .collect();
         if rows.is_empty() {
-            self.empty(ui, "Nothing to continue", "Pause a film or an episode and leave. It will be waiting here.");
+            self.empty(ui, Icon::History, "Nothing to continue", "Pause a film or an episode and leave. It will be waiting here.");
             return;
         }
         let mut play: Option<String> = None;
@@ -139,19 +139,19 @@ impl App {
             };
             let pr = Rect::from_min_size(r.min + vec2(10.0, 8.0), vec2(42.0, 62.0));
             widgets::poster(p, pr, self.art.get(logo.as_deref()), hue, &label, 13.0, 8);
-            let g = widgets::fit(p, &item.title, t.font(16.0), t.text, r.width() - 280.0);
+            let g = widgets::fit(p, &item.title, t.font(16.0), t.text, r.width() - 320.0);
             p.galley(r.min + vec2(64.0, 12.0), g, t.text);
             let sub = format!("{kind}  ·  {}", remain_pages(item.pos_ms, item.dur_ms));
             p.text(r.min + vec2(64.0, 38.0), Align2::LEFT_TOP, sub, t.font(12.5), t.dim);
-            widgets::progress(p, Rect::from_min_size(r.min + vec2(64.0, 60.0), vec2((r.width() - 300.0).max(80.0), 5.0)), item.pos_ms as f32 / item.dur_ms.max(1) as f32, &t);
-            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 18.0), pos2(r.right() - 8.0, r.bottom() - 18.0));
+            widgets::progress(p, Rect::from_min_size(r.min + vec2(64.0, 60.0), vec2((r.width() - 340.0).max(80.0), 5.0)), item.pos_ms as f32 / item.dur_ms.max(1) as f32, &t);
+            let br = Rect::from_min_max(pos2(r.right() - 240.0, r.top() + 14.0), pos2(r.right() - 8.0, r.bottom() - 14.0));
             let key = item.key.clone();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                if ui.button("Remove").clicked() {
-                    drop_key = Some(key.clone());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if accent_button(ui, &t, "Play").clicked() {
+                    play = Some(key.clone());
                 }
-                if ui.button("Play").clicked() {
-                    play = Some(key);
+                if soft_button(ui, &t, "Remove").clicked() {
+                    drop_key = Some(key);
                 }
             });
         }
@@ -165,19 +165,14 @@ impl App {
         }
     }
 
-    fn empty(&self, ui: &mut egui::Ui, title: &str, hint: &str) {
-        let t = self.t;
-        ui.add_space(50.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(title).size(17.0).color(t.dim));
-            ui.label(RichText::new(hint).color(t.faint));
-        });
+    fn empty(&self, ui: &mut egui::Ui, icon: Icon, title: &str, hint: &str) {
+        crate::screens::empty_state(ui, &self.t, icon, title, hint);
     }
 
     fn recordings_list(&mut self, ui: &mut egui::Ui, now: f64) {
         let t = self.t;
         if self.s.recordings.is_empty() {
-            self.empty(ui, "No recordings", "Use Record on a channel or in the TV guide.");
+            self.empty(ui, Icon::Record, "No recordings", "Use Record on a channel or in the TV guide.");
             return;
         }
         let mut remove: Option<u64> = None;
@@ -206,27 +201,30 @@ impl App {
                 RecState::Cancelled => ("Cancelled".to_string(), alpha(Color32::WHITE, 20)),
             };
             widgets::chip(p, pos2(r.right() - 400.0, r.center().y - 10.0), &label, chip, Color32::WHITE, &t);
-            let br = Rect::from_min_max(pos2(r.right() - 230.0, r.top() + 14.0), pos2(r.right() - 8.0, r.bottom() - 14.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            let br = Rect::from_min_max(pos2(r.right() - 250.0, r.top() + 12.0), pos2(r.right() - 8.0, r.bottom() - 12.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                 match rec.state {
                     RecState::Recording => {
-                        if ui.button("Stop").clicked() {
+                        if soft_button(ui, &t, "Stop").clicked() {
                             stop = Some(rec.id);
                         }
                     }
                     RecState::Scheduled => {
-                        if ui.button("Cancel").clicked() {
+                        if soft_button(ui, &t, "Cancel").clicked() {
+                            remove = Some(rec.id);
+                        }
+                    }
+                    RecState::Done => {
+                        if accent_button(ui, &t, "Play").clicked() {
+                            play = Some((rec.file.clone(), rec.title.clone()));
+                        }
+                        if soft_button(ui, &t, "Delete").clicked() {
                             remove = Some(rec.id);
                         }
                     }
                     _ => {
-                        if ui.button("Delete").clicked() {
+                        if soft_button(ui, &t, "Delete").clicked() {
                             remove = Some(rec.id);
-                        }
-                        if rec.state == RecState::Done {
-                            if ui.button("Play").clicked() {
-                                play = Some((rec.file.clone(), rec.title.clone()));
-                            }
                         }
                     }
                 }
@@ -256,7 +254,7 @@ impl App {
     fn reminders_list(&mut self, ui: &mut egui::Ui, now: f64) {
         let t = self.t;
         if self.s.reminders.is_empty() {
-            self.empty(ui, "No reminders", "Click the bell next to an upcoming program to be reminded when it starts.");
+            self.empty(ui, Icon::Bell, "No reminders", "Choose the bell next to an upcoming programme to be reminded when it starts.");
             return;
         }
         let mut del: Option<usize> = None;
@@ -269,13 +267,13 @@ impl App {
             widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Bell, t.p.accent_light);
             p.text(r.min + vec2(48.0, 10.0), Align2::LEFT_TOP, &rem.title, t.font(15.0), t.text);
             p.text(r.min + vec2(48.0, 33.0), Align2::LEFT_TOP, format!("{}  ·  {} {}", rem.channel_name, day_label(rem.start, self.now), hm(rem.start)), t.font(12.0), t.dim);
-            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 12.0), pos2(r.right() - 8.0, r.bottom() - 12.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                if ui.button("Delete").clicked() {
-                    del = Some(k);
-                }
-                if rem.start <= self.now && ui.button("Watch").clicked() {
+            let br = Rect::from_min_max(pos2(r.right() - 240.0, r.top() + 10.0), pos2(r.right() - 8.0, r.bottom() - 10.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if rem.start <= self.now && accent_button(ui, &t, "Watch").clicked() {
                     watch = Some(rem.channel_key.clone());
+                }
+                if soft_button(ui, &t, "Delete").clicked() {
+                    del = Some(k);
                 }
             });
         }
@@ -295,7 +293,7 @@ impl App {
         let t = self.t;
         let items: Vec<usize> = self.s.my_list.iter().filter_map(|k| self.lib.by_key.get(k).copied()).collect();
         if items.is_empty() {
-            self.empty(ui, "Your list is empty", "Add movies and shows with “+ My list”.");
+            self.empty(ui, Icon::List, "Your list is empty", "Hold OK on a film or a show, then choose Add to My list.");
             return;
         }
         let mut play = None;
@@ -305,16 +303,17 @@ impl App {
             let (resp, r) = widgets::row(ui, 64.0, false, &t);
             let p = ui.painter();
             widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
-            p.text(r.min + vec2(58.0, 14.0), Align2::LEFT_TOP, &c.name, t.font(15.0), t.text);
+            let g = widgets::fit(p, &c.name, t.font(15.0), t.text, r.width() - 320.0);
+            p.galley(r.min + vec2(58.0, 14.0), g, t.text);
             p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
             let key = c.key.clone();
-            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 14.0), pos2(r.right() - 8.0, r.bottom() - 14.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                if ui.button("Remove").clicked() {
-                    rm = Some(key.clone());
-                }
-                if ui.button("Play").clicked() {
+            let br = Rect::from_min_max(pos2(r.right() - 240.0, r.top() + 12.0), pos2(r.right() - 8.0, r.bottom() - 12.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if accent_button(ui, &t, "Play").clicked() {
                     play = Some(ci);
+                }
+                if soft_button(ui, &t, "Remove").clicked() {
+                    rm = Some(key.clone());
                 }
             });
             if resp.double_clicked() {
@@ -334,7 +333,7 @@ impl App {
         let t = self.t;
         let items: Vec<usize> = self.s.watch_later.iter().filter_map(|k| self.lib.by_key.get(k).copied()).collect();
         if items.is_empty() {
-            self.empty(ui, "Nothing saved for later", "Use Watch later on a movie or an episode.");
+            self.empty(ui, Icon::List, "Nothing saved for later", "Hold OK on a film or an episode, then choose Watch later.");
             return;
         }
         let mut play = None;
@@ -344,16 +343,17 @@ impl App {
             let (resp, r) = widgets::row(ui, 64.0, false, &t);
             let p = ui.painter();
             widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
-            p.text(r.min + vec2(58.0, 14.0), Align2::LEFT_TOP, &c.name, t.font(15.0), t.text);
+            let g = widgets::fit(p, &c.name, t.font(15.0), t.text, r.width() - 320.0);
+            p.galley(r.min + vec2(58.0, 14.0), g, t.text);
             p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
             let key = c.key.clone();
-            let br = Rect::from_min_max(pos2(r.right() - 200.0, r.top() + 14.0), pos2(r.right() - 8.0, r.bottom() - 14.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                if ui.button("Remove").clicked() {
-                    rm = Some(key.clone());
-                }
-                if ui.button("Play").clicked() {
+            let br = Rect::from_min_max(pos2(r.right() - 240.0, r.top() + 12.0), pos2(r.right() - 8.0, r.bottom() - 12.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                if accent_button(ui, &t, "Play").clicked() {
                     play = Some(ci);
+                }
+                if soft_button(ui, &t, "Remove").clicked() {
+                    rm = Some(key.clone());
                 }
             });
             if resp.double_clicked() {
@@ -762,11 +762,11 @@ impl App {
         let p = ui.painter();
         for (i, th) in THEMES.iter().enumerate() {
             let r = theme::theme_cell(i, grid.min, cols, sw, sh, gap);
-            widgets::gradient_rounded(p, r, 12.0, th.light, th.bg, th.bg, th.dark);
+            widgets::gradient_rounded(p, r, theme::RADIUS_CONTROL as f32, th.light, th.bg, th.bg, th.dark);
             p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);
             p.text(r.left_bottom() + vec2(10.0, -9.0), Align2::LEFT_BOTTOM, th.name, t.font(12.0), Color32::WHITE);
             if i == shown {
-                p.rect_stroke(r, CornerRadius::same(12), Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
+                p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
             }
         }
         if let Some(i) = pick {
@@ -858,8 +858,8 @@ impl App {
             ui.label("Audio passthrough");
             ui.checkbox(&mut st.audio_passthrough, "");
             ui.end_row();
-            ui.label("Audio offset");
-            pick_i64(ui, "Audio offset", &mut st.audio_offset_ms, &AUDIO_OFFSETS, offset_name);
+            ui.label("Default sound sync");
+            pick_i64(ui, "Default sound sync", &mut st.audio_offset_ms, &AUDIO_OFFSETS, offset_name);
             ui.end_row();
         });
         let after = {
@@ -1041,41 +1041,47 @@ impl App {
         });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if soft_button(ui, "Clear recent channels").clicked() {
+            if soft_button(ui, &t, "Clear recent channels").clicked() {
                 self.s.history.clear();
                 self.version += 1;
                 self.dirty = true;
                 self.toast("History cleared", now);
             }
-            if soft_button(ui, "Reset watch time").clicked() {
+            if soft_button(ui, &t, "Reset watch time").clicked() {
                 self.s.watch_seconds.clear();
                 self.version += 1;
                 self.dirty = true;
                 self.toast("Watch time reset", now);
             }
-            if soft_button(ui, "Clear continue watching").clicked() {
+            if soft_button(ui, &t, "Clear continue watching").clicked() {
                 self.s.progress.clear();
                 self.dirty = true;
                 self.toast("Continue watching cleared", now);
             }
-            if soft_button(ui, "Clear watched").clicked() {
+            if soft_button(ui, &t, "Clear watched").clicked() {
                 self.s.watched.clear();
                 self.dirty = true;
                 self.toast("Watched marks cleared", now);
+            }
+            if soft_button(ui, &t, "Clear sound sync").clicked() {
+                self.s.sync.clear();
+                self.dirty = true;
+                self.push_audio_prefs();
+                self.toast("Sound sync cleared", now);
             }
         });
         ui.add_space(16.0);
         section_label(ui, &t, "Backup");
         ui.label(RichText::new(format!("Your data is stored in {}", crate::store::dir().display())).color(t.faint).size(12.0));
         ui.horizontal(|ui| {
-            if soft_button(ui, "Backup data").clicked() {
+            if soft_button(ui, &t, "Backup data").clicked() {
                 let dest = crate::platform::backup_file();
                 match serde_json::to_vec_pretty(&self.s).map(|b| std::fs::write(&dest, b)) {
                     Ok(Ok(())) => self.toast(format!("Backup created: {}", dest.display()), now),
                     _ => self.toast("Failed to create backup", now),
                 }
             }
-            if soft_button(ui, "Restore data").clicked() {
+            if soft_button(ui, &t, "Restore data").clicked() {
                 let src = crate::platform::backup_file();
                 match std::fs::read(&src).ok().and_then(|b| serde_json::from_slice::<crate::store::Saved>(&b).ok()) {
                     Some(s) => {
@@ -1122,7 +1128,7 @@ impl App {
             }
             crate::updater::Status::Current => {
                 ui.label(RichText::new("You're on the latest version.").color(t.dim));
-                if soft_button(ui, "Check again").clicked() {
+                if soft_button(ui, &t, "Check again").clicked() {
                     self.update.check(ui.ctx());
                 }
             }
@@ -1152,7 +1158,7 @@ impl App {
             }
             crate::updater::Status::Failed(msg) => {
                 ui.label(RichText::new(msg).color(Color32::from_rgb(255, 179, 171)));
-                if soft_button(ui, "Try again").clicked() {
+                if soft_button(ui, &t, "Try again").clicked() {
                     self.update.check(ui.ctx());
                 }
             }
