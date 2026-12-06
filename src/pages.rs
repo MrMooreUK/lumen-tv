@@ -387,7 +387,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(nav.shrink(10.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, n) in SETTINGS_TABS.iter().enumerate() {
-                let (resp, r) = widgets::row(ui, row_h, self.settings_tab == i, &t);
+                let (resp, r) = widgets::row_mark(ui, row_h, widgets::Mark::of(self.settings_tab == i, self.nav.zone == Zone::Tabs), &t);
                 let g = widgets::fit(ui.painter(), n, t.font(13.5), t.text, r.width() - 20.0);
                 ui.painter().galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, t.text);
                 if ring && self.settings_tab == i {
@@ -409,11 +409,6 @@ impl App {
                 ui.heading(SETTINGS_TABS[self.settings_tab]);
                 ui.add_space(10.0);
                 self.page_seed(ui);
-                {
-                    let hint = if self.nav.zone == Zone::Page { "Press Back to return to the list" } else { "Press OK or Right to change these settings" };
-                    ui.label(RichText::new(hint).color(t.faint).size(13.0));
-                    ui.add_space(6.0);
-                }
                 match self.settings_tab {
                     0 => self.set_playlists(ui),
                     1 => self.set_guide(ui),
@@ -1047,36 +1042,53 @@ impl App {
             ui.end_row();
         });
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if soft_button(ui, &t, "Clear recent channels").clicked() {
-                self.s.history.clear();
-                self.version += 1;
-                self.dirty = true;
-                self.toast("History cleared", now);
-            }
-            if soft_button(ui, &t, "Reset watch time").clicked() {
-                self.s.watch_seconds.clear();
-                self.version += 1;
-                self.dirty = true;
-                self.toast("Watch time reset", now);
-            }
-            if soft_button(ui, &t, "Clear continue watching").clicked() {
-                self.s.progress.clear();
-                self.dirty = true;
-                self.toast("Continue watching cleared", now);
-            }
-            if soft_button(ui, &t, "Clear watched").clicked() {
-                self.s.watched.clear();
-                self.dirty = true;
-                self.toast("Watched marks cleared", now);
-            }
-            if soft_button(ui, &t, "Clear sound sync").clicked() {
-                self.s.sync.clear();
-                self.dirty = true;
-                self.push_audio_prefs();
-                self.toast("Sound sync cleared", now);
+        // Resets erase things that can't be got back: each needs a second press within 4 s.
+        const RESETS: [(&str, &str); 5] = [
+            ("Clear recent channels", "History cleared"),
+            ("Reset watch time", "Watch time reset"),
+            ("Clear continue watching", "Continue watching cleared"),
+            ("Clear watched", "Watched marks cleared"),
+            ("Clear sound sync", "Sound sync cleared"),
+        ];
+        section_label(ui, &t, "Reset");
+        if self.reset_armed.is_some_and(|(_, until)| now > until) {
+            self.reset_armed = None;
+        }
+        let mut done = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, _)) in RESETS.iter().enumerate() {
+                let armed = self.reset_armed.is_some_and(|(k, _)| k == i);
+                let text = if armed { "Press again to clear" } else { label };
+                if soft_button(ui, &t, text).clicked() {
+                    if armed {
+                        done = Some(i);
+                    } else {
+                        self.reset_armed = Some((i, now + 4.0));
+                    }
+                }
             }
         });
+        if let Some(i) = done {
+            self.reset_armed = None;
+            match i {
+                0 => {
+                    self.s.history.clear();
+                    self.version += 1;
+                }
+                1 => {
+                    self.s.watch_seconds.clear();
+                    self.version += 1;
+                }
+                2 => self.s.progress.clear(),
+                3 => self.s.watched.clear(),
+                _ => {
+                    self.s.sync.clear();
+                    self.push_audio_prefs();
+                }
+            }
+            self.dirty = true;
+            self.toast(RESETS[i].1, now);
+        }
         ui.add_space(16.0);
         section_label(ui, &t, "Backup");
         ui.label(RichText::new(format!("Your data is stored in {}", crate::store::dir().display())).color(t.faint).size(13.0));
@@ -1113,10 +1125,8 @@ impl App {
             ("Back", "Go back one step"),
             ("Hold Back", "Leave the app"),
         ] {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(k).monospace().color(t.p.accent_light));
-                ui.label(RichText::new(d).color(t.dim));
-            });
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 30.0), Sense::hover());
+            widgets::hints(ui.painter(), pos2(r.left(), r.center().y), egui::Align::Min, &format!("{k}  {d}"), &t);
         }
         let _ = Rect::NOTHING;
     }

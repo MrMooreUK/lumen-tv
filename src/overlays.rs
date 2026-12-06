@@ -128,7 +128,7 @@ impl App {
                     p.galley(egui::pos2(left, y), g, t.dim);
                 }
             }
-            p.text(egui::pos2(left, card.bottom() - 28.0), Align2::LEFT_CENTER, hint, t.font(14.0), t.dim);
+            widgets::hints(&p, egui::pos2(left, card.bottom() - 30.0), egui::Align::Min, hint, &t);
             clicked = scrim.clicked();
         });
         // Pointer users (the preview window): a click does what OK does.

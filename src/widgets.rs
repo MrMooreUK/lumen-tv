@@ -71,8 +71,9 @@ pub fn gradient_rounded(p: &Painter, r: Rect, rad: f32, tl: Color32, tr: Color32
 
 /// Generated logo / poster: rounded gradient tile with initials.
 pub fn art_tile(p: &Painter, r: Rect, hue: f32, label: &str, size: f32, radius: u8) {
-    let a = hue_color(hue, 0.55, 0.62);
-    let b = hue_color(hue + 0.08, 0.65, 0.30);
+    // Muted, so a wall of generated posters doesn't out-shout real artwork and the focus ring.
+    let a = hue_color(hue, 0.32, 0.46);
+    let b = hue_color(hue + 0.08, 0.40, 0.22);
     gradient_rounded(p, r, radius as f32, a, mix_hue(a, b), mix_hue(a, b), b);
     p.rect_stroke(r, CornerRadius::same(radius), Stroke::new(1.0, alpha(Color32::WHITE, 22)), StrokeKind::Inside);
     if !label.is_empty() {
@@ -330,15 +331,49 @@ impl FocusRing {
 
 /// Clickable row area with hover/selected background. Returns the response.
 /// Not keyboard-focusable: the remote moves its own focus (see nav.rs).
+/// How a list row is marked. Only the row the remote is on is filled; the current choice of a
+/// list the remote is not in (the group while browsing channels, the settings tab while
+/// changing a setting) keeps only its bar, so one thing on screen looks focused at a time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    None,
+    Selected,
+    Focused,
+}
+
+impl Mark {
+    /// `Focused` when chosen and the remote is in this list, `Selected` when only chosen.
+    pub fn of(chosen: bool, here: bool) -> Mark {
+        match (chosen, here) {
+            (false, _) => Mark::None,
+            (true, true) => Mark::Focused,
+            (true, false) => Mark::Selected,
+        }
+    }
+}
+
 pub fn row(ui: &mut egui::Ui, h: f32, selected: bool, t: &Ui) -> (egui::Response, Rect) {
+    row_mark(ui, h, if selected { Mark::Focused } else { Mark::None }, t)
+}
+
+pub fn row_mark(ui: &mut egui::Ui, h: f32, mark: Mark, t: &Ui) -> (egui::Response, Rect) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::CLICK);
     let p = ui.painter();
     let rad = CornerRadius::same(crate::theme::RADIUS_ROW);
-    if selected {
-        p.rect_filled(r, rad, t.sel_strong);
-        p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, (h - 16.0).max(8.0))), CornerRadius::same(2), t.p.accent_light);
-    } else if resp.hovered() {
-        p.rect_filled(r, rad, t.hover);
+    let bar = Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, (h - 16.0).max(8.0)));
+    match mark {
+        Mark::Focused => {
+            p.rect_filled(r, rad, t.sel_strong);
+            p.rect_filled(bar, CornerRadius::same(2), t.p.accent_light);
+        }
+        Mark::Selected => {
+            p.rect_filled(r, rad, alpha(Color32::WHITE, 8));
+            p.rect_filled(bar, CornerRadius::same(2), t.p.accent_light);
+        }
+        Mark::None if resp.hovered() => {
+            p.rect_filled(r, rad, t.hover);
+        }
+        Mark::None => {}
     }
     (resp, r)
 }
@@ -363,4 +398,60 @@ pub fn fit_rows(p: &Painter, text: &str, font: egui::FontId, col: Color32, width
     let mut job = egui::text::LayoutJob::simple(text.to_string(), font, col, width.max(1.0));
     job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: rows, break_anywhere: false, overflow_character: Some('…') };
     p.layout_job(job)
+}
+
+/// "OK  try again     Back  close" → [("OK", "try again"), ("Back", "close")]: pairs are
+/// separated by three or more spaces, a key from its words by two.
+pub fn hint_pairs(text: &str) -> Vec<(String, String)> {
+    let mut out = vec![];
+    for part in text.split("   ").map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once("  ") {
+            Some((k, v)) => out.push((k.trim().to_string(), v.trim().to_string())),
+            None => out.push((String::new(), part.to_string())),
+        }
+    }
+    out
+}
+
+/// A key on the remote drawn as a keycap: outlined pill, 13 pt Medium.
+pub fn keycap(p: &Painter, left_center: Pos2, key: &str, t: &Ui) -> f32 {
+    let g = p.layout_no_wrap(key.to_string(), t.font_medium(13.0), t.text);
+    let r = Rect::from_min_size(pos2(left_center.x, left_center.y - 12.0), vec2(g.size().x + 14.0, 24.0));
+    p.rect_filled(r, CornerRadius::same(6), alpha(Color32::WHITE, 14));
+    p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, alpha(Color32::WHITE, 90)), StrokeKind::Inside);
+    p.galley(pos2(r.left() + 7.0, r.center().y - g.size().y / 2.0), g, t.text);
+    r.width()
+}
+
+/// One line of remote hints (keycap + words, repeated), the one style used everywhere.
+/// `anchor` is the left, centre or right end of the line at its vertical middle.
+pub fn hints(p: &Painter, anchor: Pos2, align: egui::Align, text: &str, t: &Ui) -> Rect {
+    let pairs = hint_pairs(text);
+    let label_font = t.font(15.0);
+    let widths: Vec<(f32, f32)> = pairs
+        .iter()
+        .map(|(k, v)| {
+            let kw = if k.is_empty() { 0.0 } else { p.layout_no_wrap(k.clone(), t.font_medium(13.0), t.text).size().x + 14.0 + 8.0 };
+            (kw, p.layout_no_wrap(v.clone(), label_font.clone(), t.dim).size().x)
+        })
+        .collect();
+    let gap = 22.0;
+    let total: f32 = widths.iter().map(|(k, v)| k + v).sum::<f32>() + gap * pairs.len().saturating_sub(1) as f32;
+    let mut x = match align {
+        egui::Align::Min => anchor.x,
+        egui::Align::Center => anchor.x - total / 2.0,
+        egui::Align::Max => anchor.x - total,
+    };
+    let start = x;
+    for ((k, v), (kw, _)) in pairs.iter().zip(widths.iter()) {
+        if !k.is_empty() {
+            keycap(p, pos2(x, anchor.y), k, t);
+            x += kw;
+        }
+        let g = p.layout_no_wrap(v.clone(), label_font.clone(), t.dim);
+        let w = g.size().x;
+        p.galley(pos2(x, anchor.y - g.size().y / 2.0), g, t.dim);
+        x += w + gap;
+    }
+    Rect::from_min_max(pos2(start, anchor.y - 12.0), pos2(start + total, anchor.y + 12.0))
 }

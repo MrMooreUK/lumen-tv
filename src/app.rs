@@ -245,6 +245,8 @@ pub struct App {
     pub(crate) stream_hist: std::collections::VecDeque<f32>,
     pub(crate) stream_polled: f64,
     /// Settings → Player → Test connection, while its screen is open (speedtest.rs).
+    /// Settings → General reset button waiting for its second press: (which, until).
+    pub(crate) reset_armed: Option<(usize, f64)>,
     pub(crate) speed: Option<crate::speedtest::SpeedTest>,
     /// Generation of the latest playlist load; results from older loads are ignored.
     load_gen: u64,
@@ -283,6 +285,7 @@ impl App {
     pub(crate) fn build(ctx: &egui::Context, shot: Option<String>) -> Self {
         let screenshot = shot.is_some();
         let (s, load_problem) = if screenshot { (Saved::default(), None) } else { store::load() };
+        theme::install_fonts(ctx);
         let t = theme::Ui::new(s.settings.theme, s.settings.font_size);
         t.apply(ctx);
         let (tx, rx) = channel();
@@ -364,6 +367,7 @@ impl App {
             stream_hist: std::collections::VecDeque::new(),
             stream_polled: 0.0,
             speed: None,
+            reset_armed: None,
             update_stamp_pending: false,
             after_splash: load_problem.into_iter().collect(),
             splash_leave: None,

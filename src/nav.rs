@@ -892,7 +892,7 @@ impl App {
             Zone::GuideCats => {
                 let cats = self.guide_cats();
                 let pos = cats.iter().position(|c| *c == self.guide_cat).unwrap_or(0);
-                // idx 0 = category chips; 1..=4 = Next day, Earlier, Now, Later buttons.
+                // idx 0 = category chips; 1..=4 = Earlier, Now, Later, Next day buttons.
                 let on_btn = self.nav.idx > 0;
                 match b {
                     Right if !on_btn && pos + 1 == cats.len() => self.nav.idx = 1,

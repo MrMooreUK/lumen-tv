@@ -1,8 +1,31 @@
 # Changelog
 
-## Unreleased
+## 2.0
 
-Rename this heading to the new `android:versionName` before running `android/publish.sh`.
+Everything from 1.8 and 1.9 (never released on their own) plus a redesign for the sofa. Details are under 2.0, 1.9 and 1.8 below.
+
+### Upgrade note
+
+- Favourites, history, blocks, reminders and saved places move to a new channel key the first time 2.0 starts. Going back to 1.7 afterwards loses them.
+
+### Highlights
+
+- Stream info while watching (Hold OK → Stream info) and a connection test (Settings → Player).
+- Live channels that drop reconnect by themselves, up to six tries.
+- The TV guide and playlists keep their last good copy when an update fails.
+- Update check at start-up, with release notes and Skip this version.
+- A clearer look: Roboto type on a fixed scale, keycap hints, one focus style, a calmer guide and player banner.
+- Damaged saves are recovered from the previous copy; posters use less memory.
+
+### Design
+
+- Roboto (Regular, Medium, Bold) is bundled, and every size snaps to one scale (13, 15, 17, 20, 26, 34, 44 pt). Nothing is smaller than 13 pt.
+- Only the row the remote is on is filled. The current group or settings tab keeps just its bar while you are elsewhere, and the main button of a screen fills only when it has focus.
+- Remote hints are drawn as keycaps everywhere (player, error cards, sound sync, speed test, Settings → General).
+- TV guide: the time buttons read ‹ Earlier · Now · Later › · Next day ›, left to right. The now line runs under programme titles instead of through them; what is on now has a progress strip instead of a blue fill.
+- Player banner: a taller, softer fade, larger channel and programme names, start and end times under the progress bar, and the clock in the top-right corner.
+- Continue watching cards are larger, generated posters use calmer colours, and the bell in Up next appears only on a set reminder or the row you are on.
+- Reset buttons in Settings → General need a second press.
 
 ### Added
 
@@ -16,7 +39,7 @@ Rename this heading to the new `android:versionName` before running `android/pub
 - A TV guide that fails to download keeps its programmes from the last update instead of emptying the guide for those channels until the next successful update.
 - A playlist that fails to update still has the guide named inside it (`url-tvg`) refreshed.
 
-## 1.9
+## 1.9 (included in 2.0)
 
 ### Upgrade note
 
@@ -39,7 +62,7 @@ Rename this heading to the new `android:versionName` before running `android/pub
 - Notices are larger (15 pt, up to three lines) and stay longer when they are long, so errors are read in full.
 - Plainer wording: "Reminder set", "Recording stopped", "Recording cancelled".
 
-## 1.8
+## 1.8 (included in 2.0)
 
 ### Added
 

@@ -166,7 +166,8 @@ pub fn paint(p: &Painter, screen: Rect, t: &Ui, mode: u8, info: Option<&Info>, h
         return;
     }
     let right = screen.right() - theme::SAFE_X;
-    let top = screen.top() + theme::SAFE_Y;
+    // Below the player's clock, which has the top-right corner.
+    let top = screen.top() + theme::SAFE_Y + 44.0;
     let Some(i) = info else {
         pill(p, right, top, t, "Stream info · waiting for the stream…", None);
         return;
