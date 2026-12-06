@@ -191,6 +191,8 @@ pub enum MenuAct {
     InstallUpdate,
     /// Don't announce this version at launch again.
     SkipUpdate(String),
+    /// Stream info while watching: Off → Compact → Detailed → Off.
+    StreamInfo,
 }
 
 #[derive(Clone)]
@@ -672,6 +674,10 @@ impl App {
             }
             if self.pin.is_some() {
                 self.pin_btn(b, now);
+                continue;
+            }
+            if self.speed.is_some() {
+                self.speed_btn(b);
                 continue;
             }
             if self.playing.is_some() {
@@ -1209,6 +1215,7 @@ impl App {
             items.push(("Audio track".into(), MenuAct::AudioList));
             items.push((self.sound_sync_menu_label(), MenuAct::OffsetList));
             items.push(("Picture-in-picture".into(), MenuAct::Pip));
+            items.push((self.stream_info_menu_label(), MenuAct::StreamInfo));
             if c.kind == Kind::Live {
                 items.push(("Multi-view".into(), MenuAct::MultiList));
             }
@@ -1246,6 +1253,11 @@ impl App {
         );
     }
 
+    /// "Stream info: Off" — the item names the current setting; OK moves to the next.
+    fn stream_info_menu_label(&self) -> String {
+        format!("Stream info: {}", crate::stream_info::MODES[(self.s.settings.stream_info as usize).min(2)])
+    }
+
     /// Hold OK while a film or episode is playing.
     pub fn player_menu(&mut self) {
         let mut items = vec![
@@ -1253,6 +1265,7 @@ impl App {
             ("Audio track".into(), MenuAct::AudioList),
             (self.sound_sync_menu_label(), MenuAct::OffsetList),
             ("Picture-in-picture".into(), MenuAct::Pip),
+            (self.stream_info_menu_label(), MenuAct::StreamInfo),
         ];
         if self.playing.as_ref().and_then(|p| p.channel).is_some() {
             items.push(("Multi-view".into(), MenuAct::MultiList));
@@ -1402,6 +1415,13 @@ impl App {
             }
             MenuAct::Pick(id, i) => self.nav.picked = Some((id, i)),
             MenuAct::Close => {}
+            MenuAct::StreamInfo => {
+                let m = (self.s.settings.stream_info + 1) % crate::stream_info::MODES.len() as u8;
+                self.s.settings.stream_info = m;
+                self.stream_hist.clear();
+                self.dirty = true;
+                self.toast(format!("Stream info: {}", crate::stream_info::MODES[m as usize]), now);
+            }
             MenuAct::SkipUpdate(v) => {
                 self.s.settings.skipped_update = v;
                 self.dirty = true;

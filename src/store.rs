@@ -143,6 +143,8 @@ pub struct Settings {
     pub skipped_update: String,
     /// Look for a new version in the background when the app starts (at most once a day).
     pub check_updates_on_start: bool,
+    /// Stream info while watching: 0 off, 1 compact, 2 detailed (`stream_info::MODES`).
+    pub stream_info: u8,
     /// When the last launch check got an answer from GitHub, unix seconds.
     pub last_update_check: i64,
     pub rec_before_min: i64,
@@ -296,6 +298,7 @@ impl Default for Settings {
             remind_before_min: 2,
             skipped_update: String::new(),
             check_updates_on_start: true,
+            stream_info: 0,
             last_update_check: 0,
             rec_before_min: 0,
             rec_after_min: 0,

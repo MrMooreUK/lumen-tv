@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Rename this heading to the new `android:versionName` before running `android/publish.sh`.
+
+### Added
+
+- Stream info while watching: Hold OK → Stream info moves between Off, Compact and Detailed. Compact is one line in the top-right corner (quality, codec, bitrate, buffer). Detailed adds the audio format, a minute of bitrate, the buffer as a bar, dropped frames and whether the TV's hardware decoder is in use, with Smooth / Struggling / Buffering in words. It never takes focus, so Up / Down still change channel; Back turns it off. The setting is remembered.
+- Settings → Player → Test connection: downloads from speed.cloudflare.com for 10 seconds, then checks how fast your TV provider answers. The result says what it means ("Good for HD: HD plays smoothly. 4K may pause to buffer.") and what to try. Nothing about you or your playlists is sent.
+
+### Fixed
+
+- The "1 of 14" place in a list no longer covers the first row's time; it sits above the list.
+- Times inside guide cells are no smaller than the rest of the text.
+
 ## 1.9
 
 ### Upgrade note

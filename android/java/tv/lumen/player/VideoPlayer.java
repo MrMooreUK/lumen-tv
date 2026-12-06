@@ -28,6 +28,11 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.TransferListener;
+import androidx.media3.exoplayer.DecoderCounters;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
@@ -136,6 +141,46 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private volatile int what, extra, width, height;
     private volatile boolean buffering;
     private volatile long pos, dur;
+    // ---- stream info (Hold OK → Stream info) ----
+    /** Bytes received from the network by this pane, and frames handed to the screen. */
+    private final java.util.concurrent.atomic.AtomicLong netBytes = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong framesShown = new java.util.concurrent.atomic.AtomicLong();
+    private long infoAt, infoBytes, infoFrames;
+    private volatile long bitrateBps, fpsMilli;
+    private volatile String videoDecoder = "", audioDecoderName = "";
+    private volatile String infoJoined = "";
+    private final TransferListener meter = new TransferListener() {
+        @Override
+        public void onTransferInitializing(DataSource source, DataSpec spec, boolean isNetwork) {
+        }
+
+        @Override
+        public void onTransferStart(DataSource source, DataSpec spec, boolean isNetwork) {
+        }
+
+        @Override
+        public void onBytesTransferred(DataSource source, DataSpec spec, boolean isNetwork, int bytes) {
+            if (isNetwork) {
+                netBytes.addAndGet(bytes);
+            }
+        }
+
+        @Override
+        public void onTransferEnd(DataSource source, DataSpec spec, boolean isNetwork) {
+        }
+    };
+    private final AnalyticsListener decoders = new AnalyticsListener() {
+        @Override
+        public void onVideoDecoderInitialized(EventTime t, String name, long initializedTimestampMs, long initializationDurationMs) {
+            videoDecoder = name;
+        }
+
+        @Override
+        public void onAudioDecoderInitialized(EventTime t, String name, long initializedTimestampMs, long initializationDurationMs) {
+            audioDecoderName = name;
+        }
+    };
+
     /** Reconnect attempts since the last picture; shown as "Reconnecting" while above 0. */
     private volatile int retries;
     private final Runnable reconnect = new Runnable() {
@@ -247,6 +292,14 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     /** Sound tracks of the current stream, or an empty string before any are known. */
     public String audioTracks() {
         return audioJoined;
+    }
+
+    /**
+     * What is playing, for the stream-info panel: one "key\tvalue" per line, refreshed once a
+     * second. Keys: size, fps, codec, hdr, audio, kbps, buffer_ms, dropped, shown, vdec, adec.
+     */
+    public String streamInfo() {
+        return infoJoined;
     }
 
     /**
@@ -375,6 +428,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     @Override
     public void onFrameAvailable(SurfaceTexture surfaceTexture) {
+        framesShown.incrementAndGet();
         frameReady = true;
     }
 
@@ -408,7 +462,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
                 .setReadTimeoutMs(READ_TIMEOUT_MS)
                 .setAllowCrossProtocolRedirects(true)
-                .setKeepPostFor302Redirects(true);
+                .setKeepPostFor302Redirects(true)
+                .setTransferListener(meter);
         // Live MPEG-TS from IPTV panels often starts mid-picture and marks keyframes loosely.
         // One programme per channel, and a longer search for the clock, so timestamps do not jump.
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
@@ -480,6 +535,11 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
         p.setVideoSurface(surface);
         p.addListener(this);
+        p.addAnalyticsListener(decoders);
+        videoDecoder = audioDecoderName = "";
+        infoJoined = "";
+        infoAt = 0;
+        bitrateBps = fpsMilli = 0;
         MediaItem.Builder item = new MediaItem.Builder().setUri(url);
         String mime = asHls ? MimeTypes.APPLICATION_M3U8 : mimeFor(url);
         if (mime != null) {
@@ -672,6 +732,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
         buffering = ps == Player.STATE_BUFFERING;
         refreshAudio();
+        refreshInfo(p);
     }
 
     /** Names of the sound tracks, one per line. A leading "1\t" marks the one that is playing. */
@@ -708,6 +769,119 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             }
         }
         audioJoined = b.toString();
+    }
+
+    /** Rates over the last second, then the text for {@link #streamInfo()}. */
+    private void refreshInfo(ExoPlayer p) {
+        long now = SystemClock.elapsedRealtime();
+        long bytes = netBytes.get(), frames = framesShown.get();
+        if (infoAt == 0) {
+            infoAt = now;
+            infoBytes = bytes;
+            infoFrames = frames;
+            return;
+        }
+        long dt = now - infoAt;
+        if (dt < 1000) {
+            return;
+        }
+        bitrateBps = (bytes - infoBytes) * 8_000 / dt;
+        fpsMilli = (frames - infoFrames) * 1_000_000 / dt;
+        infoAt = now;
+        infoBytes = bytes;
+        infoFrames = frames;
+        StringBuilder b = new StringBuilder();
+        Format v = p.getVideoFormat();
+        if (v != null) {
+            line(b, "size", v.width + "x" + v.height);
+            line(b, "codec", codecName(v.sampleMimeType, v.codecs));
+            if (v.frameRate > 0) {
+                line(b, "nominal_fps", String.valueOf(v.frameRate));
+            }
+            ColorInfo c = v.colorInfo;
+            if (c != null && c.colorTransfer == C.COLOR_TRANSFER_ST2084) {
+                line(b, "hdr", "HDR10");
+            } else if (c != null && c.colorTransfer == C.COLOR_TRANSFER_HLG) {
+                line(b, "hdr", "HLG");
+            } else {
+                line(b, "hdr", "SDR");
+            }
+        }
+        line(b, "fps", String.valueOf(fpsMilli / 1000.0));
+        Format a = p.getAudioFormat();
+        if (a != null) {
+            String ch = a.channelCount == 6 ? "5.1" : a.channelCount == 8 ? "7.1" : a.channelCount == 2 ? "Stereo" : a.channelCount == 1 ? "Mono" : (a.channelCount > 0 ? a.channelCount + " ch" : "");
+            String rate = a.sampleRate > 0 ? (a.sampleRate / 1000) + " kHz" : "";
+            line(b, "audio", join(codecName(a.sampleMimeType, a.codecs), ch, rate));
+        }
+        line(b, "kbps", String.valueOf(bitrateBps / 1000));
+        line(b, "buffer_ms", String.valueOf(Math.max(0, p.getTotalBufferedDuration())));
+        DecoderCounters dc = p.getVideoDecoderCounters();
+        if (dc != null) {
+            dc.ensureUpdated();
+            line(b, "dropped", String.valueOf(dc.droppedBufferCount));
+            line(b, "shown", String.valueOf(dc.renderedOutputBufferCount));
+        }
+        line(b, "vdec", videoDecoder);
+        line(b, "adec", audioDecoderName);
+        infoJoined = b.toString();
+    }
+
+    private static void line(StringBuilder b, String k, String v) {
+        if (v == null || v.isEmpty()) {
+            return;
+        }
+        b.append(k).append('\t').append(v.replace('\n', ' ').replace('\t', ' ')).append('\n');
+    }
+
+    private static String join(String... parts) {
+        StringBuilder b = new StringBuilder();
+        for (String s : parts) {
+            if (s != null && !s.isEmpty()) {
+                if (b.length() > 0) {
+                    b.append(" · ");
+                }
+                b.append(s);
+            }
+        }
+        return b.toString();
+    }
+
+    /** "video/avc" + "avc1.640028" → "H.264 High"; unknown types keep their short name. */
+    static String codecName(String mime, String codecs) {
+        if (mime == null) {
+            return "";
+        }
+        String c = codecs == null ? "" : codecs;
+        switch (mime) {
+            case MimeTypes.VIDEO_H264:
+                return c.startsWith("avc1.6400") ? "H.264 High" : c.startsWith("avc1.4d") ? "H.264 Main" : "H.264";
+            case MimeTypes.VIDEO_H265:
+                return c.contains(".2.") ? "HEVC Main 10" : "HEVC";
+            case MimeTypes.VIDEO_VP9:
+                return "VP9";
+            case MimeTypes.VIDEO_AV1:
+                return "AV1";
+            case MimeTypes.VIDEO_MPEG2:
+                return "MPEG-2";
+            case MimeTypes.AUDIO_AAC:
+                return "AAC";
+            case MimeTypes.AUDIO_AC3:
+                return "AC-3";
+            case MimeTypes.AUDIO_E_AC3:
+            case MimeTypes.AUDIO_E_AC3_JOC:
+                return "E-AC-3";
+            case MimeTypes.AUDIO_MPEG:
+            case MimeTypes.AUDIO_MPEG_L2:
+                return "MPEG audio";
+            case MimeTypes.AUDIO_DTS:
+                return "DTS";
+            case MimeTypes.AUDIO_OPUS:
+                return "Opus";
+            default:
+                int slash = mime.indexOf('/');
+                return slash >= 0 ? mime.substring(slash + 1).toUpperCase() : mime;
+        }
     }
 
     /** Refill a thin raw-live cushion by drifting the speed, instead of stopping to buffer. */

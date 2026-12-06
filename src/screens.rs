@@ -683,7 +683,7 @@ impl App {
                             let tg = widgets::fit(&cp, &pg.title, egui::FontId::proportional(t.look.program_text), col, avail);
                             cp.galley(pos2(tx, cell.top() + 4.0), tg, col);
                             if cell.height() >= t.look.program_text + 18.0 {
-                                let sg = widgets::fit(&cp, &format!("{} – {}", hm(pg.start), hm(pg.stop)), egui::FontId::proportional(t.look.program_desc_text * 0.85), t.faint, avail);
+                                let sg = widgets::fit(&cp, &format!("{} – {}", hm(pg.start), hm(pg.stop)), egui::FontId::proportional((t.look.program_desc_text * 0.85).max(theme::MIN_TEXT)), t.faint, avail);
                                 cp.galley(pos2(tx, cell.bottom() - t.look.program_desc_text - 4.0), sg, t.faint);
                             }
                         }

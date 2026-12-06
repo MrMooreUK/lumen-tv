@@ -878,6 +878,13 @@ impl App {
                 crate::video::restart();
             }
         }
+        ui.add_space(16.0);
+        section_label(ui, &t, "Connection");
+        ui.label(RichText::new("Checks your internet speed and how fast your TV provider answers. About 10 seconds.").color(t.dim).size(13.0));
+        ui.add_space(6.0);
+        if soft_button(ui, &t, "Test connection").clicked() {
+            self.open_speed_test();
+        }
         if let Some(k) = ask {
             self.open_osk(k);
         }

@@ -8,6 +8,135 @@ use crate::widgets;
 use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, Sense};
 
 impl App {
+    pub fn open_speed_test(&mut self) {
+        self.speed = Some(crate::speedtest::SpeedTest::new(crate::speedtest::provider_root(&self.s.playlists)));
+    }
+
+    /// Remote keys on the connection test: OK starts (or starts again), Back cancels a running
+    /// test or closes the screen.
+    pub fn speed_btn(&mut self, b: crate::nav::Btn) {
+        use crate::nav::Btn;
+        let Some(s) = self.speed.as_mut() else { return };
+        match b {
+            Btn::Ok if !s.running() => {
+                if let Some(ctx) = self.ui_ctx.clone() {
+                    s.start(&ctx);
+                }
+            }
+            Btn::Back if s.running() => s.cancel(),
+            Btn::Back => self.speed = None,
+            _ => {}
+        }
+    }
+
+    /// The connection test screen: a card over a dimmed page.
+    pub fn speed_overlay(&mut self, ctx: &egui::Context) {
+        use crate::speedtest::{gauge, verdict, Phase, HD_MBPS, SERVER, TEST_S, UHD_MBPS};
+        let Some(s) = self.speed.as_ref() else { return };
+        let t = self.t;
+        let phase = s.phase.clone();
+        let screen = ctx.content_rect();
+        let mut clicked = false;
+        egui::Area::new(egui::Id::unique("speedtest")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
+            let p = ui.painter().clone();
+            let scrim = ui.allocate_rect(screen, Sense::click());
+            p.rect_filled(screen, 0.0, theme::alpha(Color32::BLACK, 170));
+            let card = egui::Rect::from_center_size(screen.center(), vec2(600.0, 390.0));
+            p.rect_filled(card.translate(vec2(0.0, 6.0)), CornerRadius::same(18), theme::alpha(Color32::BLACK, 90));
+            widgets::status_card(&p, card, &t);
+            let left = card.left() + 32.0;
+            let width = card.width() - 64.0;
+            let mut y = card.top() + 28.0;
+            let title = match &phase {
+                Phase::Idle => "Test your connection".to_string(),
+                Phase::Testing { .. } => "Measuring your internet speed…".to_string(),
+                Phase::Provider { .. } => "Checking your TV provider…".to_string(),
+                Phase::Done(o) => verdict(o).0.to_string(),
+                Phase::Failed(_) => "The test could not finish".to_string(),
+            };
+            p.text(egui::pos2(left, y), Align2::LEFT_TOP, title, t.font(26.0), t.text);
+            y += 48.0;
+            let number = |p: &egui::Painter, y: f32, mbps: f64| {
+                let g = p.layout_no_wrap(format!("{mbps:.1}"), t.font(44.0), t.text);
+                let w = g.size().x;
+                p.galley(egui::pos2(left, y), g, t.text);
+                p.text(egui::pos2(left + w + 8.0, y + 30.0), Align2::LEFT_CENTER, "Mb/s", t.font(17.0), t.dim);
+            };
+            let meter = |p: &egui::Painter, y: f32, mbps: f64| {
+                let bar = egui::Rect::from_min_size(egui::pos2(left, y), vec2(width, 8.0));
+                widgets::progress(p, bar, gauge(mbps), &t);
+                for (mark, label) in [(HD_MBPS, "HD"), (UHD_MBPS, "4K")] {
+                    let x = bar.left() + bar.width() * gauge(mark);
+                    p.line_segment([egui::pos2(x, bar.top() - 4.0), egui::pos2(x, bar.bottom() + 4.0)], egui::Stroke::new(2.0, t.text));
+                    p.text(egui::pos2(x, bar.bottom() + 8.0), Align2::CENTER_TOP, label, t.font(13.0), t.dim);
+                }
+            };
+            let hint = match &phase {
+                Phase::Idle => "OK  start test     Back  close",
+                Phase::Testing { .. } | Phase::Provider { .. } => "Back  cancel",
+                Phase::Done(_) => "OK  test again     Back  done",
+                Phase::Failed(_) => "OK  try again     Back  close",
+            };
+            match &phase {
+                Phase::Idle => {
+                    let g = widgets::fit_rows(&p, &format!("Downloads from {SERVER} for {TEST_S:.0} seconds to measure your internet speed, then checks how quickly your TV provider answers. Nothing about you or your playlists is sent."), t.font(15.0), t.dim, width, 4);
+                    p.galley(egui::pos2(left, y), g, t.dim);
+                    y += 96.0;
+                    for (need, what) in [(HD_MBPS, "HD needs about"), (UHD_MBPS, "4K needs about")] {
+                        p.text(egui::pos2(left, y), Align2::LEFT_TOP, format!("{what} {need:.0} Mb/s"), t.font(15.0), t.text);
+                        y += 26.0;
+                    }
+                }
+                Phase::Testing { elapsed, mbps } => {
+                    number(&p, y, *mbps);
+                    y += 72.0;
+                    meter(&p, y, *mbps);
+                    y += 52.0;
+                    p.text(egui::pos2(left, y), Align2::LEFT_TOP, format!("{:.0} of {TEST_S:.0} seconds", elapsed.floor()), t.font(15.0), t.dim);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Phase::Provider { mbps } => {
+                    number(&p, y, *mbps);
+                    y += 72.0;
+                    meter(&p, y, *mbps);
+                }
+                Phase::Done(o) => {
+                    number(&p, y, o.mbps);
+                    y += 72.0;
+                    meter(&p, y, o.mbps);
+                    y += 46.0;
+                    let (_, body, tip) = verdict(o);
+                    p.text(egui::pos2(left, y), Align2::LEFT_TOP, body, t.font(17.0), t.text);
+                    y += 28.0;
+                    let provider = match &o.provider {
+                        Some(Ok(ms)) if *ms > 1500 => format!("Your TV provider is slow to answer ({ms} ms)."),
+                        Some(Ok(ms)) => format!("Your TV provider answered in {ms} ms."),
+                        Some(Err(e)) => format!("Your TV provider did not answer: {e}"),
+                        None => "No online playlist to check the provider against.".to_string(),
+                    };
+                    let g = widgets::fit_rows(&p, &provider, t.font(15.0), t.dim, width, 2);
+                    let gh = g.size().y;
+                    p.galley(egui::pos2(left, y), g, t.dim);
+                    y += gh + 8.0;
+                    if !tip.is_empty() {
+                        let g = widgets::fit_rows(&p, tip, t.font(15.0), t.p.accent_light, width, 2);
+                        p.galley(egui::pos2(left, y), g, t.p.accent_light);
+                    }
+                }
+                Phase::Failed(e) => {
+                    let g = widgets::fit_rows(&p, e, t.font(15.0), t.dim, width, 4);
+                    p.galley(egui::pos2(left, y), g, t.dim);
+                }
+            }
+            p.text(egui::pos2(left, card.bottom() - 28.0), Align2::LEFT_CENTER, hint, t.font(14.0), t.dim);
+            clicked = scrim.clicked();
+        });
+        // Pointer users (the preview window): a click does what OK does.
+        if clicked {
+            self.speed_btn(crate::nav::Btn::Ok);
+        }
+    }
+
     /// PIN prompt with an on-screen number pad (TV remotes have no number keys).
     pub fn pin_overlay(&mut self, ctx: &egui::Context, now: f64) {
         if self.pin.is_none() {

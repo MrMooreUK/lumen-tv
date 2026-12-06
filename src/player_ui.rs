@@ -110,6 +110,29 @@ impl App {
         }
     }
 
+    /// Read the engine's stream info once a second while the panel is on.
+    fn poll_stream_info(&mut self, now: f64) {
+        if now - self.stream_polled < 1.0 {
+            return;
+        }
+        self.stream_polled = now;
+        let info = if self.shot.is_some() && std::env::var("LUMEN_INFO").is_ok() {
+            // Build screenshots: fixed numbers and a made-up minute of bitrate.
+            for k in 0..crate::stream_info::HISTORY as u64 {
+                crate::stream_info::push_sample(&mut self.stream_hist, 5200 + (k * 37 % 11) * 180);
+            }
+            Some(crate::stream_info::sample())
+        } else {
+            crate::stream_info::Info::parse(&video::stream_info(0))
+        };
+        if let Some(i) = &info {
+            if self.shot.is_none() {
+                crate::stream_info::push_sample(&mut self.stream_hist, i.kbps);
+            }
+        }
+        self.stream_now = info;
+    }
+
     /// Remote keys while the player is on screen.
     pub fn player_btn(&mut self, b: Btn, now: f64) {
         let banner = self.banner_s();
@@ -207,6 +230,11 @@ impl App {
             return;
         }
         match b {
+            // Back turns stream info off first, then closes the player.
+            Btn::Back if self.s.settings.stream_info > 0 => {
+                self.s.settings.stream_info = 0;
+                self.dirty = true;
+            }
             Btn::Back => self.close_player(),
             Btn::Up if live => self.zap(-1, now),
             Btn::Down if live => self.zap(1, now),
@@ -270,6 +298,12 @@ impl App {
         }
         let link_wait = self.playing.as_ref().is_some_and(|p| p.link_wait);
         let fail = self.playing.as_ref().and_then(|p| p.fail.clone());
+        let info_mode = self.s.settings.stream_info;
+        if info_mode > 0 {
+            self.poll_stream_info(now);
+        }
+        let info = self.stream_now.clone();
+        let hist = self.stream_hist.clone();
         let Some(p) = self.playing.as_mut() else { return };
         if fail.is_none() && !link_wait && matches!(st.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background) && video::AVAILABLE {
             ui.painter().add(video::callback(video::fit(r, st.width, st.height)));
@@ -284,6 +318,10 @@ impl App {
         let channel = peek.or(p.channel);
         let banner = peek.is_some() || now < p.banner_until || matches!(st.state, State::Loading | State::Paused | State::Ended);
         let painter = ui.painter().clone();
+        if !video::in_pip() {
+            let error_up = fail.is_some() || st.state == State::Error;
+            crate::stream_info::paint(&painter, r, &t, info_mode, info.as_ref(), &hist, st.buffering, error_up);
+        }
 
         // Connecting, a portal lookup, or a stall that has already lasted long enough to be worth showing.
         let stalled = st.buffering && buffer_since.is_some_and(|t| now - t >= BUFFER_SPINNER_S);

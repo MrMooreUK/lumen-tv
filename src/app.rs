@@ -240,6 +240,12 @@ pub struct App {
     boot_loaded: bool,
     /// The launch update check has been started.
     update_checked: bool,
+    /// Latest stream info from the engine and the last minute of bitrate (stream_info.rs).
+    pub(crate) stream_now: Option<crate::stream_info::Info>,
+    pub(crate) stream_hist: std::collections::VecDeque<f32>,
+    pub(crate) stream_polled: f64,
+    /// Settings → Player → Test connection, while its screen is open (speedtest.rs).
+    pub(crate) speed: Option<crate::speedtest::SpeedTest>,
     /// Generation of the latest playlist load; results from older loads are ignored.
     load_gen: u64,
     /// The launch check was started; record the time once GitHub answers.
@@ -354,6 +360,10 @@ impl App {
             boot_loaded: false,
             update_checked: false,
             load_gen: 0,
+            stream_now: None,
+            stream_hist: std::collections::VecDeque::new(),
+            stream_polled: 0.0,
+            speed: None,
             update_stamp_pending: false,
             after_splash: load_problem.into_iter().collect(),
             splash_leave: None,
@@ -390,6 +400,18 @@ impl App {
                 epg: std::env::var("LUMEN_EPG").map(|e| vec![e]).unwrap_or_default(),
                 catchup: store::CatchupType::Auto,
             });
+        }
+        // Screenshot hook: the connection test in a given state (idle, testing, done, slow).
+        if let (true, Ok(state)) = (screenshot, std::env::var("LUMEN_SPEED")) {
+            use crate::speedtest::{Outcome, Phase, SpeedTest};
+            let mut s = SpeedTest::new(None);
+            s.phase = match state.as_str() {
+                "testing" => Phase::Testing { elapsed: 6.0, mbps: 38.4 },
+                "done" => Phase::Done(Outcome { mbps: 41.7, provider: Some(Ok(120)) }),
+                "slow" => Phase::Done(Outcome { mbps: 11.2, provider: Some(Err("connection timed out".into())) }),
+                _ => Phase::Idle,
+            };
+            app.speed = Some(s);
         }
         // Recordings still marked "Recording" resume (or finish) in tick().
         app.sync_sets();
@@ -1478,6 +1500,11 @@ impl App {
         self.poll_series(t);
         self.sleep_check(t);
         self.update.poll(ctx);
+        if self.shot.is_none() {
+            if let Some(s) = self.speed.as_mut() {
+                s.poll(ctx);
+            }
+        }
         self.launch_notices(ctx, t);
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -1514,6 +1541,18 @@ impl App {
                             self.screen = Screen::Shows;
                             self.vod_sel = Some(i);
                             self.nav.zone = crate::nav::Zone::VodDetail;
+                        }
+                    }
+                    // Screenshot hook: the player on the first channel with stream info on
+                    // (LUMEN_INFO=1 compact, 2 detailed).
+                    if let (true, Ok(m)) = (self.shot.is_some(), std::env::var("LUMEN_INFO")) {
+                        self.s.settings.stream_info = m.parse().unwrap_or(2).min(2);
+                        if let Some(&i) = self.lib.live.first() {
+                            let (url, name) = (self.lib.channels[i].url.clone(), self.lib.channels[i].name.clone());
+                            self.open_built_in(&url, &name, None, t, 0, None);
+                            if let Some(p) = self.playing.as_mut() {
+                                p.channel = Some(i);
+                            }
                         }
                     }
                     if self.shot.is_some() && std::env::var("LUMEN_PROGRESS").is_ok() {
@@ -1738,7 +1777,8 @@ impl App {
                 self.play(i, now);
             }
         }
-        // PIN pad, options menu and on-screen keyboard (overlays.rs).
+        // Connection test, PIN pad, options menu and on-screen keyboard (overlays.rs).
+        self.speed_overlay(ctx);
         self.pin_overlay(ctx, now);
         self.menu_overlay(ctx, now);
         self.osk_overlay(ctx);
@@ -2102,7 +2142,7 @@ impl eframe::App for App {
         if self.osk.is_some() {
             self.osk_type(raw);
         }
-        let mode = if self.osk.is_some() || self.menu.is_some() || self.pin.is_some() {
+        let mode = if self.osk.is_some() || self.menu.is_some() || self.pin.is_some() || self.speed.is_some() {
             Capture::All
         } else if ctx.text_edit_focused() {
             Capture::Typing
