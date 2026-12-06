@@ -265,10 +265,38 @@ mod imp {
     }
 
     pub fn audio_tracks(slot: usize) -> Vec<(bool, String)> {
+        track_list(slot, "audioTracks")
+    }
+
+    /// Subtitle tracks of the stream in `slot`: (showing, name).
+    pub fn text_tracks(slot: usize) -> Vec<(bool, String)> {
+        track_list(slot, "textTracks")
+    }
+
+    /// Subtitle track `index` from [`text_tracks`], or -1 for none. Stays on for later channels.
+    pub fn select_text(slot: usize, index: i32) {
+        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        if let Some(p) = p {
+            with_env(|env| env.call_method(p, "selectText", "(I)V", &[JValue::Int(index)]).map(|_| ()));
+        }
+    }
+
+    /// Subtitle text to show now (empty for none).
+    pub fn subtitles(slot: usize) -> String {
+        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let Some(p) = p else { return String::new() };
+        with_env(|env| {
+            let s = env.call_method(&p, "subtitles", "()Ljava/lang/String;", &[])?.l()?;
+            Ok(env.get_string(&jni::objects::JString::from(s))?.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+    }
+
+    fn track_list(slot: usize, method: &str) -> Vec<(bool, String)> {
         let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
         let Some(p) = p else { return vec![] };
         let text = with_env(|env| {
-            let s = env.call_method(&p, "audioTracks", "()Ljava/lang/String;", &[])?.l()?;
+            let s = env.call_method(&p, method, "()Ljava/lang/String;", &[])?.l()?;
             Ok(env.get_string(&jni::objects::JString::from(s))?.to_string_lossy().into_owned())
         });
         text.unwrap_or_default()
@@ -559,6 +587,13 @@ mod imp {
     pub fn audio_tracks(_slot: usize) -> Vec<(bool, String)> {
         Vec::new()
     }
+    pub fn text_tracks(_slot: usize) -> Vec<(bool, String)> {
+        Vec::new()
+    }
+    pub fn select_text(_slot: usize, _index: i32) {}
+    pub fn subtitles(_slot: usize) -> String {
+        std::env::var("LUMEN_SUBS").unwrap_or_default().replace("\\n", "\n")
+    }
     pub fn stream_info(_slot: usize) -> Vec<(String, String)> {
         Vec::new()
     }
@@ -584,13 +619,31 @@ mod imp {
 }
 
 pub use imp::{
-    audio_tracks, stream_info, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
+    audio_tracks, select_text, stream_info, subtitles, text_tracks, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
     status_slot, stop, stop_slot, AVAILABLE,
 };
 #[cfg(target_os = "android")]
 pub use imp::set_activity;
 
 /// Largest rectangle with the video's shape that fits `area` (black bars elsewhere).
+/// Settings → Picture size, as chosen in the player's options.
+pub const PICTURE_SIZES: [&str; 5] = ["Fit", "Fill (crop)", "Stretch", "16:9", "4:3"];
+
+/// Where the picture goes in `area` for picture size `mode` (index into [`PICTURE_SIZES`]).
+/// Fill can be larger than `area`; the parts outside are cut off.
+pub fn fit_mode(area: egui::Rect, w: i32, h: i32, mode: usize) -> egui::Rect {
+    match mode {
+        1 if w > 0 && h > 0 => {
+            let s = (area.width() / w as f32).max(area.height() / h as f32);
+            egui::Rect::from_center_size(area.center(), egui::vec2(w as f32 * s, h as f32 * s))
+        }
+        2 => area,
+        3 => fit(area, 16, 9),
+        4 => fit(area, 4, 3),
+        _ => fit(area, w, h),
+    }
+}
+
 pub fn fit(area: egui::Rect, w: i32, h: i32) -> egui::Rect {
     if w <= 0 || h <= 0 {
         return area;

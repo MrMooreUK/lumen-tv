@@ -455,3 +455,10 @@ pub fn hints(p: &Painter, anchor: Pos2, align: egui::Align, text: &str, t: &Ui) 
     }
     Rect::from_min_max(pos2(start, anchor.y - 12.0), pos2(start + total, anchor.y + 12.0))
 }
+
+/// Small up and down arrows centred on `c`: marks an item being moved with Up / Down.
+pub fn move_arrows(p: &Painter, c: Pos2, col: Color32) {
+    let tri = |tip: Pos2, dy: f32| vec![tip, pos2(tip.x - 5.0, tip.y + dy), pos2(tip.x + 5.0, tip.y + dy)];
+    p.add(egui::Shape::convex_polygon(tri(pos2(c.x, c.y - 9.0), 6.0), col, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(tri(pos2(c.x, c.y + 9.0), -6.0), col, Stroke::NONE));
+}

@@ -11,7 +11,7 @@
 //! * Digit keys (7-16) type a channel number on Live TV or while watching; it tunes after a
 //!   short pause, on OK, or at the fourth digit (see `NumEntry`).
 
-use crate::app::{App, Cat, Screen, NAV};
+use crate::app::{App, Cat, Moving, Screen, NAV};
 use crate::model::Kind;
 use eframe::egui::{self, Event, Key, RawInput};
 
@@ -132,6 +132,7 @@ pub enum OskTarget {
     PinNew,
     UserAgent,
     RecDir,
+    ListName,
 }
 
 pub struct Osk {
@@ -184,6 +185,12 @@ pub enum MenuAct {
     /// Mark a film or episode watched, or clear it when it already is.
     Watched(usize),
     AudioList,
+    /// Subtitle track, or -1 for none.
+    SelectSubtitle(i32),
+    SubtitleList,
+    /// Picture size: index into `video::PICTURE_SIZES`.
+    SetPicture(usize),
+    PictureList,
     SleepList,
     OffsetList,
     MultiList,
@@ -193,6 +200,20 @@ pub enum MenuAct {
     SkipUpdate(String),
     /// Stream info while watching: Off → Compact → Detailed → Off.
     StreamInfo,
+    /// Move the selected group or list (groups column) with Up / Down.
+    MoveCat,
+    /// Move the selected channel inside Favorites or a list.
+    MoveChannel,
+    HideGroup(String),
+    /// "Add to list…" for a channel.
+    ListsFor(usize),
+    /// Put the channel in list `.0`, or take it out.
+    ToggleInList(usize, usize),
+    /// Make a list (with this channel in it).
+    NewList(Option<usize>),
+    RenameList(usize),
+    DeleteListAsk(usize),
+    DeleteList(usize),
 }
 
 #[derive(Clone)]
@@ -560,6 +581,12 @@ impl App {
     }
 
     pub fn go_screen(&mut self, s: Screen) {
+        if self.moving.is_some() {
+            self.end_move();
+        }
+        if s != Screen::Tv && self.playing.as_ref().is_some_and(|p| p.mini) {
+            self.close_player();
+        }
         self.screen = s;
         self.nav.rail = NAV.iter().position(|n| n.0 == s).unwrap_or(0);
         self.nav.zone = self.entry_zone(s);
@@ -608,15 +635,172 @@ impl App {
         if self.s.settings.show_favorites_cat {
             v.push(Cat::Favorites);
         }
+        v.extend((0..self.s.fav_lists.len()).map(Cat::List));
         v.push(Cat::History);
-        v.extend((0..self.lib.groups.len()).map(Cat::Group));
+        v.extend(self.shown_groups().into_iter().map(Cat::Group));
         v
     }
 
     pub fn guide_cats(&self) -> Vec<Cat> {
-        let mut v = vec![Cat::All, Cat::Favorites, Cat::History];
-        v.extend((0..self.lib.groups.len()).map(Cat::Group));
+        let mut v = vec![Cat::All, Cat::Favorites];
+        v.extend((0..self.s.fav_lists.len()).map(Cat::List));
+        v.push(Cat::History);
+        v.extend(self.shown_groups().into_iter().map(Cat::Group));
         v
+    }
+
+    /// Playlist groups to show, in the order chosen with Move. Hidden groups are left out;
+    /// groups never moved keep their playlist order after the moved ones.
+    pub fn shown_groups(&self) -> Vec<usize> {
+        let groups = &self.lib.groups;
+        let rank: std::collections::HashMap<&str, usize> = self.s.group_order.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let mut v: Vec<usize> = (0..groups.len()).filter(|g| !self.s.hidden_groups.contains(&groups[*g].name)).collect();
+        v.sort_by_key(|g| rank.get(groups[*g].name.as_str()).copied().unwrap_or(usize::MAX));
+        v
+    }
+
+    /// How many channels a category shows in the groups column.
+    pub fn cat_count(&self, cat: Cat) -> usize {
+        let present = |keys: &[String]| keys.iter().filter(|k| self.lib.by_key.contains_key(*k)).count();
+        match cat {
+            Cat::All => self.lib.live.len(),
+            Cat::Favorites => present(&self.s.favorites),
+            Cat::List(l) => self.s.fav_lists.get(l).map(|l| present(&l.keys)).unwrap_or(0),
+            Cat::History => self.s.history.len(),
+            Cat::Group(g) => self.lib.groups.get(g).map(|g| g.channels.len()).unwrap_or(0),
+        }
+    }
+
+    // ---------------- lists, hiding and moving
+
+    const MOVE_HINT: &'static str = "Moving · Up / Down to move · OK when done";
+
+    fn start_move(&mut self, m: Moving, now: f64) {
+        self.moving = Some(m);
+        self.toasts.retain(|t| t.text != Self::MOVE_HINT);
+        self.toasts.push(crate::app::Toast { text: Self::MOVE_HINT.into(), until: now + 3600.0, action: None });
+    }
+
+    fn end_move(&mut self) {
+        self.moving = None;
+        self.toasts.retain(|t| t.text != Self::MOVE_HINT);
+        self.dirty = true;
+    }
+
+    /// Move the selected group or list one place up (-1) or down (+1).
+    fn move_cat(&mut self, d: i32) {
+        match self.cat {
+            Cat::List(l) => {
+                let to = l as i32 + d;
+                if to >= 0 && (to as usize) < self.s.fav_lists.len() {
+                    self.s.fav_lists.swap(l, to as usize);
+                    self.cat = Cat::List(to as usize);
+                }
+            }
+            Cat::Group(g) => {
+                let mut names: Vec<String> = self.shown_groups().into_iter().map(|i| self.lib.groups[i].name.clone()).collect();
+                let Some(pos) = names.iter().position(|n| *n == self.lib.groups[g].name) else { return };
+                let to = pos as i32 + d;
+                if to >= 0 && (to as usize) < names.len() {
+                    names.swap(pos, to as usize);
+                    self.s.group_order = names;
+                }
+            }
+            _ => {}
+        }
+        self.version += 1;
+        self.scroll_to_sel = true;
+    }
+
+    /// Move the selected channel one place up or down inside Favorites or a list.
+    fn move_channel(&mut self, d: i32) {
+        let list = self.cat_list(self.cat);
+        let Some(sel) = self.sel else { return };
+        let Some(pos) = list.iter().position(|x| *x == sel) else { return };
+        let to = pos as i32 + d;
+        if to < 0 || to as usize >= list.len() {
+            return;
+        }
+        let (a, b) = (self.lib.channels[sel].key.clone(), self.lib.channels[list[to as usize]].key.clone());
+        let keys = match self.cat {
+            Cat::Favorites => &mut self.s.favorites,
+            Cat::List(l) => match self.s.fav_lists.get_mut(l) {
+                Some(l) => &mut l.keys,
+                None => return,
+            },
+            _ => return,
+        };
+        if let (Some(i), Some(j)) = (keys.iter().position(|k| *k == a), keys.iter().position(|k| *k == b)) {
+            keys.swap(i, j);
+        }
+        self.version += 1;
+        self.scroll_to_sel = true;
+    }
+
+    /// The keyboard named a list: rename it, or make it (with the channel it was made from).
+    fn list_named(&mut self) {
+        let typed = self.forms.list_name.trim().to_string();
+        let now = self.frame_time;
+        if let Some(l) = self.rename_list.take() {
+            if let (Some(list), false) = (self.s.fav_lists.get_mut(l), typed.is_empty()) {
+                list.name = typed;
+                self.toast("List renamed", now);
+            }
+        } else {
+            let name = if typed.is_empty() { format!("List {}", self.s.fav_lists.len() + 2) } else { typed };
+            let keys = self.list_for.take().and_then(|ci| self.lib.channels.get(ci)).map(|c| vec![c.key.clone()]).unwrap_or_default();
+            let msg = if keys.is_empty() { format!("Made “{name}”") } else { format!("Added to “{name}”") };
+            self.s.fav_lists.push(crate::store::FavList { name, keys });
+            self.toast(msg, now);
+        }
+        self.version += 1;
+        self.dirty = true;
+    }
+
+    /// Hold OK on a group or list in the groups column.
+    fn cat_menu(&mut self) {
+        match self.cat {
+            Cat::Group(g) => {
+                let name = self.lib.groups[g].name.clone();
+                let bl = self.s.blocked_groups.contains(&name);
+                self.open_menu(
+                    &name.clone(),
+                    vec![
+                        ("Move".into(), MenuAct::MoveCat),
+                        ("Hide group".into(), MenuAct::HideGroup(name.clone())),
+                        (if bl { "Unblock group" } else { "Block group" }.into(), MenuAct::BlockGroup(name)),
+                    ],
+                );
+            }
+            Cat::List(l) => {
+                let name = self.s.fav_lists[l].name.clone();
+                self.open_menu(
+                    &name,
+                    vec![
+                        ("Move".into(), MenuAct::MoveCat),
+                        ("Rename list".into(), MenuAct::RenameList(l)),
+                        ("Delete list".into(), MenuAct::DeleteListAsk(l)),
+                        ("New list".into(), MenuAct::NewList(None)),
+                    ],
+                );
+            }
+            Cat::Favorites | Cat::All | Cat::History => self.open_menu("Lists", vec![("New list".into(), MenuAct::NewList(None))]),
+        }
+    }
+
+    /// Hold OK → "Add to list…" on a channel: tick lists on and off, or make a new one.
+    fn lists_menu(&mut self, ci: usize) {
+        let key = self.lib.channels[ci].key.clone();
+        let mut items: Vec<(String, MenuAct)> = self
+            .s
+            .fav_lists
+            .iter()
+            .enumerate()
+            .map(|(l, list)| (format!("{}{}", list.name, if list.keys.contains(&key) { "  · added" } else { "" }), MenuAct::ToggleInList(l, ci)))
+            .collect();
+        items.push(("New list…".into(), MenuAct::NewList(Some(ci))));
+        let title = self.lib.channels[ci].name.clone();
+        self.open_menu(&title, items);
     }
 
     /// Handle queued remote buttons. Runs once per frame before drawing.
@@ -684,7 +868,7 @@ impl App {
                 self.speed_btn(b);
                 continue;
             }
-            if self.playing.is_some() {
+            if self.fullscreen() {
                 self.player_btn(b, now);
                 continue;
             }
@@ -701,7 +885,8 @@ impl App {
     /// Digit keys type a channel number on Live TV, and while watching a live channel full screen.
     fn numbers_allowed(&self) -> bool {
         match self.playing.as_ref() {
-            Some(p) => p.channel.is_some() && p.panes <= 1,
+            Some(p) if !p.mini => p.channel.is_some() && p.panes <= 1,
+            Some(_) => self.screen == Screen::Tv,
             None => self.screen == Screen::Tv && !self.s.playlists.is_empty(),
         }
     }
@@ -722,7 +907,12 @@ impl App {
             Some(ci) => {
                 self.sel = Some(ci);
                 self.scroll_to_sel = true;
-                self.play(ci, now);
+                // In the Live TV list a typed number plays in the preview, like OK does.
+                if self.screen == Screen::Tv && !self.fullscreen() {
+                    self.preview_or_watch(ci, now);
+                } else {
+                    self.play(ci, now);
+                }
             }
             None => self.toast(format!("No channel {}", e.value), now),
         }
@@ -790,6 +980,12 @@ impl App {
                 _ => {}
             },
             // ---------------- TV
+            Zone::Groups if self.moving == Some(Moving::Cat) => match b {
+                Up => self.move_cat(-1),
+                Down => self.move_cat(1),
+                Ok | Back | LongOk => self.end_move(),
+                _ => {}
+            },
             Zone::Groups => {
                 let cats = self.tv_cats();
                 let pos = cats.iter().position(|c| *c == self.cat).unwrap_or(0);
@@ -810,17 +1006,17 @@ impl App {
                             self.nav.zone = Zone::Channels;
                         }
                     }
-                    LongOk => {
-                        if let Cat::Group(g) = self.cat {
-                            let name = self.lib.groups[g].name.clone();
-                            let bl = self.s.blocked_groups.contains(&name);
-                            self.open_menu(&name.clone(), vec![(if bl { "Unblock group" } else { "Block group" }.into(), crate::nav::MenuAct::BlockGroup(name))]);
-                        }
-                    }
+                    LongOk => self.cat_menu(),
                     Left | Back => self.to_rail(),
                     _ => {}
                 }
             }
+            Zone::Channels if self.moving == Some(Moving::Channel) => match b {
+                Up => self.move_channel(-1),
+                Down => self.move_channel(1),
+                Ok | Back | LongOk => self.end_move(),
+                _ => {}
+            },
             Zone::Channels => {
                 let list = self.cat_list(self.cat);
                 let pos = self.sel.and_then(|s| list.iter().position(|x| *x == s));
@@ -835,9 +1031,10 @@ impl App {
                             self.scroll_to_sel = true;
                         }
                     }
+                    // First OK plays the channel in the preview; OK again on it goes full screen.
                     Ok => {
                         if let Some(s) = self.sel {
-                            self.play(s, now);
+                            self.preview_or_watch(s, now);
                         }
                     }
                     LongOk => {
@@ -845,6 +1042,7 @@ impl App {
                             self.channel_menu(s);
                         }
                     }
+                    Back if self.playing.as_ref().is_some_and(|p| p.mini) => self.close_player(),
                     Left | Back => self.nav.zone = Zone::Groups,
                     Right => {
                         if self.sel.is_some() {
@@ -1203,6 +1401,7 @@ impl App {
         let mut items = vec![
             ("Watch".to_string(), MenuAct::Play(ci)),
             (if fav { "Remove from Favorites" } else { "Add to Favorites" }.to_string(), MenuAct::Fav(ci)),
+            ("Add to list…".to_string(), MenuAct::ListsFor(ci)),
             ("TV guide for this channel".to_string(), MenuAct::OpenGuide(ci)),
             (if self.recording_at(ci, self.now).is_some() { "Stop recording" } else { "Record current program" }.to_string(), MenuAct::RecordNow(ci)),
         ];
@@ -1211,12 +1410,18 @@ impl App {
                 items.insert(1, ("Watch from start".to_string(), MenuAct::FromStart(ci, pg.start, pg.stop)));
             }
         }
+        // In Favorites or a list on Live TV, channels can be put in order.
+        if self.screen == Screen::Tv && self.nav.zone == Zone::Channels && !self.fullscreen() && matches!(self.cat, Cat::Favorites | Cat::List(_)) {
+            items.insert(1, ("Move".to_string(), MenuAct::MoveChannel));
+        }
         items.push((if bl { "Unblock channel" } else { "Block channel" }.to_string(), MenuAct::Block(ci)));
         items.push(("Hide channel".to_string(), MenuAct::Hide(ci)));
         let watching = self.playing.as_ref().is_some_and(|p| p.channel == Some(ci) || p.pane_ch.contains(&ci));
         if watching {
             items.push(("Sleep timer".into(), MenuAct::SleepList));
             items.push(("Audio track".into(), MenuAct::AudioList));
+            items.push(("Subtitles".into(), MenuAct::SubtitleList));
+            items.push((self.picture_menu_label(), MenuAct::PictureList));
             items.push((self.sound_sync_menu_label(), MenuAct::OffsetList));
             items.push(("Picture-in-picture".into(), MenuAct::Pip));
             items.push((self.stream_info_menu_label(), MenuAct::StreamInfo));
@@ -1267,6 +1472,8 @@ impl App {
         let mut items = vec![
             ("Sleep timer".into(), MenuAct::SleepList),
             ("Audio track".into(), MenuAct::AudioList),
+            ("Subtitles".into(), MenuAct::SubtitleList),
+            (self.picture_menu_label(), MenuAct::PictureList),
             (self.sound_sync_menu_label(), MenuAct::OffsetList),
             ("Picture-in-picture".into(), MenuAct::Pip),
             (self.stream_info_menu_label(), MenuAct::StreamInfo),
@@ -1305,6 +1512,35 @@ impl App {
             items.push((label.clone(), MenuAct::SelectAudio(i as i32)));
         }
         self.open_checked("Audio track", items, cur);
+    }
+
+    fn subtitle_menu(&mut self) {
+        let slot = self.playing.as_ref().map(|p| p.pane).unwrap_or(0);
+        let tracks = crate::video::text_tracks(slot);
+        if tracks.is_empty() {
+            self.toast("This channel has no subtitles", self.frame_time);
+            return;
+        }
+        let mut items = vec![("Off".into(), MenuAct::SelectSubtitle(-1))];
+        let mut cur = 0usize;
+        for (i, (on, label)) in tracks.iter().enumerate() {
+            if *on {
+                cur = i + 1;
+            }
+            items.push((label.clone(), MenuAct::SelectSubtitle(i as i32)));
+        }
+        self.open_checked("Subtitles", items, cur);
+    }
+
+    fn picture_menu(&mut self) {
+        let items = crate::video::PICTURE_SIZES.iter().enumerate().map(|(i, n)| (n.to_string(), MenuAct::SetPicture(i))).collect();
+        let cur = self.s.settings.picture_size.min(crate::video::PICTURE_SIZES.len() - 1);
+        self.open_checked("Picture size", items, cur);
+    }
+
+    /// "Picture size: Fit" — names the current setting.
+    fn picture_menu_label(&self) -> String {
+        format!("Picture size: {}", crate::video::PICTURE_SIZES[self.s.settings.picture_size.min(crate::video::PICTURE_SIZES.len() - 1)])
     }
 
     fn sleep_menu(&mut self) {
@@ -1390,6 +1626,66 @@ impl App {
                 self.dirty = true;
                 self.toast(if on { "Channel blocked" } else { "Channel unblocked" }, now);
             }
+            MenuAct::MoveCat => self.start_move(Moving::Cat, now),
+            MenuAct::MoveChannel => self.start_move(Moving::Channel, now),
+            MenuAct::HideGroup(g) => {
+                if !self.s.hidden_groups.contains(&g) {
+                    self.s.hidden_groups.push(g.clone());
+                }
+                self.cat = if self.s.settings.show_all_cat { Cat::All } else { Cat::History };
+                self.version += 1;
+                self.dirty = true;
+                self.toast(format!("“{g}” hidden · Settings > General shows it again"), now);
+            }
+            MenuAct::ListsFor(ci) => self.lists_menu(ci),
+            MenuAct::ToggleInList(l, ci) => {
+                let key = self.lib.channels[ci].key.clone();
+                if let Some(list) = self.s.fav_lists.get_mut(l) {
+                    let msg = if list.keys.contains(&key) {
+                        list.keys.retain(|k| *k != key);
+                        format!("Removed from “{}”", list.name)
+                    } else {
+                        list.keys.push(key);
+                        format!("Added to “{}”", list.name)
+                    };
+                    self.version += 1;
+                    self.dirty = true;
+                    self.toast(msg, now);
+                }
+            }
+            MenuAct::NewList(ci) => {
+                self.list_for = ci;
+                self.rename_list = None;
+                self.forms.list_name = format!("List {}", self.s.fav_lists.len() + 2);
+                self.open_osk(OskTarget::ListName);
+            }
+            MenuAct::RenameList(l) => {
+                if let Some(list) = self.s.fav_lists.get(l) {
+                    self.forms.list_name = list.name.clone();
+                    self.rename_list = Some(l);
+                    self.list_for = None;
+                    self.open_osk(OskTarget::ListName);
+                }
+            }
+            MenuAct::DeleteListAsk(l) => {
+                if let Some(list) = self.s.fav_lists.get(l) {
+                    let title = format!("Delete “{}”?", list.name);
+                    self.open_menu(&title, vec![("Delete".into(), MenuAct::DeleteList(l)), ("Cancel".into(), MenuAct::Close)]);
+                }
+            }
+            MenuAct::DeleteList(l) => {
+                if l < self.s.fav_lists.len() {
+                    let name = self.s.fav_lists.remove(l).name;
+                    for c in [&mut self.cat, &mut self.guide_cat] {
+                        if let Cat::List(k) = *c {
+                            *c = if k == l { Cat::Favorites } else if k > l { Cat::List(k - 1) } else { *c };
+                        }
+                    }
+                    self.version += 1;
+                    self.dirty = true;
+                    self.toast(format!("Deleted “{name}”"), now);
+                }
+            }
             MenuAct::BlockGroup(g) => {
                 let on = App::toggle_in(&mut self.s.blocked_groups, &g);
                 self.dirty = true;
@@ -1473,6 +1769,18 @@ impl App {
                 self.set_watched(i, !on, now);
             }
             MenuAct::AudioList => self.audio_menu(),
+            MenuAct::SubtitleList => self.subtitle_menu(),
+            MenuAct::PictureList => self.picture_menu(),
+            MenuAct::SelectSubtitle(i) => {
+                let slot = self.playing.as_ref().map(|p| p.pane).unwrap_or(0);
+                crate::video::select_text(slot, i);
+                self.toast(if i < 0 { "Subtitles off" } else { "Subtitles on" }, now);
+            }
+            MenuAct::SetPicture(i) => {
+                self.s.settings.picture_size = i;
+                self.dirty = true;
+                self.toast(format!("Picture size: {}", crate::video::PICTURE_SIZES[i.min(crate::video::PICTURE_SIZES.len() - 1)]), now);
+            }
             MenuAct::SleepList => self.sleep_menu(),
             MenuAct::OffsetList => {
                 if let Some(p) = self.playing.as_mut() {
@@ -1540,6 +1848,7 @@ impl App {
             OskTarget::PinNew => &mut f.pin_new,
             OskTarget::UserAgent => &mut st.user_agent,
             OskTarget::RecDir => &mut st.recordings_dir,
+            OskTarget::ListName => &mut f.list_name,
         }
     }
 
@@ -1556,6 +1865,7 @@ impl App {
             OskTarget::PinNew => ("New PIN (4 digits)", true),
             OskTarget::UserAgent => ("User-Agent", false),
             OskTarget::RecDir => ("Recordings folder", false),
+            OskTarget::ListName => ("List name", false),
         };
         let text = self.osk_value(target).clone();
         // A PIN starts on the number row; everything else on the letters.
@@ -1616,6 +1926,9 @@ impl App {
     fn osk_done(&mut self, t: OskTarget) {
         if t == OskTarget::Query && !self.query.trim().is_empty() {
             self.nav.search_focus = true;
+        }
+        if t == OskTarget::ListName {
+            self.list_named();
         }
         self.dirty = true;
     }
@@ -1967,6 +2280,65 @@ mod tests {
         app.s.blocked.push(app.lib.channels[1].key.clone());
         app.sync_sets();
         (app, ctx)
+    }
+
+    /// Five live channels in groups A, A, B, C, C.
+    fn app_with_groups() -> (App, egui::Context) {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, Some("unused.png".into()));
+        let mut text = String::from("#EXTM3U\n");
+        for (i, g) in ["A", "A", "B", "C", "C"].iter().enumerate() {
+            text.push_str(&format!("#EXTINF:-1 group-title=\"{g}\",Ch{i}\nhttp://a/{i}.ts\n"));
+        }
+        app.lib.channels = crate::m3u::parse(&text, 1, 0).channels;
+        app.lib.finish();
+        app.sync_sets();
+        (app, ctx)
+    }
+
+    fn group_names(app: &App) -> Vec<String> {
+        app.shown_groups().into_iter().map(|g| app.lib.groups[g].name.clone()).collect()
+    }
+
+    #[test]
+    fn moving_a_group_reorders_and_hiding_drops_it_and_its_channels() {
+        let (mut app, _ctx) = app_with_groups();
+        assert_eq!(group_names(&app), ["A", "B", "C"]);
+        let c = app.lib.groups.iter().position(|g| g.name == "C").unwrap();
+        app.cat = crate::app::Cat::Group(c);
+        app.move_cat(-1);
+        assert_eq!(group_names(&app), ["A", "C", "B"]);
+        app.move_cat(-1);
+        app.move_cat(-1); // already first: stays
+        assert_eq!(group_names(&app), ["C", "A", "B"]);
+        app.s.hidden_groups.push("A".into());
+        app.version += 1;
+        assert_eq!(group_names(&app), ["C", "B"]);
+        assert_eq!(app.cat_list(crate::app::Cat::All).len(), 3);
+    }
+
+    #[test]
+    fn lists_keep_their_order_and_channels_move_inside_them() {
+        let (mut app, _ctx) = app_with_groups();
+        app.list_for = Some(3);
+        app.forms.list_name = "  Sport ".into();
+        app.list_named();
+        assert_eq!(app.s.fav_lists[0].name, "Sport");
+        for ci in [0, 4] {
+            let key = app.lib.channels[ci].key.clone();
+            app.s.fav_lists[0].keys.push(key);
+        }
+        let list = crate::app::Cat::List(0);
+        app.version += 1;
+        assert_eq!(app.cat_list(list), [3, 0, 4]);
+        app.cat = list;
+        app.sel = Some(4);
+        app.move_channel(-1);
+        assert_eq!(app.cat_list(list), [3, 4, 0]);
+        app.rename_list = Some(0);
+        app.forms.list_name = String::new(); // an empty name leaves it alone
+        app.list_named();
+        assert_eq!(app.s.fav_lists[0].name, "Sport");
     }
 
     #[test]

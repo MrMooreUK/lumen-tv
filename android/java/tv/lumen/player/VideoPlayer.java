@@ -27,6 +27,8 @@ import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
+import androidx.media3.common.text.Cue;
+import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.TransferListener;
@@ -149,6 +151,13 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private ExoPlayer exo;
     private DefaultTrackSelector selector;
     private volatile String audioJoined = "";
+    // Subtitle tracks (same format as audioJoined) and the subtitle text on screen now.
+    private volatile String textJoined = "";
+    private volatile String subtitleNow = "";
+    // Subtitles stay on (in this language, null = any) for every channel once picked, until
+    // turned off. Shared by all panes and kept for the whole run of the app.
+    static volatile boolean textOn;
+    static volatile String textLanguage;
     private volatile boolean pip;
     /** Applied again in start(), so a mute that arrives before the engine exists still holds. */
     private volatile float volume = 1f;
@@ -319,6 +328,86 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     /** Sound tracks of the current stream, or an empty string before any are known. */
     public String audioTracks() {
         return audioJoined;
+    }
+
+    /** Subtitle tracks, one per line. A leading "1\t" marks the one that is showing. */
+    public String textTracks() {
+        return textJoined;
+    }
+
+    /** Subtitle text to show now, lines separated by \n. Empty when there is none. */
+    public String subtitles() {
+        return subtitleNow;
+    }
+
+    /** Pick a subtitle track (index in {@link #textTracks()}), or -1 for no subtitles. */
+    public void selectText(final int flat) {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                if (exo == null || selector == null) {
+                    return;
+                }
+                if (flat < 0) {
+                    textOn = false;
+                    subtitleNow = "";
+                    selector.setParameters(selector.buildUponParameters()
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build());
+                    return;
+                }
+                int n = 0;
+                Tracks tracks = exo.getCurrentTracks();
+                for (int g = 0; g < tracks.getGroups().size(); g++) {
+                    Tracks.Group group = tracks.getGroups().get(g);
+                    if (group.getType() != C.TRACK_TYPE_TEXT) {
+                        continue;
+                    }
+                    for (int i = 0; i < group.length; i++) {
+                        if (!group.isTrackSupported(i)) {
+                            continue;
+                        }
+                        if (n == flat) {
+                            textOn = true;
+                            textLanguage = group.getTrackFormat(i).language;
+                            selector.setParameters(selector.buildUponParameters()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setPreferredTextLanguage(textLanguage)
+                                    .setOverrideForType(new TrackSelectionOverride(group.getMediaTrackGroup(), i))
+                                    .build());
+                            return;
+                        }
+                        n++;
+                    }
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onTracksChanged(Tracks tracks) {
+        refreshAudio();
+        textJoined = trackList(C.TRACK_TYPE_TEXT);
+    }
+
+    @Override
+    public void onCues(CueGroup cueGroup) {
+        StringBuilder b = new StringBuilder();
+        for (Cue c : cueGroup.cues) {
+            if (c.text == null) {
+                continue; // picture subtitles (DVB, PGS) aren't drawn yet
+            }
+            String s = c.text.toString().trim();
+            if (s.isEmpty()) {
+                continue;
+            }
+            if (b.length() > 0) {
+                b.append('\n');
+            }
+            b.append(s);
+        }
+        subtitleNow = b.toString();
     }
 
     /**
@@ -642,6 +731,12 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 .setAllowAudioMixedChannelCountAdaptiveness(true)
                 .setAllowAudioMixedDecoderSupportAdaptiveness(true)
                 .build());
+        // Subtitles follow the last choice: off, or on in the language picked.
+        selector.setParameters(selector.buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !textOn)
+                .setPreferredTextLanguage(textOn ? textLanguage : null)
+                .setSelectUndeterminedTextLanguage(true)
+                .build());
         return selector;
     }
 
@@ -726,6 +821,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     }
 
     private void releasePlayer() {
+        subtitleNow = "";
+        textJoined = "";
         main.removeCallbacks(tick);
         main.removeCallbacks(reconnect);
         if (exo != null) {
@@ -772,7 +869,41 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
         buffering = ps == Player.STATE_BUFFERING;
         refreshAudio();
+        textJoined = trackList(C.TRACK_TYPE_TEXT);
         refreshInfo(p);
+    }
+
+    /** Supported tracks of one type, one per line: "1\t" or "0\t" (selected), then a name. */
+    private String trackList(int type) {
+        ExoPlayer p = exo;
+        if (p == null) {
+            return "";
+        }
+        StringBuilder b = new StringBuilder();
+        Tracks tracks = p.getCurrentTracks();
+        for (int g = 0; g < tracks.getGroups().size(); g++) {
+            Tracks.Group group = tracks.getGroups().get(g);
+            if (group.getType() != type) {
+                continue;
+            }
+            for (int i = 0; i < group.length; i++) {
+                if (!group.isTrackSupported(i)) {
+                    continue;
+                }
+                Format f = group.getTrackFormat(i);
+                String label = f.label != null && !f.label.isEmpty() ? f.label
+                        : f.language != null && !f.language.isEmpty() ? new java.util.Locale(f.language).getDisplayLanguage(java.util.Locale.UK)
+                        : "Subtitles " + (b.length() == 0 ? 1 : b.toString().split("\n").length + 1);
+                if ((f.roleFlags & C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0 || (f.selectionFlags & C.SELECTION_FLAG_FORCED) != 0) {
+                    label += (f.selectionFlags & C.SELECTION_FLAG_FORCED) != 0 ? " (forced)" : " (SDH)";
+                }
+                if (b.length() > 0) {
+                    b.append('\n');
+                }
+                b.append(group.isTrackSelected(i) ? '1' : '0').append('\t').append(label);
+            }
+        }
+        return b.toString();
     }
 
     /** Names of the sound tracks, one per line. A leading "1\t" marks the one that is playing. */

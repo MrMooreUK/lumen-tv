@@ -172,6 +172,8 @@ pub struct Settings {
     /// Switch the TV to the stream's refresh rate while watching (e.g. 50 Hz for 25 / 50 fps
     /// channels), so motion is even instead of juddering on a 60 Hz screen.
     pub match_frame_rate: bool,
+    /// How the picture fills the screen: index into `video::PICTURE_SIZES`.
+    pub picture_size: usize,
 }
 
 // Option lists exactly as the original's pickers build them (classes3.dex, jadx class in brackets).
@@ -320,6 +322,7 @@ impl Default for Settings {
             audio_decoder: 0,
             audio_passthrough: true,
             match_frame_rate: false,
+            picture_size: 0,
         }
     }
 }
@@ -351,12 +354,28 @@ pub fn kept_position(pos_ms: i64, dur_ms: i64) -> Option<u64> {
     Some(pos_ms as u64)
 }
 
+/// A favourites list the user made and named (Favorites itself is `Saved::favorites`).
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+pub struct FavList {
+    pub name: String,
+    /// Channel keys, in the order shown.
+    pub keys: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Saved {
     pub settings: Settings,
     pub playlists: Vec<PlaylistSource>,
+    /// Channel keys, in the order shown in Favorites.
     pub favorites: Vec<String>,
+    /// The user's own lists, shown under Favorites.
+    pub fav_lists: Vec<FavList>,
+    /// Playlist groups hidden from Live TV and the guide (their channels too), by name.
+    pub hidden_groups: Vec<String>,
+    /// Group names in the order chosen with Move. Groups not listed follow in playlist order.
+    pub group_order: Vec<String>,
     pub history: Vec<String>,
     pub hidden: Vec<String>,
     pub blocked: Vec<String>,

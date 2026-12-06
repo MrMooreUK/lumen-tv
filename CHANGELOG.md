@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2
+
+### Watching
+
+- Live preview: in Live TV, OK plays the channel in the small picture beside the list. OK again goes full screen on the same stream, without reconnecting.
+- Back from a full-screen channel returns to the list with the channel still playing in the preview.
+- Channel list over the video: press OK while watching a channel. Up / Down to browse with what's on now, Left / Right to jump a page, OK to switch.
+- Subtitles: Hold OK → Subtitles. Your choice stays on for every channel. Text subtitles only for now.
+- Picture size: Hold OK → Picture size (Fit, Fill, Stretch, 16:9, 4:3).
+
+### Organising channels
+
+- Make your own lists: Hold OK on a channel → Add to list… They show under Favorites.
+- Put groups, lists and channels in Favorites or a list in your own order: Hold OK → Move, then Up / Down.
+- Hide a whole group: Hold OK on the group → Hide group. Settings → General shows hidden groups and channels again.
+
 ## 2.1
 
 ### Smoother playback

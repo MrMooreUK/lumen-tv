@@ -1046,6 +1046,27 @@ impl App {
             ui.end_row();
         });
         ui.add_space(12.0);
+        section_label(ui, &t, "Hidden");
+        let (ng, nc) = (self.s.hidden_groups.len(), self.s.hidden.len());
+        if ng == 0 && nc == 0 {
+            ui.label(RichText::new("Nothing hidden. Hold OK on a group or channel to hide it.").color(t.faint).size(13.0));
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if ng > 0 && soft_button(ui, &t, &format!("Show hidden groups ({ng})")).clicked() {
+                    self.s.hidden_groups.clear();
+                    self.version += 1;
+                    self.dirty = true;
+                    self.toast("Hidden groups shown again", now);
+                }
+                if nc > 0 && soft_button(ui, &t, &format!("Show hidden channels ({nc})")).clicked() {
+                    self.s.hidden.clear();
+                    self.sync_sets();
+                    self.dirty = true;
+                    self.toast("Hidden channels shown again", now);
+                }
+            });
+        }
+        ui.add_space(12.0);
         // Resets erase things that can't be got back: each needs a second press within 4 s.
         const RESETS: [(&str, &str); 5] = [
             ("Clear recent channels", "History cleared"),

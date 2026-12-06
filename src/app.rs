@@ -38,8 +38,19 @@ pub const NAV: [(Screen, Icon, &str); 7] = [
 pub enum Cat {
     All,
     Favorites,
+    /// One of the user's lists: index into `Saved::fav_lists`.
+    List(usize),
     History,
     Group(usize),
+}
+
+/// Something being moved with Up / Down (Hold OK → Move), until OK or Back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Moving {
+    /// A playlist group or one of the user's lists, in the groups column.
+    Cat,
+    /// The selected channel, inside Favorites or one of the user's lists.
+    Channel,
 }
 
 pub struct Toast {
@@ -70,6 +81,8 @@ pub struct Forms {
     pub pl_epg: String,
     pub epg_add: String,
     pub pin_new: String,
+    /// Name for a new list, or the new name of one being renamed.
+    pub list_name: String,
 }
 
 /// What the built-in player is showing.
@@ -106,6 +119,13 @@ pub struct Playback {
     pub syncing: bool,
     /// Back was pressed once while watching: a second press before this time stops the stream.
     pub back_until: f64,
+    /// Live TV preview: the channel plays in the small picture beside the channel list, and the
+    /// rest of the app stays usable. OK on the same channel turns it full screen.
+    pub mini: bool,
+    /// Channel list over the video (OK on a live channel): the highlighted channel, and when it
+    /// closes by itself if no key is pressed.
+    pub list: Option<usize>,
+    pub list_until: f64,
 }
 
 /// Which pane is heard. Multi-view follows the focused picture; one picture is always slot 0.
@@ -158,6 +178,12 @@ pub struct App {
     pub rx: Receiver<Msg>,
     pub screen: Screen,
     pub cat: Cat,
+    /// Hold OK → Move: Up / Down move this until OK or Back.
+    pub moving: Option<Moving>,
+    /// "New list…" from a channel: the channel to put in the list once it is named.
+    pub list_for: Option<usize>,
+    /// "Rename list": which list the keyboard is naming.
+    pub rename_list: Option<usize>,
     pub sel: Option<usize>,
     /// Channel number being typed with the remote's digit keys.
     pub num_entry: Option<crate::nav::NumEntry>,
@@ -302,6 +328,9 @@ impl App {
             rx,
             screen: Screen::Tv,
             cat: Cat::All,
+            moving: None,
+            list_for: None,
+            rename_list: None,
             sel: None,
             num_entry: None,
             query: String::new(),
@@ -492,10 +521,19 @@ impl App {
 
     fn compute_list(&self, cat: Cat) -> Vec<usize> {
         let lib = &self.lib;
-        let visible = |i: &usize| !self.hidden.contains(&lib.channels[*i].key);
+        let hidden_groups: HashSet<&str> = self.s.hidden_groups.iter().map(String::as_str).collect();
+        let visible = |i: &usize| {
+            let c = &lib.channels[*i];
+            !self.hidden.contains(&c.key) && !hidden_groups.contains(c.group.as_str())
+        };
+        // Favorites and the user's lists keep the order they were arranged in.
+        let live_keys = |keys: &[String]| -> Vec<usize> {
+            keys.iter().filter_map(|k| lib.by_key.get(k).copied()).filter(|i| lib.channels[*i].kind == Kind::Live).collect()
+        };
         let mut v: Vec<usize> = match cat {
             Cat::All => lib.live.iter().copied().filter(visible).collect(),
-            Cat::Favorites => lib.live.iter().copied().filter(|i| self.fav.contains(&lib.channels[*i].key)).collect(),
+            Cat::Favorites => live_keys(&self.s.favorites),
+            Cat::List(l) => self.s.fav_lists.get(l).map(|l| live_keys(&l.keys)).unwrap_or_default(),
             Cat::History => {
                 return self.s.history.iter().filter_map(|k| lib.by_key.get(k).copied()).collect();
             }
@@ -517,6 +555,7 @@ impl App {
         match cat {
             Cat::All => "All channels".into(),
             Cat::Favorites => "Favorites".into(),
+            Cat::List(l) => self.s.fav_lists.get(l).map(|l| l.name.clone()).unwrap_or_default(),
             Cat::History => "Recent".into(),
             Cat::Group(g) => self.lib.groups.get(g).map(|g| g.name.clone()).unwrap_or_default(),
         }
@@ -584,6 +623,15 @@ impl App {
     }
 
     pub fn play_unlocked(&mut self, i: usize, now: f64) {
+        // Already playing in the preview: go full screen on the same stream (no reconnect, which
+        // matters with providers that allow one connection).
+        let banner = self.banner_s();
+        if let Some(p) = self.playing.as_mut().filter(|p| p.mini && p.channel == Some(i)) {
+            p.mini = false;
+            p.banner_until = now + banner;
+            p.back_until = 0.0;
+            return;
+        }
         let c = self.lib.channels[i].clone();
         let live = c.kind == Kind::Live;
         let start = if live || self.skip_resume { 0 } else { self.progress_ms(&c.key) };
@@ -842,6 +890,9 @@ impl App {
             fail: None,
             syncing: false,
             back_until: 0.0,
+            mini: false,
+            list: None,
+            list_until: 0.0,
         });
     }
 
@@ -892,6 +943,9 @@ impl App {
                 fail: None,
                 syncing: false,
                 back_until: 0.0,
+                mini: false,
+                list: None,
+                list_until: 0.0,
             });
         } else if let Some(p) = self.playing.as_mut() {
             p.title = title.to_string();
@@ -1585,7 +1639,14 @@ impl App {
                             self.open_built_in(&url, &name, None, t, 0, None);
                             if let Some(p) = self.playing.as_mut() {
                                 p.channel = Some(i);
+                                // LUMEN_LIST=1: the channel list over the video. LUMEN_MINI=1: the Live TV preview.
+                                if std::env::var("LUMEN_LIST").is_ok() {
+                                    p.list = self.lib.live.get(3).copied();
+                                    p.list_until = f64::MAX;
+                                }
+                                p.mini = std::env::var("LUMEN_MINI").is_ok();
                             }
+                            self.sel = Some(i);
                         }
                     }
                     if self.shot.is_some() && std::env::var("LUMEN_PROGRESS").is_ok() {
@@ -2064,14 +2125,18 @@ impl eframe::App for App {
             self.phone_poll(&ctx);
         }
         let t = self.t;
-        if self.playing.is_some() {
+        if self.fullscreen() {
             // Watching: the video fills the screen; menus, PIN pad and messages still show on top.
-            egui::CentralPanel::no_frame().show(ui, |ui| self.player_screen(ui));
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                self.player_screen(ui);
+                self.channel_overlay(ui);
+            });
             if matches!(phase, Splash::Off) {
                 self.overlays(&ctx);
             }
             self.nav.fire = None;
         } else {
+        self.preview_tick(&ctx, now);
         egui::Panel::left("rail")
             .exact_size(84.0)
             .resizable(false)

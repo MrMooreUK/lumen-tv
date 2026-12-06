@@ -146,17 +146,20 @@ impl App {
         }
 
         // Groups.
-        let mut cats: Vec<(Cat, String, usize, Option<Icon>)> = vec![];
-        if self.s.settings.show_all_cat {
-            cats.push((Cat::All, "All channels".into(), self.lib.live.len(), Some(Icon::Tv)));
-        }
-        if self.s.settings.show_favorites_cat {
-            cats.push((Cat::Favorites, "Favorites".into(), self.lib.live.iter().filter(|i| self.fav.contains(&self.lib.channels[**i].key)).count(), Some(Icon::Star)));
-        }
-        cats.push((Cat::History, "Recent".into(), self.s.history.len(), Some(Icon::History)));
-        for (i, g) in self.lib.groups.iter().enumerate() {
-            cats.push((Cat::Group(i), g.name.clone(), g.channels.len(), None));
-        }
+        let moving_cat = self.moving == Some(crate::app::Moving::Cat);
+        let cats: Vec<(Cat, String, usize, Option<Icon>)> = self
+            .tv_cats()
+            .into_iter()
+            .map(|c| {
+                let icon = match c {
+                    Cat::All => Some(Icon::Tv),
+                    Cat::Favorites | Cat::List(_) => Some(Icon::Star),
+                    Cat::History => Some(Icon::History),
+                    Cat::Group(_) => None,
+                };
+                (c, self.cat_name(c), self.cat_count(c), icon)
+            })
+            .collect();
         if show_groups {
         ui.scope_builder(egui::UiBuilder::new().max_rect(gr.shrink(10.0)), |ui| {
             ui.add_space(4.0);
@@ -180,7 +183,11 @@ impl App {
                     let g = widgets::fit(p, name, egui::FontId::proportional(t.look.group_text - 2.0), if sel { Color32::WHITE } else { t.text }, r.right() - x - cg.size().x - 20.0);
                     p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, t.text);
                     p.galley(pos2(r.right() - 10.0 - cg.size().x, r.center().y - cg.size().y / 2.0), cg, t.faint);
-                    if sel && ring && z == Zone::Groups {
+                    if sel && moving_cat {
+                        // Being moved: a bright outline and arrows.
+                        p.rect_stroke(r, CornerRadius::same(8), Stroke::new(2.5, t.p.accent_light), StrokeKind::Inside);
+                        widgets::move_arrows(p, pos2(r.right() - 16.0, r.center().y), t.p.accent_light);
+                    } else if sel && ring && z == Zone::Groups {
                         widgets::focus_ring(p, r, 8.0, &t);
                         if !ui.clip_rect().contains_rect(r) {
                             ui.scroll_to_rect(r, None);
@@ -265,7 +272,10 @@ impl App {
                     if self.blocked.contains(&c.key) || self.s.blocked_groups.contains(&c.group) {
                         widgets::icon(p, pos2(bx - 6.0, r.top() + 20.0), 11.0, Icon::Lock, t.faint);
                     }
-                    if selected && ring && z == Zone::Channels {
+                    if selected && self.moving == Some(crate::app::Moving::Channel) {
+                        p.rect_stroke(r, CornerRadius::same(8), Stroke::new(2.5, t.p.accent_light), StrokeKind::Inside);
+                        widgets::move_arrows(p, pos2(r.right() - 18.0, r.center().y), t.p.accent_light);
+                    } else if selected && ring && z == Zone::Channels {
                         widgets::focus_ring(p, r, 8.0, &t);
                     }
                     if resp.clicked() {
@@ -297,7 +307,7 @@ impl App {
         });
         if let Some(i) = play {
             self.sel = Some(i);
-            self.play(i, now);
+            self.preview_or_watch(i, now);
         }
         // Detail panel.
         if show_detail {
@@ -362,13 +372,39 @@ impl App {
         widgets::gradient_rounded(&p, pr, 14.0, a, theme::mix(a, b, 0.6), theme::mix(a, b, 0.5), b);
         // Bottom scrim for the caption, then a centred channel logo.
         widgets::gradient_rounded(&p, Rect::from_min_max(pos2(pr.left(), pr.center().y), pr.max), 14.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 150), alpha(Color32::BLACK, 150));
-        let logo = Rect::from_center_size(pr.center() - vec2(0.0, 14.0), vec2(w * 0.3, w * 0.2));
-        p.rect_filled(logo.translate(vec2(0.0, 6.0)), CornerRadius::same(14), alpha(Color32::BLACK, 60));
-        widgets::logo(&p, logo, self.art.get(c.logo.as_deref()), c.hue + 0.02, &initials(&c.name), 30.0, 14);
+        // This channel playing in the preview: the picture replaces the logo.
+        let preview = self.playing.as_ref().filter(|p| p.mini && p.channel == Some(ci)).map(|p| (p.status, p.buffer_since, p.fail.clone(), p.link_wait));
         let hov = resp.hovered();
-        let pc = pos2(pr.right() - 40.0, pr.bottom() - 40.0);
-        p.circle_filled(pc, if hov { 25.0 } else { 22.0 }, if hov { t.p.accent } else { alpha(Color32::WHITE, 40) });
-        widgets::icon(&p, pc + vec2(2.0, 0.0), 20.0, Icon::Play, Color32::WHITE);
+        if let Some((st, since, fail, link_wait)) = preview {
+            p.rect_filled(pr, CornerRadius::same(14), Color32::BLACK);
+            let showing = st.width > 0 && matches!(st.state, crate::video::State::Playing | crate::video::State::Paused);
+            if showing {
+                p.add(crate::video::callback(crate::video::fit(pr, st.width, st.height)));
+            }
+            let note = if let Some(f) = fail {
+                Some(f)
+            } else if st.state == crate::video::State::Error {
+                Some("Can't play this channel".to_string())
+            } else if link_wait || !showing || since.is_some_and(|s| now - s > 0.6) {
+                Some("Loading…".to_string())
+            } else {
+                None
+            };
+            if let Some(n) = note {
+                let g = widgets::fit(&p, &n, t.font(14.0), Color32::WHITE, pr.width() - 40.0);
+                p.galley(pr.center() - g.size() / 2.0, g, Color32::WHITE);
+            }
+            let hint = if self.nav.zone == Zone::Channels { "OK  Full screen" } else { "Full screen" };
+            let hw = p.layout_no_wrap(hint.to_string(), t.font(10.5), Color32::WHITE).size().x + 12.0;
+            widgets::chip(&p, pos2(pr.right() - 12.0 - hw, pr.top() + 12.0), hint, alpha(Color32::BLACK, 150), Color32::WHITE, &t);
+        } else {
+            let logo = Rect::from_center_size(pr.center() - vec2(0.0, 14.0), vec2(w * 0.3, w * 0.2));
+            p.rect_filled(logo.translate(vec2(0.0, 6.0)), CornerRadius::same(14), alpha(Color32::BLACK, 60));
+            widgets::logo(&p, logo, self.art.get(c.logo.as_deref()), c.hue + 0.02, &initials(&c.name), 30.0, 14);
+            let pc = pos2(pr.right() - 40.0, pr.bottom() - 40.0);
+            p.circle_filled(pc, if hov { 25.0 } else { 22.0 }, if hov { t.p.accent } else { alpha(Color32::WHITE, 40) });
+            widgets::icon(&p, pc + vec2(2.0, 0.0), 20.0, Icon::Play, Color32::WHITE);
+        }
         widgets::chip(&p, pr.left_top() + vec2(12.0, 12.0), "LIVE", Color32::from_rgb(229, 57, 53), Color32::WHITE, &t);
         if c.catchup.is_some() {
             widgets::chip(&p, pr.left_top() + vec2(62.0, 12.0), "CATCH-UP", alpha(Color32::BLACK, 120), Color32::WHITE, &t);
@@ -537,10 +573,7 @@ impl App {
             .inner;
         let chips = Rect::from_min_max(bar.min + vec2(0.0, 3.0), pos2((nav_used.left() - 16.0).max(bar.left()), bar.bottom()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(chips), |ui| {
-            let mut cats = vec![(Cat::All, "All channels".to_string()), (Cat::Favorites, "Favorites".to_string()), (Cat::History, "Recent".to_string())];
-            for (i, g) in self.lib.groups.iter().enumerate() {
-                cats.push((Cat::Group(i), g.name.clone()));
-            }
+            let cats: Vec<(Cat, String)> = self.guide_cats().into_iter().map(|c| (c, self.cat_name(c))).collect();
             let out = egui::ScrollArea::horizontal().id_salt("gcats").max_width(chips.width()).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (c, name) in cats {
@@ -2087,6 +2120,7 @@ fn empty_list_text(cat: Cat, loading: Option<&str>, errors: &[String], no_live: 
     match cat {
         Cat::Favorites => return ("No favorites yet".into(), "Hold OK on a channel to add it to Favorites.".into()),
         Cat::History => return ("Nothing watched yet".into(), "Channels you watch show up here.".into()),
+        Cat::List(_) => return ("This list is empty".into(), "Hold OK on a channel and choose Add to list.".into()),
         _ => {}
     }
     if no_live {
