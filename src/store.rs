@@ -410,7 +410,41 @@ fn read(path: &std::path::Path) -> Read {
     Read::Unreadable(last)
 }
 
+/// Move channel keys saved by older versions to today's form (`m3u::channel_key`).
+pub fn migrate(mut s: Saved) -> Saved {
+    use crate::m3u::migrate_key as m;
+    fn list(v: &mut Vec<String>) {
+        let mut seen = std::collections::HashSet::new();
+        *v = std::mem::take(v).into_iter().map(|k| crate::m3u::migrate_key(&k)).filter(|k| seen.insert(k.clone())).collect();
+    }
+    for v in [&mut s.favorites, &mut s.history, &mut s.hidden, &mut s.blocked, &mut s.my_list, &mut s.watch_later, &mut s.watched] {
+        list(v);
+    }
+    for (k, _) in s.watch_seconds.iter_mut() {
+        *k = m(k);
+    }
+    for r in s.reminders.iter_mut() {
+        r.channel_key = m(&r.channel_key);
+    }
+    for r in s.recordings.iter_mut() {
+        r.channel_key = m(&r.channel_key);
+    }
+    for p in s.progress.iter_mut() {
+        p.key = m(&p.key);
+    }
+    for x in s.sync.iter_mut() {
+        x.key = m(&x.key);
+    }
+    s.last_channel = s.last_channel.map(|k| m(&k));
+    s
+}
+
 fn load_from(d: &std::path::Path) -> (Saved, Option<String>) {
+    let (s, msg) = load_raw(d);
+    (migrate(s), msg)
+}
+
+fn load_raw(d: &std::path::Path) -> (Saved, Option<String>) {
     let main = d.join("state.json");
     let prev = d.join("state.json.prev");
     let damaged = match read(&main) {

@@ -33,6 +33,8 @@ pub struct Status {
     pub pos_ms: i64,
     /// 0 or negative for live streams.
     pub dur_ms: i64,
+    /// Reconnect attempt of a live stream that dropped (0 when it is not reconnecting).
+    pub retries: i32,
 }
 
 impl Status {
@@ -294,7 +296,7 @@ mod imp {
     fn read_status(player: &GlobalRef) -> Status {
         let v = with_env(|env| {
             let arr = JIntArray::from(env.call_method(player, "status", "()[I", &[])?.l()?);
-            let mut v = [0i32; 8];
+            let mut v = [0i32; 9];
             env.get_int_array_region(&arr, 0, &mut v)?;
             Ok(v)
         })
@@ -316,6 +318,7 @@ mod imp {
             buffering: v[5] != 0,
             pos_ms: v[6] as i64,
             dur_ms: v[7] as i64,
+            retries: v[8],
         }
     }
 

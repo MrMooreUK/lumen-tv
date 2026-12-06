@@ -92,6 +92,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     static final long INITIAL_BITRATE = 25_000_000L;
     static final int QUALITY_UP_MS = 4_000, QUALITY_DOWN_MS = 25_000, QUALITY_KEEP_MS = 15_000;
     static final float BANDWIDTH_FRACTION = 0.9f;
+    // A live channel that drops (the panel closed the connection, the network blinked, the server
+    // answered 5xx or "too many connections") is opened again after these pauses before the error
+    // card is shown. Films and catch-up are not retried: they have an end, and a position to keep.
+    static final long[] RETRY_MS = {1_000, 2_000, 4_000, 8_000, 8_000, 8_000};
     // Default for a stream with no saved sync. Positive offset releases the picture earlier, so the sound is later.
     static volatile int audioDecoder;
     static volatile boolean audioPassthrough = true;
@@ -132,6 +136,16 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private volatile int what, extra, width, height;
     private volatile boolean buffering;
     private volatile long pos, dur;
+    /** Reconnect attempts since the last picture; shown as "Reconnecting" while above 0. */
+    private volatile int retries;
+    private final Runnable reconnect = new Runnable() {
+        @Override
+        public void run() {
+            if (url != null && state == LOADING && retries > 0) {
+                start(triedHls);
+            }
+        }
+    };
 
     /**
      * @param context the app (used to open streams and to hear about the app going to the background)
@@ -164,6 +178,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 VideoPlayer.this.userAgent = userAgent;
                 VideoPlayer.this.startMs = Math.max(0, startMs);
                 triedHls = false;
+                retries = 0;
+                main.removeCallbacks(reconnect);
                 start(false);
             }
         });
@@ -340,7 +356,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     /** {state, error code, http status, video width, video height, buffering, position ms, duration ms}. */
     public int[] status() {
-        return new int[] {state, what, extra, width, height, buffering ? 1 : 0, (int) Math.min(pos, Integer.MAX_VALUE), (int) Math.min(dur, Integer.MAX_VALUE)};
+        return new int[] {state, what, extra, width, height, buffering ? 1 : 0, (int) Math.min(pos, Integer.MAX_VALUE), (int) Math.min(dur, Integer.MAX_VALUE), retries};
     }
 
     /** Latch the newest frame into the texture (call on the GL thread) and return its UV matrix. */
@@ -611,6 +627,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     private void releasePlayer() {
         main.removeCallbacks(tick);
+        main.removeCallbacks(reconnect);
         if (exo != null) {
             ExoPlayer p = exo;
             exo = null;
@@ -645,6 +662,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             return;
         }
         if (ps == Player.STATE_ENDED) {
+            // A live stream has no end: the server closed it. Open it again.
+            if (retryLive()) {
+                return;
+            }
             state = ENDED;
         } else if (ps == Player.STATE_READY || (ps == Player.STATE_BUFFERING && state != LOADING)) {
             state = p.getPlayWhenReady() ? PLAYING : PAUSED;
@@ -758,8 +779,42 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
     }
 
+    /**
+     * Schedule the next reconnect of a live stream. False for films and catch-up (they have a
+     * length) and once the attempts are used up, so the caller shows the end or the error.
+     */
+    private boolean retryLive() {
+        if (url == null || isFilm(url) || dur > 0 || retries >= RETRY_MS.length) {
+            return false;
+        }
+        long wait = RETRY_MS[retries++];
+        releasePlayer();
+        state = LOADING;
+        buffering = true;
+        what = extra = 0;
+        main.postDelayed(reconnect, wait);
+        return true;
+    }
+
+    /** Network trouble worth another try; not "removed" (404), not a format the TV cannot play. */
+    private static boolean retryable(PlaybackException e, int http) {
+        switch (e.errorCode) {
+            case PlaybackException.ERROR_CODE_IO_UNSPECIFIED:
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
+            case PlaybackException.ERROR_CODE_TIMEOUT:
+            case PlaybackException.ERROR_CODE_UNSPECIFIED:
+                return true;
+            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS:
+                return http >= 500 || http == 403 || http == 429 || http == 458;
+            default:
+                return false;
+        }
+    }
+
     @Override
     public void onRenderedFirstFrame() {
+        retries = 0;
         buffering = false;
         update();
     }
@@ -789,6 +844,9 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         if (c instanceof HttpDataSource.InvalidResponseCodeException) {
             code = ((HttpDataSource.InvalidResponseCodeException) c).responseCode;
         }
+        if (retryable(e, code) && retryLive()) {
+            return;
+        }
         what = e.errorCode;
         extra = code;
         buffering = false;
@@ -797,20 +855,14 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     }
 
     // ---- app sent to the background (Home button): stop, so sound does not carry on ----
+    // Only when the app is no longer visible (stopped). A pause alone is the Assistant / voice
+    // overlay, the quick settings panel, the install prompt or picture-in-picture: the picture is
+    // still on screen and keeps playing.
 
     @Override
     public void onActivityPaused(Activity a) {
-        // Picture-in-picture pauses the Activity but the picture should keep playing.
-        // Home (and leaving the app) still stops the sound.
-        boolean inPip = keepForPip || (Build.VERSION.SDK_INT >= 26 && a.isInPictureInPictureMode());
-        if (inPip) {
+        if (keepForPip || (Build.VERSION.SDK_INT >= 26 && a.isInPictureInPictureMode())) {
             pip = true;
-            return;
-        }
-        if (exo != null) {
-            releasePlayer();
-            state = STOPPED_IN_BACKGROUND;
-            keepScreenOn(false);
         }
     }
 
@@ -833,6 +885,15 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     @Override
     public void onActivityStopped(Activity a) {
+        // Still in a picture-in-picture window: keep playing. Closing that window stops it.
+        if (Build.VERSION.SDK_INT >= 26 && a.isInPictureInPictureMode()) {
+            return;
+        }
+        if (exo != null || state == LOADING) {
+            releasePlayer();
+            state = STOPPED_IN_BACKGROUND;
+            keepScreenOn(false);
+        }
     }
 
     @Override

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.9
+
+### Upgrade note
+
+- Favourites, history, blocks, reminders and saved places are moved to a new channel key the first time 1.9 starts (and when a backup is restored). Going back to 1.8 afterwards loses them.
+
+### Added
+
+- A live channel that drops is opened again after 1, 2, 4 and 8 seconds (six tries), with "Reconnecting to … (try 2 of 6)" on screen, before the error card appears. Films and catch-up are not retried.
+
+### Fixed
+
+- A playlist that fails to update keeps its channels from the last update, with a message, instead of vanishing until the next update.
+- A playlist load replaced by a newer one (a playlist added from the phone, Restore, a setting changed mid-load) can no longer overwrite the newer result.
+- Favourites, history and blocks survive a changed Xtream password or server address, and links whose token changes on every update.
+- Playback keeps going under the Assistant / voice overlay, the quick settings panel and the install prompt. It still stops when the app leaves the screen, and closing a picture-in-picture window now stops it too.
+
+### Changed
+
+- Easier to read from the sofa: no text below 12.5 pt, lighter secondary text, player hints at 14 pt, and hints, notices and the clock kept inside the title-safe area that some TVs crop.
+- Notices are larger (15 pt, up to three lines) and stay longer when they are long, so errors are read in full.
+- Plainer wording: "Reminder set", "Recording stopped", "Recording cancelled".
+
 ## 1.8
 
 ### Added

@@ -291,7 +291,13 @@ impl App {
             let c = r.center();
             ui.put(Rect::from_center_size(c, vec2(56.0, 56.0)), egui::Spinner::new().size(52.0).color(t.p.accent_light));
             if link_wait || st.state == State::Loading {
-                let line = if link_wait { format!("Opening {title}…") } else { format!("Connecting to {title}…") };
+                let line = if link_wait {
+                    format!("Opening {title}…")
+                } else if st.retries > 0 {
+                    format!("Reconnecting to {title}… (try {} of 6)", st.retries)
+                } else {
+                    format!("Connecting to {title}…")
+                };
                 painter.text(c + vec2(0.0, 52.0), Align2::CENTER_TOP, line, t.font(16.0), t.text);
             }
         }
@@ -347,7 +353,8 @@ impl App {
         widgets::gradient(&painter, band, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 217), alpha(Color32::BLACK, 217));
         let left = r.left() + 48.0;
         let right = r.right() - 48.0;
-        let top = r.bottom() - h;
+        // Hints sit above the title-safe edge (crate::theme::SAFE_Y); the banner moves up to make room.
+        let top = r.bottom() - h - 10.0;
         painter.text(pos2(right, top + 4.0), Align2::RIGHT_TOP, hm(self.now), t.font(24.0), t.text);
         match channel {
             Some(ci) => {
@@ -373,7 +380,7 @@ impl App {
                     }
                 }
                 let hint = if peek.is_some() { "OK  turn on this channel     Up / Down  more channels     Back  keep watching" } else { "Up / Down  change channel     Hold OK  options     Back  close" };
-                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, hint, t.font(12.5), if peek.is_some() { t.p.accent_light } else { t.faint });
+                painter.text(pos2(left, r.bottom() - crate::theme::SAFE_Y - 10.0), Align2::LEFT_CENTER, hint, t.font(14.0), if peek.is_some() { t.p.accent_light } else { t.dim });
             }
             None => {
                 let g = widgets::fit(&painter, &title, t.font(22.0), t.text, right - left - 120.0);
@@ -384,11 +391,11 @@ impl App {
                     painter.text(pos2(left, top + 72.0), Align2::LEFT_TOP, clock(st.pos_ms), t.font(14.0), t.text);
                     painter.text(pos2(right, top + 72.0), Align2::RIGHT_TOP, format!("-{}", clock(st.dur_ms - st.pos_ms)), t.font(14.0), t.dim);
                 }
-                painter.text(pos2(left, r.bottom() - 22.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Hold OK  options     Back  save your place and close", t.font(12.5), t.faint);
+                painter.text(pos2(left, r.bottom() - crate::theme::SAFE_Y - 10.0), Align2::LEFT_CENTER, "OK  pause / play     Left / Right  jump 10 s     Hold OK  options     Back  save your place and close", t.font(14.0), t.dim);
             }
         }
         if let Some(label) = self.sleep_label() {
-            painter.text(pos2(right, r.bottom() - 22.0), Align2::RIGHT_CENTER, label, t.font(12.5), t.p.accent_light);
+            painter.text(pos2(right, r.bottom() - crate::theme::SAFE_Y - 10.0), Align2::RIGHT_CENTER, label, t.font(14.0), t.p.accent_light);
         }
         if let Some(note) = &own_note {
             painter.text(pos2(right, r.bottom() - 42.0), Align2::RIGHT_CENTER, format!("Sound sync · {note}"), t.font(12.5), t.p.accent_light);

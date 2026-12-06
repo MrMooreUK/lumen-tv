@@ -12,9 +12,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+/// Every message carries the generation of the load that sent it (`Job::generation`), so
+/// the app can ignore a load that a newer one has replaced.
 pub enum Msg {
-    Status(String),
-    Done(Box<Library>, Vec<String>),
+    Status(u64, String),
+    Done(u64, Box<Library>, Vec<String>),
 }
 
 /// Seconds to look up and connect to a server.
@@ -127,6 +129,11 @@ pub struct Job {
     pub user_agent: String,
     pub epg_shift_min: i64,
     pub past_days: i64,
+    /// Increases with every load the app starts.
+    pub generation: u64,
+    /// The channels on screen now. A playlist that fails to load keeps its channels from here
+    /// instead of disappearing until the next successful update.
+    pub previous: Vec<crate::model::Channel>,
 }
 
 pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
@@ -135,9 +142,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let mut lib = Library::default();
         let now = chrono::Utc::now().timestamp();
         let lists: Vec<_> = job.playlists.iter().filter(|p| p.enabled).cloned().collect();
+        let gen_ = job.generation;
 
         // Fetch every playlist in parallel.
-        let _ = tx.send(Msg::Status(format!("Loading {} playlist(s)…", lists.len())));
+        let _ = tx.send(Msg::Status(gen_, format!("Loading {} playlist(s)…", lists.len())));
         ctx.request_repaint();
         let handles: Vec<_> = lists
             .iter()
@@ -174,7 +182,16 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                     number = chs.iter().map(|c| c.number).max().unwrap_or(number);
                     lib.channels.extend(chs);
                 }
-                Err(e) => errors.push(format!("Playlist \"{}\": {}", p.name, redact_urls(&e))),
+                Err(e) => {
+                    let kept = keep_previous(&job.previous, p.id, number);
+                    if kept.is_empty() {
+                        errors.push(format!("Playlist \"{}\": {}", p.name, redact_urls(&e)));
+                    } else {
+                        errors.push(format!("Playlist \"{}\" could not be updated, so its channels from the last update are shown. {}", p.name, redact_urls(&e)));
+                        number = kept.iter().map(|c| c.number).max().unwrap_or(number);
+                        lib.channels.extend(kept);
+                    }
+                }
             }
         }
         // Messy playlists list the same thing many times: show each once.
@@ -182,7 +199,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         renumber(&mut lib.channels);
         // Guides in parallel.
         if !epg_urls.is_empty() {
-            let _ = tx.send(Msg::Status(format!("Updating TV guide from {} source(s)…", epg_urls.len())));
+            let _ = tx.send(Msg::Status(gen_, format!("Updating TV guide from {} source(s)…", epg_urls.len())));
             ctx.request_repaint();
         }
         let keep_from = now - job.past_days.max(0) * 86400 - 3600 * 3;
@@ -247,9 +264,28 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             }
         }
         lib.finish();
-        let _ = tx.send(Msg::Done(Box::new(lib), errors));
+        let _ = tx.send(Msg::Done(gen_, Box::new(lib), errors));
         ctx.request_repaint();
     });
+}
+
+/// The previously loaded channels of playlist `id`, ready to be merged again: guide links
+/// cleared (the guide is matched afresh) and numbers given in order after `after`.
+fn keep_previous(previous: &[crate::model::Channel], id: u64, after: u32) -> Vec<crate::model::Channel> {
+    let mut n = after;
+    previous
+        .iter()
+        .filter(|c| c.playlist == id)
+        .map(|c| {
+            let mut c = c.clone();
+            c.sched = None;
+            if c.auto_number {
+                n += 1;
+                c.number = n;
+            }
+            c
+        })
+        .collect()
 }
 
 fn short(u: &str) -> String {

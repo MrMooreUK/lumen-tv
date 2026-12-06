@@ -240,6 +240,8 @@ pub struct App {
     boot_loaded: bool,
     /// The launch update check has been started.
     update_checked: bool,
+    /// Generation of the latest playlist load; results from older loads are ignored.
+    load_gen: u64,
     /// The launch check was started; record the time once GitHub answers.
     update_stamp_pending: bool,
     /// Messages from startup (a damaged save file) shown once the splash has gone.
@@ -351,6 +353,7 @@ impl App {
             splash_at: None,
             boot_loaded: false,
             update_checked: false,
+            load_gen: 0,
             update_stamp_pending: false,
             after_splash: load_problem.into_iter().collect(),
             splash_leave: None,
@@ -410,6 +413,11 @@ impl App {
                 user_agent: self.s.settings.user_agent.clone(),
                 epg_shift_min: self.s.settings.epg_offset_min,
                 past_days: self.s.settings.past_days,
+                generation: {
+                    self.load_gen += 1;
+                    self.load_gen
+                },
+                previous: self.lib.channels.clone(),
             },
             self.tx.clone(),
             ctx.clone(),
@@ -417,7 +425,10 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, now: f64) {
-        self.toasts.push(Toast { text: text.into(), until: now + 4.0, action: None });
+        // Long messages stay longer: about 4 s plus a second per 40 characters.
+        let text = text.into();
+        let until = now + 4.0 + (text.chars().count() as f64 / 40.0).min(6.0);
+        self.toasts.push(Toast { text, until, action: None });
     }
 
     pub fn mark(&mut self) {
@@ -1381,7 +1392,7 @@ impl App {
         let key = self.lib.channels[ch].key.clone();
         if let Some(p) = self.s.reminders.iter().position(|r| r.channel_key == key && r.start == start) {
             self.s.reminders.remove(p);
-            self.toast("Reminder is deleted", now);
+            self.toast("Reminder removed", now);
         } else {
             self.s.reminders.push(Reminder {
                 channel_key: key,
@@ -1391,7 +1402,7 @@ impl App {
                 stop,
                 fired: false,
             });
-            self.toast("Reminder is added", now);
+            self.toast("Reminder set", now);
         }
         self.mark();
     }
@@ -1418,10 +1429,10 @@ impl App {
             if let Some(h) = self.recs.get(&id) {
                 h.stop.store(true, Ordering::Relaxed);
             }
-            self.toast("Recording is stopped", now);
+            self.toast("Recording stopped", now);
         } else {
             self.s.recordings.retain(|r| r.id != id);
-            self.toast("Recording is cancelled", now);
+            self.toast("Recording cancelled", now);
         }
         self.mark();
     }
@@ -1470,8 +1481,11 @@ impl App {
         self.launch_notices(ctx, t);
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Status(s) => self.loading = Some(s),
-                Msg::Done(lib, errors) => {
+                // A load replaced by a newer one (Restore, a playlist added from the phone, a
+                // setting changed mid-load) must not overwrite the newer result.
+                Msg::Status(g, _) | Msg::Done(g, ..) if g != self.load_gen => {}
+                Msg::Status(_, s) => self.loading = Some(s),
+                Msg::Done(_, lib, errors) => {
                     self.lib = *lib;
                     self.series_miss.clear();
                     self.reapply_series();
@@ -1626,7 +1640,7 @@ impl App {
         widgets::gradient_rounded(&p, logo, 11.0, t.p.accent_light, t.p.accent, t.p.accent, theme::mix(t.p.accent, Color32::BLACK, 0.35));
         widgets::icon(&p, logo.center() + vec2(2.0, 0.0), 16.0, Icon::Play, Color32::WHITE);
         // Fit all seven items (and the clock, when there is room) on short TV screens.
-        let clock_h = if self.s.settings.show_clock && full.height() >= 640.0 { 60.0 } else { 0.0 };
+        let clock_h = if self.s.settings.show_clock && full.height() >= 640.0 { 60.0 + theme::SAFE_Y - 12.0 } else { 0.0 };
         let step = ((full.height() - 76.0 - clock_h) / NAV.len() as f32).clamp(50.0, 64.0);
         let item_h = step - 6.0;
         let mut y = full.top() + 76.0;
@@ -1653,10 +1667,10 @@ impl App {
             y += step;
         }
         if clock_h > 0.0 {
-            p.text(egui::pos2(full.center().x, full.bottom() - 40.0), Align2::CENTER_CENTER, hm(self.now), t.font(15.0), t.text);
+            p.text(egui::pos2(full.center().x, full.bottom() - theme::SAFE_Y - 28.0), Align2::CENTER_CENTER, hm(self.now), t.font(15.0), t.text);
             use chrono::TimeZone;
             let d = chrono::Local.timestamp_opt(self.now, 0).single().map(|d| d.format("%a %d").to_string()).unwrap_or_default();
-            p.text(egui::pos2(full.center().x, full.bottom() - 20.0), Align2::CENTER_CENTER, d, t.font(10.5), t.faint);
+            p.text(egui::pos2(full.center().x, full.bottom() - theme::SAFE_Y - 8.0), Align2::CENTER_CENTER, d, t.font(12.5), t.faint);
         }
     }
 
@@ -1666,13 +1680,15 @@ impl App {
         // Toasts, top-right in the header strip (newest first) so they never cover the
         // buttons being pressed; each slides in and fades out.
         let screen = ctx.content_rect();
-        let mut y = screen.top() + 14.0;
+        let mut y = screen.top() + theme::SAFE_Y;
         let mut act: Option<String> = None;
         let mut close: Option<usize> = None;
         let mut moving = false;
         for (k, toast) in self.toasts.iter().enumerate().rev().take(3) {
-            let w = 360.0;
-            let h = if toast.action.is_some() { 88.0 } else { 46.0 };
+            // Up to three lines at 15 pt, so an error is read in full rather than cut off.
+            let w = 420.0;
+            let g = widgets::fit_rows(&ctx.layer_painter(egui::LayerId::background()), &toast.text, t.font(15.0), t.text, w - 32.0, 3);
+            let h = g.rect.height() + 28.0 + if toast.action.is_some() { 44.0 } else { 0.0 };
             let id = egui::Id::unique(("toast_born", &toast.text, toast.until.to_bits()));
             let born = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
             let shot = self.shot.is_some();
@@ -1680,14 +1696,13 @@ impl App {
             let leave = if shot { 1.0 } else { ((toast.until - now) / 0.25).clamp(0.0, 1.0) as f32 };
             moving |= enter < 1.0 || leave < 1.0;
             let ease = 1.0 - (1.0 - enter).powi(3);
-            let r = Rect::from_min_size(egui::pos2(screen.right() - w - 20.0 + (1.0 - ease) * 40.0, y), vec2(w, h));
+            let r = Rect::from_min_size(egui::pos2(screen.right() - w - theme::SAFE_X + (1.0 - ease) * 40.0, y), vec2(w, h));
             egui::Area::new(egui::Id::unique(("toast", k))).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
                 ui.multiply_opacity(ease.min(leave));
                 let p = ui.painter();
                 p.rect_filled(r.translate(vec2(0.0, 4.0)), CornerRadius::same(theme::RADIUS_CARD), alpha(Color32::BLACK, 90));
                 widgets::status_card(&p, r, &t);
-                let g = widgets::fit_rows(p, &toast.text, t.font(13.0), t.text, w - 32.0, 2);
-                p.galley(r.min + vec2(16.0, 13.0), g, t.text);
+                p.galley(r.min + vec2(16.0, 14.0), g.clone(), t.text);
                 if let Some(key) = &toast.action {
                     let watch = egui::Button::new(egui::RichText::new("Watch").color(Color32::WHITE).strong())
                         .fill(t.p.accent)

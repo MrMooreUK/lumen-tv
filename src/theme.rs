@@ -147,6 +147,12 @@ pub const RADIUS_ROW: u8 = 10;
 pub const RADIUS_CARD: u8 = 14;
 pub const RADIUS_POSTER: u8 = 12;
 pub const SPACE_XS: f32 = 8.0;
+/// Title-safe inset (5% of the 960×540 layout). Many TVs crop the outer edge, so hints, toasts
+/// and the clock stay inside this.
+pub const SAFE_X: f32 = 48.0;
+pub const SAFE_Y: f32 = 27.0;
+/// Smallest text size at Medium, read from a sofa about 3 m from the screen.
+pub const MIN_TEXT: f32 = 12.5;
 pub const SPACE_SM: f32 = 12.0;
 pub const SPACE_MD: f32 = 16.0;
 pub const SPACE_LG: f32 = 24.0;
@@ -168,7 +174,8 @@ impl Ui {
             sel_strong: alpha(p.accent, 0x60),
             text: Color32::from_rgb(236, 240, 244),
             dim: Color32::from_rgb(168, 178, 190),
-            faint: Color32::from_rgb(110, 120, 132),
+            // About 4.5:1 on the cards as well as the base, so secondary text reads from the sofa.
+            faint: Color32::from_rgb(138, 148, 160),
             line: alpha(Color32::WHITE, 18),
             scale: font_scale(font),
             level: font.min(3),
@@ -177,7 +184,7 @@ impl Ui {
     }
 
     pub fn font(&self, size: f32) -> FontId {
-        FontId::new(size * self.scale, FontFamily::Proportional)
+        FontId::new(size.max(MIN_TEXT) * self.scale, FontFamily::Proportional)
     }
 
     pub fn apply(&self, ctx: &egui::Context) {
@@ -188,7 +195,7 @@ impl Ui {
                 (TextStyle::Body, FontId::new(14.0 * s, FontFamily::Proportional)),
                 (TextStyle::Monospace, FontId::new(13.0 * s, FontFamily::Monospace)),
                 (TextStyle::Button, FontId::new(14.0 * s, FontFamily::Proportional)),
-                (TextStyle::Small, FontId::new(11.5 * s, FontFamily::Proportional)),
+                (TextStyle::Small, FontId::new(MIN_TEXT * s, FontFamily::Proportional)),
             ]
             .into();
             st.spacing.item_spacing = egui::vec2(SPACE_XS, SPACE_XS);

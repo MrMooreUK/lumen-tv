@@ -390,8 +390,8 @@ mod tests {
 
     #[test]
     fn version_comes_from_the_manifest() {
-        assert_eq!(version_name(), "1.8");
-        assert_eq!(version_code(), 9);
+        assert_eq!(version_name(), "1.9");
+        assert_eq!(version_code(), 10);
     }
 
     #[test]
