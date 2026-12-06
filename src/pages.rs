@@ -1119,6 +1119,10 @@ impl App {
         section_label(ui, &t, "Updates");
         ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.text));
         ui.label(RichText::new("Downloads the latest version from this project's GitHub releases.").color(t.faint).size(12.0));
+        ui.add_space(6.0);
+        if ui.checkbox(&mut self.s.settings.check_updates_on_start, "Check when Lumen TV starts (once a day)").changed() {
+            self.dirty = true;
+        }
         ui.add_space(8.0);
         let status = self.update.status.clone();
         match status {

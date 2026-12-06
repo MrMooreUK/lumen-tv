@@ -4,13 +4,15 @@
 
 ### Added
 
-- The app checks for an update in the background when it starts. A newer version gets a pop-up with Update now, Later and Skip this version. Settings → General shows the release notes under What's new.
+- The app checks for an update in the background when it starts, at most once a day (Settings → General → Check when Lumen TV starts). A newer version gets a pop-up with its size and Update now, Later and Skip this version. Focus starts on Later and OK is ignored for a moment, so a press meant for the screen behind cannot start an update. Settings → General shows the release notes under What's new.
 - CI runs the tests and compiles the TV build for both ARM kinds on every pull request. `android/publish.sh` refuses to publish with uncommitted changes or failing tests, and uses this changelog for the release notes.
 
 ### Fixed
 
-- Posters and logos no longer pile up in graphics memory while browsing a large library. Past 96 MB, the ones not seen for longest are let go and reloaded from the disk cache when needed.
-- A damaged save file no longer gets silently replaced by an empty one on the next save. It is kept as `state.json.bad` and the app says so after it starts.
+- Posters and logos no longer pile up in graphics memory while browsing a large library. Past 32 MB (TVs under 3 GB of memory) or 96 MB, the ones not seen for longest are let go and reloaded from the disk cache when needed.
+- A damaged save file is no longer silently replaced by an empty one. The previous good copy (`state.json.prev`) is restored, the damaged file is kept as `state.json.bad-<time>`, and the app says so after it starts. A file that cannot be opened is left alone and nothing is saved over it.
+- Saved settings from an older or newer version load instead of counting as damaged: missing fields take defaults.
+- Saves are flushed to storage before they replace the old file.
 
 ## 1.7
 

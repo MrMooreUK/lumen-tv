@@ -20,8 +20,21 @@ const MAX_BYTES: u64 = 12 << 20;
 /// Pictures are shrunk to fit this square before upload (sharp on a 2x screen at poster size).
 const MAX_SIDE: u32 = 560;
 /// Graphics memory the pictures may use. Over this, the ones not seen for longest are let go
-/// (the disk cache brings them back quickly). A full-size poster is about 1 MB.
-const MAX_TEXTURE_BYTES: usize = 96 << 20;
+/// (the disk cache brings them back quickly). A full-size poster is about 1 MB. TVs with under
+/// 3 GB of memory (most sticks and boxes) get a third of it.
+fn texture_budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| match total_memory_kb() {
+        Some(kb) if kb < 3 * 1024 * 1024 => 32 << 20,
+        _ => 96 << 20,
+    })
+}
+
+/// `MemTotal` from /proc/meminfo (Android and Linux); None elsewhere.
+fn total_memory_kb() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    info.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+}
 /// A picture drawn within this many seconds is on screen and is never let go.
 const KEEP_RECENT_S: f64 = 2.0;
 /// How often (seconds) the memory check runs.
@@ -140,7 +153,7 @@ impl Art {
         let now = self.ctx.input(|i| i.time);
         if now - s.last_trim >= TRIM_EVERY_S {
             s.last_trim = now;
-            trim(&mut s, now, MAX_TEXTURE_BYTES);
+            trim(&mut s, now, texture_budget());
         }
         while s.running < MAX_PARALLEL {
             let Some(url) = s.queue.pop_front() else { break };

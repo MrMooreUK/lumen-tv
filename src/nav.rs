@@ -233,6 +233,9 @@ pub struct Menu {
     pub until: f64,
     /// Item drawn with a tick (a picker's current value).
     pub check: Option<usize>,
+    /// OK does nothing before this time (egui seconds), so a press meant for the screen
+    /// underneath cannot choose an item of a pop-up that has just appeared.
+    pub armed_at: f64,
 }
 
 pub struct Nav {
@@ -619,7 +622,7 @@ impl App {
         }
         if let Some(req) = ctx.data_mut(|d| d.remove_temp::<Option<PickReq>>(pick_req_id())).flatten() {
             let items = req.labels.iter().enumerate().map(|(i, l)| (l.clone(), MenuAct::Pick(req.id, i))).collect();
-            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY, check: Some(req.cur) });
+            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY, check: Some(req.cur), armed_at: 0.0 });
         }
     }
 
@@ -1179,7 +1182,7 @@ impl App {
 
     pub fn open_menu(&mut self, title: &str, items: Vec<(String, MenuAct)>) {
         if !items.is_empty() {
-            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY, check: None });
+            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY, check: None, armed_at: 0.0 });
         }
     }
 
@@ -1270,7 +1273,7 @@ impl App {
             return;
         }
         let cur = cur.min(items.len() - 1);
-        self.menu = Some(Menu { title: title.to_string(), items, idx: cur, until: f64::INFINITY, check: Some(cur) });
+        self.menu = Some(Menu { title: title.to_string(), items, idx: cur, until: f64::INFINITY, check: Some(cur), armed_at: 0.0 });
     }
 
     fn audio_menu(&mut self) {
@@ -1341,6 +1344,7 @@ impl App {
         let Some(m) = self.menu.as_mut() else { return };
         match b {
             Btn::Up | Btn::Down => m.idx = step(m.idx, m.items.len(), if b == Btn::Up { -1 } else { 1 }),
+            Btn::Ok if now < m.armed_at => {}
             Btn::Ok => {
                 let act = m.items[m.idx].1.clone();
                 self.menu = None;

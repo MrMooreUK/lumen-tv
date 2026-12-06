@@ -115,6 +115,16 @@ impl Update {
         self.quiet = true;
     }
 
+    /// True once a check has had an answer from GitHub (newer or not).
+    pub fn answered(&self) -> bool {
+        matches!(self.status, Status::Current | Status::Available { .. } | Status::Downloading { .. } | Status::Installing | Status::Installed)
+    }
+
+    /// Download size of the version on offer, in bytes (0 if unknown).
+    pub fn offered_bytes(&self) -> u64 {
+        if let Status::Available { bytes, .. } = self.status { bytes } else { 0 }
+    }
+
     /// The version found by the launch check, handed out once.
     pub fn take_announcement(&mut self) -> Option<String> {
         self.fresh.take()

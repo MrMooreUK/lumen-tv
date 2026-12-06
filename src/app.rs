@@ -240,6 +240,8 @@ pub struct App {
     boot_loaded: bool,
     /// The launch update check has been started.
     update_checked: bool,
+    /// The launch check was started; record the time once GitHub answers.
+    update_stamp_pending: bool,
     /// Messages from startup (a damaged save file) shown once the splash has gone.
     after_splash: Vec<String>,
     /// When the launch splash started fading out.
@@ -349,6 +351,7 @@ impl App {
             splash_at: None,
             boot_loaded: false,
             update_checked: false,
+            update_stamp_pending: false,
             after_splash: load_problem.into_iter().collect(),
             splash_leave: None,
             update: crate::updater::Update::default(),
@@ -1790,9 +1793,21 @@ impl App {
         if self.shot.is_some() {
             return;
         }
+        // At most once a day, so the pop-up is not on every launch and GitHub is not asked
+        // every time the TV wakes. "Later" therefore means "tomorrow".
+        const DAY: i64 = 20 * 3600;
         if !self.update_checked {
             self.update_checked = true;
-            self.update.check_in_background(ctx);
+            let st = &self.s.settings;
+            if st.check_updates_on_start && (self.now - st.last_update_check >= DAY || self.now < st.last_update_check) {
+                self.update.check_in_background(ctx);
+                self.update_stamp_pending = true;
+            }
+        }
+        if self.update_stamp_pending && self.update.answered() {
+            self.update_stamp_pending = false;
+            self.s.settings.last_update_check = self.now;
+            self.dirty = true;
         }
         if self.splash_blocks_input(t) {
             return;
@@ -1804,7 +1819,9 @@ impl App {
         if version == self.s.settings.skipped_update {
             return;
         }
-        let text = format!("Lumen TV {version} is available");
+        let bytes = self.update.offered_bytes();
+        let size = if bytes == 0 { String::new() } else { format!(" · {:.0} MB", (bytes as f64 / 1_048_576.0).max(1.0)) };
+        let text = format!("Lumen TV {version} is available{size}");
         if self.menu.is_none() && self.osk.is_none() && self.pin.is_none() {
             let install = if crate::platform::installs_here() { "Update now" } else { "What's new" };
             self.open_menu(
@@ -1815,6 +1832,12 @@ impl App {
                     ("Skip this version".into(), crate::nav::MenuAct::SkipUpdate(version)),
                 ],
             );
+            // Start on Later, and ignore OK briefly: a press meant for the screen behind must not
+            // start an update.
+            if let Some(m) = self.menu.as_mut() {
+                m.idx = 1;
+                m.armed_at = t + 0.6;
+            }
         } else {
             self.toasts.push(Toast { text: format!("{text} · Settings > General to update"), until: t + 10.0, action: None });
         }
