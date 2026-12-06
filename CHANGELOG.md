@@ -13,6 +13,8 @@ Rename this heading to the new `android:versionName` before running `android/pub
 
 - The "1 of 14" place in a list no longer covers the first row's time; it sits above the list.
 - Times inside guide cells are no smaller than the rest of the text.
+- A TV guide that fails to download keeps its programmes from the last update instead of emptying the guide for those channels until the next successful update.
+- A playlist that fails to update still has the guide named inside it (`url-tvg`) refreshed.
 
 ## 1.9
 

@@ -16,8 +16,14 @@ use std::time::Duration;
 /// the app can ignore a load that a newer one has replaced.
 pub enum Msg {
     Status(u64, String),
-    Done(u64, Box<Library>, Vec<String>),
+    /// Generation, the new library, problems to show, and whether any guide failed to load
+    /// (the app then keeps the previous programmes of channels left without any).
+    Done(u64, Box<Library>, Vec<String>, bool),
 }
+
+/// Guide links found inside each playlist (`url-tvg`) at its last successful load, so a
+/// playlist that fails to update still gets its guide refreshed.
+static HEADER_GUIDES: std::sync::Mutex<Option<HashMap<u64, Vec<String>>>> = std::sync::Mutex::new(None);
 
 /// Seconds to look up and connect to a server.
 const CONNECT_S: u64 = 15;
@@ -171,6 +177,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                     let mut parsed = m3u::parse(&text, id, number);
                     apply_catchup_type(&mut parsed.channels, p.catchup);
                     number = parsed.channels.iter().map(|c| c.number).max().unwrap_or(number);
+                    HEADER_GUIDES.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, parsed.epg_urls.clone());
                     for u in parsed.epg_urls {
                         if !epg_urls.contains(&u) {
                             epg_urls.push(u);
@@ -190,6 +197,12 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         errors.push(format!("Playlist \"{}\" could not be updated, so its channels from the last update are shown. {}", p.name, redact_urls(&e)));
                         number = kept.iter().map(|c| c.number).max().unwrap_or(number);
                         lib.channels.extend(kept);
+                        let header = HEADER_GUIDES.lock().unwrap().as_ref().and_then(|m| m.get(&p.id).cloned()).unwrap_or_default();
+                        for u in header {
+                            if !epg_urls.contains(&u) {
+                                epg_urls.push(u);
+                            }
+                        }
                     }
                 }
             }
@@ -220,6 +233,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let mut by_id: HashMap<String, usize> = HashMap::new();
         let mut by_name: HashMap<String, usize> = HashMap::new();
         let mut icons: HashMap<usize, String> = HashMap::new();
+        let mut guide_failed = false;
         for (h, u) in ghandles.into_iter().zip(epg_urls.iter()) {
             match h.join().unwrap_or_else(|_| Err("crashed".into())) {
                 Ok((g, too_big)) => {
@@ -244,7 +258,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         by_id.insert(id, i);
                     }
                 }
-                Err(e) => errors.push(format!("TV guide {}: {}", redact_urls(&short(u)), redact_urls(&e))),
+                Err(e) => {
+                    guide_failed = true;
+                    errors.push(format!("TV guide {} could not be updated, so its last programmes are kept. {}", redact_urls(&short(u)), redact_urls(&e)));
+                }
             }
         }
         for c in lib.channels.iter_mut() {
@@ -264,7 +281,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             }
         }
         lib.finish();
-        let _ = tx.send(Msg::Done(gen_, Box::new(lib), errors));
+        let _ = tx.send(Msg::Done(gen_, Box::new(lib), errors, guide_failed));
         ctx.request_repaint();
     });
 }

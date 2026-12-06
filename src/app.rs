@@ -1512,7 +1512,11 @@ impl App {
                 // setting changed mid-load) must not overwrite the newer result.
                 Msg::Status(g, _) | Msg::Done(g, ..) if g != self.load_gen => {}
                 Msg::Status(_, s) => self.loading = Some(s),
-                Msg::Done(_, lib, errors) => {
+                Msg::Done(_, mut lib, errors, guide_failed) => {
+                    // A guide that failed to download keeps its programmes until it loads again.
+                    if guide_failed {
+                        lib.carry_guides(&mut self.lib);
+                    }
                     self.lib = *lib;
                     self.series_miss.clear();
                     self.reapply_series();
