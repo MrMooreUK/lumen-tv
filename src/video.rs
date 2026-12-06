@@ -244,14 +244,14 @@ mod imp {
         }
     }
 
-    pub fn configure(decoder: i32, passthrough: bool, offset_ms: i32) {
+    pub fn configure(decoder: i32, passthrough: bool, offset_ms: i32, match_rate: bool) {
         with_env(|env| {
             let cls = player_class(env)?;
             env.call_static_method(
                 cls,
                 "configure",
-                "(IZI)V",
-                &[JValue::Int(decoder), JValue::Bool(passthrough as u8), JValue::Int(offset_ms)],
+                "(IZIZ)V",
+                &[JValue::Int(decoder), JValue::Bool(passthrough as u8), JValue::Int(offset_ms), JValue::Bool(match_rate as u8)],
             )
             .map(|_| ())
         });
@@ -554,7 +554,7 @@ mod imp {
     pub fn seek_by(_ms: i32) {}
     pub fn set_volume(_slot: usize, _volume: f32) {}
     pub fn set_offset(_slot: usize, _offset_ms: i32) {}
-    pub fn configure(_decoder: i32, _passthrough: bool, _offset_ms: i32) {}
+    pub fn configure(_decoder: i32, _passthrough: bool, _offset_ms: i32, _match_rate: bool) {}
     pub fn select_audio(_slot: usize, _index: i32) {}
     pub fn audio_tracks(_slot: usize) -> Vec<(bool, String)> {
         Vec::new()

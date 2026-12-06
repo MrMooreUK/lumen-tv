@@ -19,6 +19,9 @@ pub enum Msg {
     /// Generation, the new library, problems to show, and whether any guide failed to load
     /// (the app then keeps the previous programmes of channels left without any).
     Done(u64, Box<Library>, Vec<String>, bool),
+    /// The channels, before the guides have downloaded (guides can take a long time). Sent
+    /// only when guides follow; `Done` then brings the same channels in the same order.
+    Channels(u64, Box<Library>),
 }
 
 /// Guide links found inside each playlist (`url-tvg`) at its last successful load, so a
@@ -212,6 +215,9 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         renumber(&mut lib.channels);
         // Guides in parallel.
         if !epg_urls.is_empty() {
+            let mut early = Library { channels: lib.channels.clone(), ..Default::default() };
+            early.finish();
+            let _ = tx.send(Msg::Channels(gen_, Box::new(early)));
             let _ = tx.send(Msg::Status(gen_, format!("Updating TV guide from {} source(s)…", epg_urls.len())));
             ctx.request_repaint();
         }

@@ -9,7 +9,7 @@ use crate::nav::{choice, field, OskTarget, Zone};
 use crate::widgets::{self, Icon};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind};
 
-pub const SETTINGS_TABS: [&str; 7] = ["Playlists", "TV guide", "Appearance", "Player", "Recordings & reminders", "Parental controls", "General"];
+pub const SETTINGS_TABS: [&str; 7] = ["General", "Playlists", "Appearance", "TV guide", "Player", "Recordings & reminders", "Parental controls"];
 pub const LIB_TABS: usize = 5;
 use crate::store::{
     offset_name, sleep_name, CatchupType, AUDIO_DECODERS, AUDIO_OFFSETS, CATCHUP_TYPES, EPG_INTERVALS, PANEL_TIMEOUTS, PAST_DAYS, PIN_DIGITS, PIN_MODES, POPUP_TIMEOUTS, REC_OFFSETS,
@@ -401,7 +401,6 @@ impl App {
             if ui.available_height() > 90.0 {
                 ui.add_space(16.0);
                 ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.faint).size(13.0));
-                ui.label(RichText::new("No TV channels are included — add the playlist from your IPTV provider.").color(t.faint).size(13.0));
             }
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(if compact { 16.0 } else { 24.0 }, 18.0))), |ui| {
@@ -409,14 +408,15 @@ impl App {
                 ui.heading(SETTINGS_TABS[self.settings_tab]);
                 ui.add_space(10.0);
                 self.page_seed(ui);
+                self.nav.page_tail = None;
                 match self.settings_tab {
-                    0 => self.set_playlists(ui),
-                    1 => self.set_guide(ui),
+                    0 => self.set_general(ui),
+                    1 => self.set_playlists(ui),
                     2 => self.set_appearance(ui),
-                    3 => self.set_player(ui),
-                    4 => self.set_recordings(ui),
-                    5 => self.set_parental(ui),
-                    _ => self.set_general(ui),
+                    3 => self.set_guide(ui),
+                    4 => self.set_player(ui),
+                    5 => self.set_recordings(ui),
+                    _ => self.set_parental(ui),
                 }
                 self.page_follow(ui);
             });
@@ -821,7 +821,7 @@ impl App {
         ui.add_space(10.0);
         let before = {
             let st = &self.s.settings;
-            (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough)
+            (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough, st.match_frame_rate)
         };
         egui::Grid::new("pl").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
             let st = &mut self.s.settings;
@@ -856,17 +856,21 @@ impl App {
             ui.label("Default sound sync");
             pick_i64(ui, "Default sound sync", &mut st.audio_offset_ms, &AUDIO_OFFSETS, offset_name);
             ui.end_row();
+            ui.label("Match frame rate");
+            ui.checkbox(&mut st.match_frame_rate, "");
+            ui.end_row();
         });
+        ui.label(RichText::new("Match frame rate switches the TV to the channel's own rate (often 50 Hz) while you watch, so motion is smooth instead of juddering. Some TVs go black for a second when it switches.").color(t.faint).size(13.0));
         let after = {
             let st = &self.s.settings;
-            (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough)
+            (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough, st.match_frame_rate)
         };
         if before != after {
             self.dirty = true;
             if before.4 != after.4 {
                 self.arm_sleep();
             }
-            if before.5 != after.5 || before.6 != after.6 || before.7 != after.7 {
+            if before.5 != after.5 || before.6 != after.6 || before.7 != after.7 || before.8 != after.8 {
                 self.push_audio_prefs();
             }
             if (before.6 != after.6 || before.7 != after.7) && self.playing.is_some() {
@@ -1092,15 +1096,17 @@ impl App {
         ui.add_space(16.0);
         section_label(ui, &t, "Backup");
         ui.label(RichText::new(format!("Your data is stored in {}", crate::store::dir().display())).color(t.faint).size(13.0));
-        ui.horizontal(|ui| {
-            if soft_button(ui, &t, "Backup data").clicked() {
+        let tail = ui.horizontal(|ui| {
+            let backup = soft_button(ui, &t, "Backup data");
+            if backup.clicked() {
                 let dest = crate::platform::backup_file();
                 match serde_json::to_vec_pretty(&self.s).map(|b| std::fs::write(&dest, b)) {
                     Ok(Ok(())) => self.toast(format!("Backup created: {}", dest.display()), now),
                     _ => self.toast("Failed to create backup", now),
                 }
             }
-            if soft_button(ui, &t, "Restore data").clicked() {
+            let restore = soft_button(ui, &t, "Restore data");
+            if restore.clicked() {
                 let src = crate::platform::backup_file();
                 match std::fs::read(&src).ok().and_then(|b| serde_json::from_slice::<crate::store::Saved>(&b).ok()) {
                     Some(s) => {
@@ -1115,7 +1121,10 @@ impl App {
                     None => self.toast("Put “Lumen TV backup.json” in the app's folder on the TV to restore", now),
                 }
             }
+            [backup, restore].into_iter().find(|b| b.has_focus()).map(|b| b.id)
         });
+        // Nothing below Backup can take focus: show the Remote control list when it's reached.
+        self.nav.page_tail = tail.inner;
         ui.add_space(16.0);
         section_label(ui, &t, "Remote control");
         for (k, d) in [

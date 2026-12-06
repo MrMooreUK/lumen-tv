@@ -336,7 +336,7 @@ impl App {
     /// Settings → Playlists, ready to type with the remote.
     pub fn open_add_playlist(&mut self) {
         self.go_screen(Screen::Settings);
-        self.settings_tab = 0;
+        self.settings_tab = 1; // Playlists
         self.nav.zone = Zone::Page;
         self.nav.seed_page = true;
         self.nav.page_last = None;

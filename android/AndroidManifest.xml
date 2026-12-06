@@ -2,8 +2,8 @@
 <!-- Lumen TV for Google TV / Android TV. A NativeActivity runs the Rust app (liblumen_tv.so). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="tv.lumen.player"
-    android:versionCode="11"
-    android:versionName="2.0">
+    android:versionCode="12"
+    android:versionName="2.1">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 

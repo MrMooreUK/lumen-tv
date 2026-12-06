@@ -169,6 +169,9 @@ pub struct Settings {
     pub audio_decoder: usize,
     /// Send AC3, E-AC3 and DTS straight to the TV when it accepts them.
     pub audio_passthrough: bool,
+    /// Switch the TV to the stream's refresh rate while watching (e.g. 50 Hz for 25 / 50 fps
+    /// channels), so motion is even instead of juddering on a 60 Hz screen.
+    pub match_frame_rate: bool,
 }
 
 // Option lists exactly as the original's pickers build them (classes3.dex, jadx class in brackets).
@@ -316,6 +319,7 @@ impl Default for Settings {
             audio_offset_ms: 0,
             audio_decoder: 0,
             audio_passthrough: true,
+            match_frame_rate: false,
         }
     }
 }
@@ -485,17 +489,60 @@ pub fn save(s: &Saved) {
     save_to(&dir(), s)
 }
 
-fn save_to(d: &std::path::Path, s: &Saved) {
-    use std::io::Write;
+/// Each copy handed to the disk gets the next number. The disk never takes an older copy after
+/// a newer one, so a slow background write can't undo a later save (such as the one at exit).
+static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Held while writing, and remembers the newest copy written.
+static SAVE_WRITE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Save without holding up the caller. The file write and its flush to storage (which can take
+/// a large fraction of a second on a TV) run on a background thread, so playback and scrolling
+/// don't hitch. If saves pile up, only the newest is written.
+pub fn save_in_background(s: &Saved) {
+    use std::sync::mpsc::{channel, Sender};
+    static TX: std::sync::Mutex<Option<Sender<(u64, Vec<u8>)>>> = std::sync::Mutex::new(None);
     if SAVE_BLOCKED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    let _ = std::fs::create_dir_all(d);
     let Ok(b) = serde_json::to_vec(s) else { return };
+    let seq = SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let mut tx = TX.lock().unwrap();
+    let tx = tx.get_or_insert_with(|| {
+        let (tx, rx) = channel::<(u64, Vec<u8>)>();
+        std::thread::spawn(move || {
+            while let Ok(mut job) = rx.recv() {
+                while let Ok(newer) = rx.try_recv() {
+                    job = newer;
+                }
+                write_bytes(&dir(), job.0, &job.1);
+            }
+        });
+        tx
+    });
+    let _ = tx.send((seq, b));
+}
+
+fn save_to(d: &std::path::Path, s: &Saved) {
+    if SAVE_BLOCKED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Ok(b) = serde_json::to_vec(s) else { return };
+    let seq = SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    write_bytes(d, seq, &b);
+}
+
+fn write_bytes(d: &std::path::Path, seq: u64, b: &[u8]) {
+    use std::io::Write;
+    let mut newest = SAVE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    if seq < *newest {
+        return;
+    }
+    *newest = seq;
+    let _ = std::fs::create_dir_all(d);
     let tmp = d.join("state.json.tmp");
     let main = d.join("state.json");
     let written = std::fs::File::create(&tmp).and_then(|mut f| {
-        f.write_all(&b)?;
+        f.write_all(b)?;
         f.sync_all()
     });
     if written.is_err() {

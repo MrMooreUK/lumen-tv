@@ -108,11 +108,32 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     // Set before entering picture-in-picture so every pane ignores the pause that Android sends.
     static volatile boolean keepForPip;
 
+    // Settings → Player → Match frame rate.
+    static volatile boolean matchFrameRate;
+    // The screen whose display mode is changed for frame-rate matching.
+    static volatile Activity modeActivity;
+    private static final Handler ui = new Handler(Looper.getMainLooper());
+    // After the last stream stops, give the TV back its usual mode. Delayed so a channel change
+    // (stop, then the next stream) doesn't switch the screen away and back.
+    private static final long MODE_RESET_DELAY_MS = 4_000;
+    private static final Runnable resetMode = new Runnable() {
+        @Override
+        public void run() {
+            setDisplayMode(0);
+        }
+    };
+
     /** Sound delay in milliseconds. Positive plays the sound later than the picture. Applies live. */
-    public static void configure(int decoder, boolean passthrough, int offsetMs) {
+    public static void configure(int decoder, boolean passthrough, int offsetMs, boolean matchRate) {
         audioDecoder = decoder;
         audioPassthrough = passthrough;
         audioOffsetUs = offsetMs * 1000L;
+        boolean was = matchFrameRate;
+        matchFrameRate = matchRate;
+        if (was && !matchRate) {
+            ui.removeCallbacks(resetMode);
+            ui.post(resetMode);
+        }
     }
 
     private final Context context;
@@ -123,7 +144,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private final SurfaceTexture texture;
     private final Surface surface;
     private final float[] matrix = new float[16];
-    private volatile boolean frameReady;
+    /** Frames the decoder has queued on the texture since the last latch. Each needs its own latch. */
+    private final java.util.concurrent.atomic.AtomicInteger framesQueued = new java.util.concurrent.atomic.AtomicInteger();
     private ExoPlayer exo;
     private DefaultTrackSelector selector;
     private volatile String audioJoined = "";
@@ -199,6 +221,9 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     public VideoPlayer(int textureName, Context context, Object screen) {
         this.context = context.getApplicationContext();
         this.activity = screen instanceof Activity ? (Activity) screen : null;
+        if (this.activity != null) {
+            modeActivity = this.activity;
+        }
         texture = new SurfaceTexture(textureName);
         texture.setOnFrameAvailableListener(this);
         surface = new Surface(texture);
@@ -238,6 +263,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 releasePlayer();
                 state = IDLE;
                 keepScreenOn(false);
+                ui.removeCallbacks(resetMode);
+                ui.postDelayed(resetMode, MODE_RESET_DELAY_MS);
             }
         });
     }
@@ -412,12 +439,20 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         return new int[] {state, what, extra, width, height, buffering ? 1 : 0, (int) Math.min(pos, Integer.MAX_VALUE), (int) Math.min(dur, Integer.MAX_VALUE), retries};
     }
 
-    /** Latch the newest frame into the texture (call on the GL thread) and return its UV matrix. */
+    /**
+     * Latch the newest frame into the texture (call on the GL thread) and return its UV matrix.
+     * Each updateTexImage takes only the next queued frame, so take every frame that arrived
+     * since the last call: a frame left behind holds a slot in the texture's small queue, and
+     * once the queue is full the decoder waits, its frames come out late and the player drops
+     * them (seen as a low frame rate with most frames dropped, and as stutter).
+     */
     public float[] frame() {
-        if (frameReady) {
-            frameReady = false;
+        int n = framesQueued.getAndSet(0);
+        if (n > 0) {
             try {
-                texture.updateTexImage();
+                for (int i = 0; i < n; i++) {
+                    texture.updateTexImage();
+                }
                 texture.getTransformMatrix(matrix);
             } catch (RuntimeException ignored) {
                 // No new picture since the last latch. The previous one stays on screen.
@@ -429,7 +464,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     @Override
     public void onFrameAvailable(SurfaceTexture surfaceTexture) {
         framesShown.incrementAndGet();
-        frameReady = true;
+        framesQueued.incrementAndGet();
     }
 
     /** The GL texture is going away (new GL context): free everything. */
@@ -444,6 +479,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 surface.release();
                 texture.release();
                 keepScreenOn(false);
+                ui.removeCallbacks(resetMode);
+                ui.postDelayed(resetMode, MODE_RESET_DELAY_MS);
             }
         });
     }
@@ -456,6 +493,9 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         buffering = true;
         openedAt = SystemClock.elapsedRealtime();
         lastPaceMs = 0;
+        lastPtsUs = Long.MIN_VALUE;
+        ptsGapCount = 0;
+        rateMeasured = false;
         boolean film = isFilm(url);
         HttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
                 .setUserAgent(userAgent != null && !userAgent.isEmpty() ? userAgent : "Lumen TV")
@@ -914,6 +954,111 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         p.setPlaybackParameters(new PlaybackParameters(want));
     }
 
+    // ---- frame-rate matching ----
+
+    // Gaps between the first frames' timestamps. IPTV streams often don't state their frame
+    // rate, so it is measured. Written on the playback thread only.
+    private long lastPtsUs = Long.MIN_VALUE;
+    private final long[] ptsGaps = new long[30];
+    private int ptsGapCount;
+    private volatile boolean rateMeasured;
+
+    /** Each decoded frame's timestamp, from the video renderer (playback thread). */
+    void notePts(long ptsUs) {
+        if (rateMeasured || !matchFrameRate || ptsUs == lastPtsUs) {
+            return;
+        }
+        long last = lastPtsUs;
+        lastPtsUs = ptsUs;
+        if (last == Long.MIN_VALUE) {
+            return;
+        }
+        long gap = ptsUs - last;
+        if (gap <= 0 || gap > 200_000) {
+            return;
+        }
+        ptsGaps[ptsGapCount++] = gap;
+        if (ptsGapCount < ptsGaps.length) {
+            return;
+        }
+        rateMeasured = true;
+        long[] g = ptsGaps.clone();
+        java.util.Arrays.sort(g);
+        final float fps = 1_000_000f / g[g.length / 2];
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                matchRate(fps);
+            }
+        });
+    }
+
+    /**
+     * Ask for the display mode at the current resolution whose refresh rate is a whole multiple
+     * of the stream's (25 fps → 50 Hz, 23.976 → 23.976 or 47.95 Hz, 29.97 → 59.94 Hz). Each video
+     * frame then stays on screen for the same time, so motion doesn't judder. Main thread.
+     */
+    private static void matchRate(float fps) {
+        Activity a = modeActivity;
+        if (!matchFrameRate || a == null || fps < 10 || fps > 121 || Build.VERSION.SDK_INT < 23) {
+            return;
+        }
+        ui.removeCallbacks(resetMode);
+        try {
+            android.view.Display d = a.getWindowManager().getDefaultDisplay();
+            android.view.Display.Mode cur = d.getMode();
+            if (rateFits(cur.getRefreshRate(), fps) >= 0) {
+                return;
+            }
+            android.view.Display.Mode best = null;
+            double bestErr = 1;
+            for (android.view.Display.Mode m : d.getSupportedModes()) {
+                if (m.getPhysicalWidth() != cur.getPhysicalWidth() || m.getPhysicalHeight() != cur.getPhysicalHeight()) {
+                    continue;
+                }
+                double err = rateFits(m.getRefreshRate(), fps);
+                if (err >= 0 && (best == null || err < bestErr - 1e-5
+                        || (Math.abs(err - bestErr) <= 1e-5 && m.getRefreshRate() < best.getRefreshRate()))) {
+                    best = m;
+                    bestErr = err;
+                }
+            }
+            if (best != null) {
+                setDisplayMode(best.getModeId());
+            }
+        } catch (RuntimeException ignored) {
+            // Some TVs refuse mode changes. Playback carries on at the current rate.
+        }
+    }
+
+    /** How far `hz` is from a whole multiple (1×–4×) of `fps`, relative; -1 if not close enough. */
+    private static double rateFits(float hz, float fps) {
+        double ratio = hz / fps;
+        long k = Math.round(ratio);
+        if (k < 1 || k > 4) {
+            return -1;
+        }
+        double err = Math.abs(ratio - k) / k;
+        return err <= 0.0025 ? err : -1;
+    }
+
+    /** 0 gives the TV back its own choice. Main thread. */
+    private static void setDisplayMode(int modeId) {
+        Activity a = modeActivity;
+        if (a == null || Build.VERSION.SDK_INT < 23) {
+            return;
+        }
+        try {
+            WindowManager.LayoutParams lp = a.getWindow().getAttributes();
+            if (lp.preferredDisplayModeId != modeId) {
+                lp.preferredDisplayModeId = modeId;
+                a.getWindow().setAttributes(lp);
+            }
+        } catch (RuntimeException ignored) {
+            // Window gone: nothing to change.
+        }
+    }
+
     private void keepScreenOn(final boolean on) {
         // While watching, the TV must not dim or start its screensaver.
         final Activity a = activity;
@@ -1208,6 +1353,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         protected boolean processOutputBuffer(long positionUs, long elapsedRealtimeUs, MediaCodecAdapter codec, java.nio.ByteBuffer buffer,
                 int bufferIndex, int bufferFlags, int sampleCount, long bufferPresentationTimeUs, boolean isDecodeOnlyBuffer, boolean isLastBuffer,
                 Format format) throws androidx.media3.exoplayer.ExoPlaybackException {
+            owner.notePts(bufferPresentationTimeUs);
             return super.processOutputBuffer(positionUs + owner.offsetUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount,
                     bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format);
         }

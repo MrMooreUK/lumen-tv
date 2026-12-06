@@ -104,6 +104,8 @@ pub struct Playback {
     pub fail: Option<String>,
     /// Hold OK → Sound sync. Left / Right nudge this stream only.
     pub syncing: bool,
+    /// Back was pressed once while watching: a second press before this time stops the stream.
+    pub back_until: f64,
 }
 
 /// Which pane is heard. Multi-view follows the focused picture; one picture is always slot 0.
@@ -238,6 +240,8 @@ pub struct App {
     splash_at: Option<f64>,
     /// The first playlist and guide load has finished.
     boot_loaded: bool,
+    /// The first load showed its channels before the guide finished (Msg::Channels).
+    early_lib: bool,
     /// The launch update check has been started.
     update_checked: bool,
     /// Latest stream info from the engine and the last minute of bitrate (stream_info.rs).
@@ -361,6 +365,7 @@ impl App {
             screen_since: 0.0,
             splash_at: None,
             boot_loaded: false,
+            early_lib: false,
             update_checked: false,
             load_gen: 0,
             stream_now: None,
@@ -690,7 +695,7 @@ impl App {
 
     pub(crate) fn push_audio_prefs(&self) {
         let s = &self.s.settings;
-        crate::video::configure(s.audio_decoder as i32, s.audio_passthrough, s.audio_offset_ms as i32);
+        crate::video::configure(s.audio_decoder as i32, s.audio_passthrough, s.audio_offset_ms as i32, s.match_frame_rate);
         self.apply_sync_offsets();
     }
 
@@ -836,6 +841,7 @@ impl App {
             link_wait: false,
             fail: None,
             syncing: false,
+            back_until: 0.0,
         });
     }
 
@@ -885,6 +891,7 @@ impl App {
                 link_wait: true,
                 fail: None,
                 syncing: false,
+                back_until: 0.0,
             });
         } else if let Some(p) = self.playing.as_mut() {
             p.title = title.to_string();
@@ -1514,8 +1521,22 @@ impl App {
             match m {
                 // A load replaced by a newer one (Restore, a playlist added from the phone, a
                 // setting changed mid-load) must not overwrite the newer result.
-                Msg::Status(g, _) | Msg::Done(g, ..) if g != self.load_gen => {}
+                Msg::Status(g, _) | Msg::Done(g, ..) | Msg::Channels(g, _) if g != self.load_gen => {}
                 Msg::Status(_, s) => self.loading = Some(s),
+                // First load: open the app on the channels while the TV guide downloads. Later
+                // reloads wait for Done so the guide on screen doesn't blank out meanwhile.
+                Msg::Channels(_, lib) => {
+                    if !self.boot_loaded {
+                        self.lib = *lib;
+                        self.series_miss.clear();
+                        self.reapply_series();
+                        self.boot_loaded = true;
+                        self.early_lib = true;
+                        self.version += 1;
+                        self.sel = self.s.last_channel.as_ref().and_then(|k| self.lib.by_key.get(k).copied()).or_else(|| self.lib.live.first().copied());
+                        self.scroll_to_sel = true;
+                    }
+                }
                 Msg::Done(_, mut lib, errors, guide_failed) => {
                     // A guide that failed to download keeps its programmes until it loads again.
                     if guide_failed {
@@ -1536,13 +1557,17 @@ impl App {
                         self.toast(format!("{} channels ready", n), t);
                     }
                     self.errors = errors;
-                    self.sel = self
-                        .s
-                        .last_channel
-                        .as_ref()
-                        .and_then(|k| self.lib.by_key.get(k).copied())
-                        .or_else(|| self.lib.live.first().copied());
-                    self.scroll_to_sel = true;
+                    // After an early channel list the channels keep their order, so whatever is
+                    // selected stays put; otherwise go to the last channel watched.
+                    if !std::mem::take(&mut self.early_lib) || self.sel.is_none_or(|i| i >= self.lib.channels.len()) {
+                        self.sel = self
+                            .s
+                            .last_channel
+                            .as_ref()
+                            .and_then(|k| self.lib.by_key.get(k).copied())
+                            .or_else(|| self.lib.live.first().copied());
+                        self.scroll_to_sel = true;
+                    }
                     // Screenshot hooks: open a series page, and seed Continue watching.
                     if self.shot.is_some() && std::env::var("LUMEN_DETAIL").is_ok() {
                         if let Some(&i) = self.lib.series.first() {
@@ -1661,7 +1686,7 @@ impl App {
         }
         self.toasts.retain(|x| x.until > t);
         if self.dirty && t - self.last_save > 1.5 && self.shot.is_none() {
-            store::save(&self.s);
+            store::save_in_background(&self.s);
             self.dirty = false;
             self.last_save = t;
         }
@@ -1982,9 +2007,9 @@ impl App {
 }
 
 /// How long the launch splash stays up after the playlists are ready, so the animation can finish.
-const SPLASH_MIN_S: f64 = 1.7;
+const SPLASH_MIN_S: f64 = 0.9;
 /// Fade into the app once the splash is done.
-const SPLASH_FADE_S: f64 = 0.55;
+const SPLASH_FADE_S: f64 = 0.35;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Splash {

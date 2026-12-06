@@ -262,6 +262,9 @@ pub struct Nav {
     pub page_last: Option<egui::Id>,
     /// Arrow just given to egui on a page: (button, focus before it, frames waited).
     pub page_step: Option<(Btn, Option<egui::Id>, u8)>,
+    /// The page's last focusable item, when plain text follows it. Focusing it scrolls to the
+    /// very bottom so that text can be read. Pages set it each frame.
+    pub page_tail: Option<egui::Id>,
     /// Colour grid on Settings → Appearance. Left / Right change the theme while this is focused.
     pub theme_focus: Option<egui::Id>,
     /// -1 or +1 queued for that grid. Zero if this frame's arrows were not for it.
@@ -314,6 +317,7 @@ impl Default for Nav {
             seed_page: false,
             page_last: None,
             page_step: None,
+            page_tail: None,
             theme_focus: None,
             theme_nudge: 0,
             tabs_rect: egui::Rect::NOTHING,
@@ -1429,7 +1433,7 @@ impl App {
             }
             MenuAct::InstallUpdate => {
                 self.go_screen(Screen::Settings);
-                self.settings_tab = crate::pages::SETTINGS_TABS.len() - 1;
+                self.settings_tab = 0; // General
                 self.nav.zone = Zone::Page;
                 self.nav.seed_page = true;
                 self.nav.page_last = None;
@@ -1663,7 +1667,10 @@ impl App {
         // Everything above the focused item fits on one screen (e.g. the QR card above the first
         // button): scroll right back to the top so it is visible again.
         let content_top = ui.min_rect().top();
-        if r.rect.bottom() - content_top < clip.height() - 16.0 {
+        if self.nav.page_tail == Some(id) {
+            let bottom = ui.min_rect().bottom();
+            ui.scroll_to_rect(egui::Rect::from_min_max(egui::pos2(r.rect.left(), bottom - 1.0), egui::pos2(r.rect.right(), bottom)), Some(egui::Align::Max));
+        } else if r.rect.bottom() - content_top < clip.height() - 16.0 {
             ui.scroll_to_rect(egui::Rect::from_min_max(egui::pos2(r.rect.left(), content_top), r.rect.max), Some(egui::Align::Min));
         } else if !clip.shrink2(egui::vec2(0.0, 8.0)).contains_rect(r.rect) {
             ui.scroll_to_rect(r.rect.expand(24.0), None);

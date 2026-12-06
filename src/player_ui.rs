@@ -24,6 +24,8 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Stroke
 pub const BANNER_S: f64 = 5.0;
 /// Jump for Left / Right on films and recordings.
 pub const SEEK_MS: i32 = 10_000;
+/// Seconds a first Back press waits for the second one that stops the stream.
+const BACK_AGAIN_S: f64 = 3.0;
 /// A stall shorter than this is ridden out by the player's cushion, so the spinner stays hidden.
 const BUFFER_SPINNER_S: f64 = 0.45;
 
@@ -235,7 +237,20 @@ impl App {
                 self.s.settings.stream_info = 0;
                 self.dirty = true;
             }
-            Btn::Back => self.close_player(),
+            // A stray Back shouldn't end the show: the first press asks, a second one stops.
+            Btn::Back => {
+                const ASK: &str = "Press Back again to stop watching";
+                let armed = self.playing.as_ref().is_some_and(|p| now < p.back_until);
+                self.toasts.retain(|t| t.text != ASK);
+                if armed {
+                    self.close_player();
+                } else {
+                    if let Some(p) = self.playing.as_mut() {
+                        p.back_until = now + BACK_AGAIN_S;
+                    }
+                    self.toasts.push(crate::app::Toast { text: ASK.into(), until: now + BACK_AGAIN_S, action: None });
+                }
+            }
             Btn::Up if live => self.zap(-1, now),
             Btn::Down if live => self.zap(1, now),
             Btn::LongOk if live => {

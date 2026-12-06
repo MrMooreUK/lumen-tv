@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.1
+
+### Smoother playback
+
+- Fixed live channels dropping most of their frames (low frame rate and stutter) on some TVs. Every new picture is now taken from the decoder, so it never has to wait.
+- New: Settings → Player → Match frame rate. The TV switches to the channel's own rate (often 50 Hz) while you watch, so motion is even. Off by default.
+- Saving no longer pauses the picture for a moment while you watch films and shows.
+
+### Faster start
+
+- The app opens as soon as your channels are loaded. The TV guide carries on downloading in the background.
+- The splash screen is shorter.
+
+### Easier to use
+
+- Pressing Back while watching asks you to press it again before it stops the stream.
+- Settings start with General, then Playlists, then Appearance.
+- Settings → General scrolls down to show the remote control buttons.
+- Removed the "No TV channels are included" note from Settings.
+
 ## 2.0
 
 Everything from 1.8 and 1.9 (never released on their own) plus a redesign for the sofa. Details are under 2.0, 1.9 and 1.8 below.
