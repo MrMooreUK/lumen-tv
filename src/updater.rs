@@ -62,6 +62,8 @@ pub struct Release {
     pub url: String,
     pub sha_url: String,
     pub bytes: u64,
+    /// The release description (what's new), trimmed.
+    pub notes: String,
 }
 
 #[derive(Clone, Debug)]
@@ -69,7 +71,7 @@ pub enum Status {
     Idle,
     Checking,
     Current,
-    Available { version: String, url: String, sha_url: String, bytes: u64 },
+    Available { version: String, url: String, sha_url: String, bytes: u64, notes: String },
     Downloading { version: String, got: u64, total: u64 },
     Installing,
     Installed,
@@ -86,12 +88,16 @@ pub struct Update {
     pub status: Status,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    /// The running check was started at launch, not from Settings: a failure stays quiet.
+    quiet: bool,
+    /// A newer version found by the launch check, waiting to be announced once.
+    fresh: Option<String>,
 }
 
 impl Default for Update {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Update { status: Status::Idle, tx, rx }
+        Update { status: Status::Idle, tx, rx, quiet: false, fresh: None }
     }
 }
 
@@ -100,10 +106,35 @@ impl Update {
         matches!(self.status, Status::Checking | Status::Downloading { .. })
     }
 
+    /// Launch check: runs on a background thread, says nothing unless a newer version exists.
+    pub fn check_in_background(&mut self, ctx: &eframe::egui::Context) {
+        if !matches!(self.status, Status::Idle) {
+            return;
+        }
+        self.check(ctx);
+        self.quiet = true;
+    }
+
+    /// True once a check has had an answer from GitHub (newer or not).
+    pub fn answered(&self) -> bool {
+        matches!(self.status, Status::Current | Status::Available { .. } | Status::Downloading { .. } | Status::Installing | Status::Installed)
+    }
+
+    /// Download size of the version on offer, in bytes (0 if unknown).
+    pub fn offered_bytes(&self) -> u64 {
+        if let Status::Available { bytes, .. } = self.status { bytes } else { 0 }
+    }
+
+    /// The version found by the launch check, handed out once.
+    pub fn take_announcement(&mut self) -> Option<String> {
+        self.fresh.take()
+    }
+
     pub fn check(&mut self, ctx: &eframe::egui::Context) {
         if self.busy() {
             return;
         }
+        self.quiet = false;
         self.status = Status::Checking;
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -115,7 +146,7 @@ impl Update {
     }
 
     pub fn download(&mut self, ctx: &eframe::egui::Context) {
-        let Status::Available { version, url, sha_url, bytes } = self.status.clone() else { return };
+        let Status::Available { version, url, sha_url, bytes, .. } = self.status.clone() else { return };
         if !crate::platform::installs_here() {
             self.status = Status::Failed("Installing happens on the TV.".into());
             return;
@@ -139,12 +170,19 @@ impl Update {
             match msg {
                 Msg::Checked(Ok(rel)) => {
                     self.status = if is_newer(&rel.version, version_name()) {
-                        Status::Available { version: rel.version, url: rel.url, sha_url: rel.sha_url, bytes: rel.bytes }
+                        if std::mem::take(&mut self.quiet) {
+                            self.fresh = Some(rel.version.clone());
+                        }
+                        Status::Available { version: rel.version, url: rel.url, sha_url: rel.sha_url, bytes: rel.bytes, notes: rel.notes }
                     } else {
                         Status::Current
                     };
+                    self.quiet = false;
                 }
-                Msg::Checked(Err(e)) => self.status = Status::Failed(e),
+                // A launch check that fails (offline, rate limited) leaves Settings as if unchecked.
+                Msg::Checked(Err(e)) => {
+                    self.status = if std::mem::take(&mut self.quiet) { Status::Idle } else { Status::Failed(e) };
+                }
                 Msg::Progress { got, total } => {
                     if let Status::Downloading { version, .. } = &self.status {
                         let version = version.clone();
@@ -176,6 +214,8 @@ impl Update {
 #[derive(Deserialize)]
 struct GhRelease {
     tag_name: String,
+    #[serde(default)]
+    body: Option<String>,
     assets: Vec<GhAsset>,
 }
 
@@ -218,7 +258,32 @@ pub fn release_from_json(body: &str) -> Result<Release, String> {
     if version.is_empty() {
         return Err("The release has no version.".into());
     }
-    Ok(Release { version, url: apk.browser_download_url.clone(), sha_url: sha.browser_download_url.clone(), bytes: apk.size })
+    let notes = release_notes(gh.body.as_deref().unwrap_or(""));
+    Ok(Release { version, url: apk.browser_download_url.clone(), sha_url: sha.browser_download_url.clone(), bytes: apk.size, notes })
+}
+
+/// Release text fit for the TV: Markdown headings and bullets turned into plain lines, blank
+/// runs collapsed, at most `NOTES_LINES` lines.
+const NOTES_LINES: usize = 12;
+fn release_notes(body: &str) -> String {
+    let mut out: Vec<String> = vec![];
+    for line in body.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        let l = l.trim_start_matches('#').trim();
+        let l = match l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+            Some(rest) => format!("• {}", rest.trim()),
+            None => l.to_string(),
+        };
+        out.push(l.replace('`', ""));
+        if out.len() == NOTES_LINES {
+            out.push("…".into());
+            break;
+        }
+    }
+    out.join("\n")
 }
 
 fn allowed_asset_url(url: &str) -> bool {
@@ -325,8 +390,8 @@ mod tests {
 
     #[test]
     fn version_comes_from_the_manifest() {
-        assert_eq!(version_name(), "1.7");
-        assert_eq!(version_code(), 8);
+        assert_eq!(version_name(), "2.0");
+        assert_eq!(version_code(), 11);
     }
 
     #[test]
@@ -350,5 +415,44 @@ mod tests {
         assert!(release_from_json(&bad).is_err());
         assert!(parse_sha("ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789  LumenTV.apk").is_ok());
         assert!(parse_sha("nope").is_err());
+    }
+
+    #[test]
+    fn launch_check_announces_once_and_fails_quietly() {
+        let ctx = eframe::egui::Context::default();
+        let rel = |v: &str| Release { version: v.into(), url: String::new(), sha_url: String::new(), bytes: 1, notes: String::new() };
+
+        let mut u = Update::default();
+        u.quiet = true;
+        u.status = Status::Checking;
+        u.tx.send(Msg::Checked(Ok(rel("999.0")))).unwrap();
+        u.poll(&ctx);
+        assert!(matches!(u.status, Status::Available { .. }));
+        assert_eq!(u.take_announcement().as_deref(), Some("999.0"));
+        assert_eq!(u.take_announcement(), None);
+
+        let mut u = Update::default();
+        u.quiet = true;
+        u.status = Status::Checking;
+        u.tx.send(Msg::Checked(Err("offline".into()))).unwrap();
+        u.poll(&ctx);
+        assert!(matches!(u.status, Status::Idle));
+        assert_eq!(u.take_announcement(), None);
+
+        // A check from Settings shows its error and is never announced as a pop-up.
+        let mut u = Update::default();
+        u.status = Status::Checking;
+        u.tx.send(Msg::Checked(Ok(rel("999.0")))).unwrap();
+        u.poll(&ctx);
+        assert_eq!(u.take_announcement(), None);
+    }
+
+    #[test]
+    fn release_notes_become_plain_lines() {
+        let n = release_notes("## Added\n\n- Skip this version\n* `Faster` posters\n\nPlain text");
+        assert_eq!(n, "Added\n• Skip this version\n• Faster posters\nPlain text");
+        let long: String = (0..30).map(|i| format!("- line {i}\n")).collect();
+        assert_eq!(release_notes(&long).lines().count(), NOTES_LINES + 1);
+        assert_eq!(release_notes(""), "");
     }
 }

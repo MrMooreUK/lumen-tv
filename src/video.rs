@@ -33,6 +33,8 @@ pub struct Status {
     pub pos_ms: i64,
     /// 0 or negative for live streams.
     pub dur_ms: i64,
+    /// Reconnect attempt of a live stream that dropped (0 when it is not reconnecting).
+    pub retries: i32,
 }
 
 impl Status {
@@ -279,6 +281,17 @@ mod imp {
             .collect()
     }
 
+    /// Stream-info lines from the engine ("key\tvalue"), refreshed once a second.
+    pub fn stream_info(slot: usize) -> Vec<(String, String)> {
+        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let Some(p) = p else { return vec![] };
+        let text = with_env(|env| {
+            let s = env.call_method(&p, "streamInfo", "()Ljava/lang/String;", &[])?.l()?;
+            Ok(env.get_string(&jni::objects::JString::from(s))?.to_string_lossy().into_owned())
+        });
+        text.unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
     pub fn enter_pip() -> bool {
         let p = shared().lock().unwrap().slots[0].player.clone();
         let Some(p) = p else { return false };
@@ -294,7 +307,7 @@ mod imp {
     fn read_status(player: &GlobalRef) -> Status {
         let v = with_env(|env| {
             let arr = JIntArray::from(env.call_method(player, "status", "()[I", &[])?.l()?);
-            let mut v = [0i32; 8];
+            let mut v = [0i32; 9];
             env.get_int_array_region(&arr, 0, &mut v)?;
             Ok(v)
         })
@@ -316,6 +329,7 @@ mod imp {
             buffering: v[5] != 0,
             pos_ms: v[6] as i64,
             dur_ms: v[7] as i64,
+            retries: v[8],
         }
     }
 
@@ -545,6 +559,9 @@ mod imp {
     pub fn audio_tracks(_slot: usize) -> Vec<(bool, String)> {
         Vec::new()
     }
+    pub fn stream_info(_slot: usize) -> Vec<(String, String)> {
+        Vec::new()
+    }
     pub fn enter_pip() -> bool {
         false
     }
@@ -567,7 +584,7 @@ mod imp {
 }
 
 pub use imp::{
-    audio_tracks, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
+    audio_tracks, stream_info, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
     status_slot, stop, stop_slot, AVAILABLE,
 };
 #[cfg(target_os = "android")]

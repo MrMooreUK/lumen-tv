@@ -217,7 +217,7 @@ pub struct App {
     pub phone: Option<crate::phone::PhoneLink>,
     pub phone_failed: bool,
     /// Context from the current frame, so a portal lookup can ask for another frame.
-    ui_ctx: Option<eframe::egui::Context>,
+    pub(crate) ui_ctx: Option<eframe::egui::Context>,
     /// When the current sleep-timer countdown started (unix seconds).
     sleep_from: Option<i64>,
     portal: Option<PortalLink>,
@@ -238,6 +238,22 @@ pub struct App {
     splash_at: Option<f64>,
     /// The first playlist and guide load has finished.
     boot_loaded: bool,
+    /// The launch update check has been started.
+    update_checked: bool,
+    /// Latest stream info from the engine and the last minute of bitrate (stream_info.rs).
+    pub(crate) stream_now: Option<crate::stream_info::Info>,
+    pub(crate) stream_hist: std::collections::VecDeque<f32>,
+    pub(crate) stream_polled: f64,
+    /// Settings → Player → Test connection, while its screen is open (speedtest.rs).
+    /// Settings → General reset button waiting for its second press: (which, until).
+    pub(crate) reset_armed: Option<(usize, f64)>,
+    pub(crate) speed: Option<crate::speedtest::SpeedTest>,
+    /// Generation of the latest playlist load; results from older loads are ignored.
+    load_gen: u64,
+    /// The launch check was started; record the time once GitHub answers.
+    update_stamp_pending: bool,
+    /// Messages from startup (a damaged save file) shown once the splash has gone.
+    after_splash: Vec<String>,
     /// When the launch splash started fading out.
     splash_leave: Option<f64>,
     pub update: crate::updater::Update,
@@ -268,7 +284,8 @@ impl App {
     /// `new` without the window: tests build the app from a bare egui context.
     pub(crate) fn build(ctx: &egui::Context, shot: Option<String>) -> Self {
         let screenshot = shot.is_some();
-        let s = if screenshot { Saved::default() } else { store::load() };
+        let (s, load_problem) = if screenshot { (Saved::default(), None) } else { store::load() };
+        theme::install_fonts(ctx);
         let t = theme::Ui::new(s.settings.theme, s.settings.font_size);
         t.apply(ctx);
         let (tx, rx) = channel();
@@ -344,6 +361,15 @@ impl App {
             screen_since: 0.0,
             splash_at: None,
             boot_loaded: false,
+            update_checked: false,
+            load_gen: 0,
+            stream_now: None,
+            stream_hist: std::collections::VecDeque::new(),
+            stream_polled: 0.0,
+            speed: None,
+            reset_armed: None,
+            update_stamp_pending: false,
+            after_splash: load_problem.into_iter().collect(),
             splash_leave: None,
             update: crate::updater::Update::default(),
             s,
@@ -379,6 +405,18 @@ impl App {
                 catchup: store::CatchupType::Auto,
             });
         }
+        // Screenshot hook: the connection test in a given state (idle, testing, done, slow).
+        if let (true, Ok(state)) = (screenshot, std::env::var("LUMEN_SPEED")) {
+            use crate::speedtest::{Outcome, Phase, SpeedTest};
+            let mut s = SpeedTest::new(None);
+            s.phase = match state.as_str() {
+                "testing" => Phase::Testing { elapsed: 6.0, mbps: 38.4 },
+                "done" => Phase::Done(Outcome { mbps: 41.7, provider: Some(Ok(120)) }),
+                "slow" => Phase::Done(Outcome { mbps: 11.2, provider: Some(Err("connection timed out".into())) }),
+                _ => Phase::Idle,
+            };
+            app.speed = Some(s);
+        }
         // Recordings still marked "Recording" resume (or finish) in tick().
         app.sync_sets();
         app.reload(ctx);
@@ -401,6 +439,11 @@ impl App {
                 user_agent: self.s.settings.user_agent.clone(),
                 epg_shift_min: self.s.settings.epg_offset_min,
                 past_days: self.s.settings.past_days,
+                generation: {
+                    self.load_gen += 1;
+                    self.load_gen
+                },
+                previous: self.lib.channels.clone(),
             },
             self.tx.clone(),
             ctx.clone(),
@@ -408,7 +451,10 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, now: f64) {
-        self.toasts.push(Toast { text: text.into(), until: now + 4.0, action: None });
+        // Long messages stay longer: about 4 s plus a second per 40 characters.
+        let text = text.into();
+        let until = now + 4.0 + (text.chars().count() as f64 / 40.0).min(6.0);
+        self.toasts.push(Toast { text, until, action: None });
     }
 
     pub fn mark(&mut self) {
@@ -1372,7 +1418,7 @@ impl App {
         let key = self.lib.channels[ch].key.clone();
         if let Some(p) = self.s.reminders.iter().position(|r| r.channel_key == key && r.start == start) {
             self.s.reminders.remove(p);
-            self.toast("Reminder is deleted", now);
+            self.toast("Reminder removed", now);
         } else {
             self.s.reminders.push(Reminder {
                 channel_key: key,
@@ -1382,7 +1428,7 @@ impl App {
                 stop,
                 fired: false,
             });
-            self.toast("Reminder is added", now);
+            self.toast("Reminder set", now);
         }
         self.mark();
     }
@@ -1409,10 +1455,10 @@ impl App {
             if let Some(h) = self.recs.get(&id) {
                 h.stop.store(true, Ordering::Relaxed);
             }
-            self.toast("Recording is stopped", now);
+            self.toast("Recording stopped", now);
         } else {
             self.s.recordings.retain(|r| r.id != id);
-            self.toast("Recording is cancelled", now);
+            self.toast("Recording cancelled", now);
         }
         self.mark();
     }
@@ -1458,10 +1504,23 @@ impl App {
         self.poll_series(t);
         self.sleep_check(t);
         self.update.poll(ctx);
+        if self.shot.is_none() {
+            if let Some(s) = self.speed.as_mut() {
+                s.poll(ctx);
+            }
+        }
+        self.launch_notices(ctx, t);
         while let Ok(m) = self.rx.try_recv() {
             match m {
-                Msg::Status(s) => self.loading = Some(s),
-                Msg::Done(lib, errors) => {
+                // A load replaced by a newer one (Restore, a playlist added from the phone, a
+                // setting changed mid-load) must not overwrite the newer result.
+                Msg::Status(g, _) | Msg::Done(g, ..) if g != self.load_gen => {}
+                Msg::Status(_, s) => self.loading = Some(s),
+                Msg::Done(_, mut lib, errors, guide_failed) => {
+                    // A guide that failed to download keeps its programmes until it loads again.
+                    if guide_failed {
+                        lib.carry_guides(&mut self.lib);
+                    }
                     self.lib = *lib;
                     self.series_miss.clear();
                     self.reapply_series();
@@ -1490,6 +1549,18 @@ impl App {
                             self.screen = Screen::Shows;
                             self.vod_sel = Some(i);
                             self.nav.zone = crate::nav::Zone::VodDetail;
+                        }
+                    }
+                    // Screenshot hook: the player on the first channel with stream info on
+                    // (LUMEN_INFO=1 compact, 2 detailed).
+                    if let (true, Ok(m)) = (self.shot.is_some(), std::env::var("LUMEN_INFO")) {
+                        self.s.settings.stream_info = m.parse().unwrap_or(2).min(2);
+                        if let Some(&i) = self.lib.live.first() {
+                            let (url, name) = (self.lib.channels[i].url.clone(), self.lib.channels[i].name.clone());
+                            self.open_built_in(&url, &name, None, t, 0, None);
+                            if let Some(p) = self.playing.as_mut() {
+                                p.channel = Some(i);
+                            }
                         }
                     }
                     if self.shot.is_some() && std::env::var("LUMEN_PROGRESS").is_ok() {
@@ -1616,7 +1687,7 @@ impl App {
         widgets::gradient_rounded(&p, logo, 11.0, t.p.accent_light, t.p.accent, t.p.accent, theme::mix(t.p.accent, Color32::BLACK, 0.35));
         widgets::icon(&p, logo.center() + vec2(2.0, 0.0), 16.0, Icon::Play, Color32::WHITE);
         // Fit all seven items (and the clock, when there is room) on short TV screens.
-        let clock_h = if self.s.settings.show_clock && full.height() >= 640.0 { 60.0 } else { 0.0 };
+        let clock_h = if self.s.settings.show_clock && full.height() >= 640.0 { 60.0 + theme::SAFE_Y - 12.0 } else { 0.0 };
         let step = ((full.height() - 76.0 - clock_h) / NAV.len() as f32).clamp(50.0, 64.0);
         let item_h = step - 6.0;
         let mut y = full.top() + 76.0;
@@ -1643,10 +1714,10 @@ impl App {
             y += step;
         }
         if clock_h > 0.0 {
-            p.text(egui::pos2(full.center().x, full.bottom() - 40.0), Align2::CENTER_CENTER, hm(self.now), t.font(15.0), t.text);
+            p.text(egui::pos2(full.center().x, full.bottom() - theme::SAFE_Y - 28.0), Align2::CENTER_CENTER, hm(self.now), t.font(15.0), t.text);
             use chrono::TimeZone;
             let d = chrono::Local.timestamp_opt(self.now, 0).single().map(|d| d.format("%a %d").to_string()).unwrap_or_default();
-            p.text(egui::pos2(full.center().x, full.bottom() - 20.0), Align2::CENTER_CENTER, d, t.font(10.5), t.faint);
+            p.text(egui::pos2(full.center().x, full.bottom() - theme::SAFE_Y - 8.0), Align2::CENTER_CENTER, d, t.font(12.5), t.faint);
         }
     }
 
@@ -1656,13 +1727,15 @@ impl App {
         // Toasts, top-right in the header strip (newest first) so they never cover the
         // buttons being pressed; each slides in and fades out.
         let screen = ctx.content_rect();
-        let mut y = screen.top() + 14.0;
+        let mut y = screen.top() + theme::SAFE_Y;
         let mut act: Option<String> = None;
         let mut close: Option<usize> = None;
         let mut moving = false;
         for (k, toast) in self.toasts.iter().enumerate().rev().take(3) {
-            let w = 360.0;
-            let h = if toast.action.is_some() { 88.0 } else { 46.0 };
+            // Up to three lines at 15 pt, so an error is read in full rather than cut off.
+            let w = 420.0;
+            let g = widgets::fit_rows(&ctx.layer_painter(egui::LayerId::background()), &toast.text, t.font(15.0), t.text, w - 32.0, 3);
+            let h = g.rect.height() + 28.0 + if toast.action.is_some() { 44.0 } else { 0.0 };
             let id = egui::Id::unique(("toast_born", &toast.text, toast.until.to_bits()));
             let born = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || now));
             let shot = self.shot.is_some();
@@ -1670,14 +1743,13 @@ impl App {
             let leave = if shot { 1.0 } else { ((toast.until - now) / 0.25).clamp(0.0, 1.0) as f32 };
             moving |= enter < 1.0 || leave < 1.0;
             let ease = 1.0 - (1.0 - enter).powi(3);
-            let r = Rect::from_min_size(egui::pos2(screen.right() - w - 20.0 + (1.0 - ease) * 40.0, y), vec2(w, h));
+            let r = Rect::from_min_size(egui::pos2(screen.right() - w - theme::SAFE_X + (1.0 - ease) * 40.0, y), vec2(w, h));
             egui::Area::new(egui::Id::unique(("toast", k))).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
                 ui.multiply_opacity(ease.min(leave));
                 let p = ui.painter();
                 p.rect_filled(r.translate(vec2(0.0, 4.0)), CornerRadius::same(theme::RADIUS_CARD), alpha(Color32::BLACK, 90));
                 widgets::status_card(&p, r, &t);
-                let g = widgets::fit_rows(p, &toast.text, t.font(13.0), t.text, w - 32.0, 2);
-                p.galley(r.min + vec2(16.0, 13.0), g, t.text);
+                p.galley(r.min + vec2(16.0, 14.0), g.clone(), t.text);
                 if let Some(key) = &toast.action {
                     let watch = egui::Button::new(egui::RichText::new("Watch").color(Color32::WHITE).strong())
                         .fill(t.p.accent)
@@ -1713,7 +1785,8 @@ impl App {
                 self.play(i, now);
             }
         }
-        // PIN pad, options menu and on-screen keyboard (overlays.rs).
+        // Connection test, PIN pad, options menu and on-screen keyboard (overlays.rs).
+        self.speed_overlay(ctx);
         self.pin_overlay(ctx, now);
         self.menu_overlay(ctx, now);
         self.osk_overlay(ctx);
@@ -1773,6 +1846,64 @@ impl App {
             p.text(egui::pos2(mark.right() + h * 0.10, full.center().y), Align2::LEFT_CENTER, "Lumen TV", egui::FontId::proportional(h * 0.19), Color32::WHITE);
         }
         self.loading = None;
+    }
+
+    /// Startup news, held until the splash has gone so it is not hidden or skipped by a key
+    /// press: a damaged save file, and a newer release. GitHub is checked once per launch in
+    /// the background; a newer version gets a pop-up the remote can answer, or a toast if a
+    /// pop-up is already open. A version skipped from that pop-up is not announced again.
+    fn launch_notices(&mut self, ctx: &egui::Context, t: f64) {
+        if self.shot.is_some() {
+            return;
+        }
+        // At most once a day, so the pop-up is not on every launch and GitHub is not asked
+        // every time the TV wakes. "Later" therefore means "tomorrow".
+        const DAY: i64 = 20 * 3600;
+        if !self.update_checked {
+            self.update_checked = true;
+            let st = &self.s.settings;
+            if st.check_updates_on_start && (self.now - st.last_update_check >= DAY || self.now < st.last_update_check) {
+                self.update.check_in_background(ctx);
+                self.update_stamp_pending = true;
+            }
+        }
+        if self.update_stamp_pending && self.update.answered() {
+            self.update_stamp_pending = false;
+            self.s.settings.last_update_check = self.now;
+            self.dirty = true;
+        }
+        if self.splash_blocks_input(t) {
+            return;
+        }
+        for text in std::mem::take(&mut self.after_splash) {
+            self.toasts.push(Toast { text, until: t + 15.0, action: None });
+        }
+        let Some(version) = self.update.take_announcement() else { return };
+        if version == self.s.settings.skipped_update {
+            return;
+        }
+        let bytes = self.update.offered_bytes();
+        let size = if bytes == 0 { String::new() } else { format!(" · {:.0} MB", (bytes as f64 / 1_048_576.0).max(1.0)) };
+        let text = format!("Lumen TV {version} is available{size}");
+        if self.menu.is_none() && self.osk.is_none() && self.pin.is_none() {
+            let install = if crate::platform::installs_here() { "Update now" } else { "What's new" };
+            self.open_menu(
+                &text,
+                vec![
+                    (install.into(), crate::nav::MenuAct::InstallUpdate),
+                    ("Later".into(), crate::nav::MenuAct::Close),
+                    ("Skip this version".into(), crate::nav::MenuAct::SkipUpdate(version)),
+                ],
+            );
+            // Start on Later, and ignore OK briefly: a press meant for the screen behind must not
+            // start an update.
+            if let Some(m) = self.menu.as_mut() {
+                m.idx = 1;
+                m.armed_at = t + 0.6;
+            }
+        } else {
+            self.toasts.push(Toast { text: format!("{text} · Settings > General to update"), until: t + 10.0, action: None });
+        }
     }
 
     /// Advance the launch splash. It covers the window until the first playlist update
@@ -2019,7 +2150,7 @@ impl eframe::App for App {
         if self.osk.is_some() {
             self.osk_type(raw);
         }
-        let mode = if self.osk.is_some() || self.menu.is_some() || self.pin.is_some() {
+        let mode = if self.osk.is_some() || self.menu.is_some() || self.pin.is_some() || self.speed.is_some() {
             Capture::All
         } else if ctx.text_edit_focused() {
             Capture::Typing

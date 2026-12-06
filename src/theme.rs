@@ -147,6 +147,52 @@ pub const RADIUS_ROW: u8 = 10;
 pub const RADIUS_CARD: u8 = 14;
 pub const RADIUS_POSTER: u8 = 12;
 pub const SPACE_XS: f32 = 8.0;
+/// Title-safe inset (5% of the 960×540 layout). Many TVs crop the outer edge, so hints, toasts
+/// and the clock stay inside this.
+pub const SAFE_X: f32 = 48.0;
+pub const SAFE_Y: f32 = 27.0;
+/// Smallest text size at Medium, read from a sofa about 3 m from the screen.
+pub const MIN_TEXT: f32 = 13.0;
+/// The type scale (points at the 960×540 layout): caption, body, label, title, headline,
+/// display, and the big number of the connection test.
+pub const TYPE_SCALE: [f32; 7] = [13.0, 15.0, 17.0, 20.0, 26.0, 34.0, 44.0];
+/// Steps from here up are set in Roboto Medium.
+pub const MEDIUM_FROM: f32 = 17.0;
+
+/// The scale step nearest to `size` (never below `MIN_TEXT`).
+pub fn snap(size: f32) -> f32 {
+    let size = size.max(MIN_TEXT);
+    // Halfway between two steps rounds up: larger is easier to read.
+    TYPE_SCALE.iter().rev().copied().min_by(|a, b| (a - size).abs().total_cmp(&(b - size).abs())).unwrap_or(size)
+}
+
+pub fn medium() -> FontFamily {
+    FontFamily::Name("medium".into())
+}
+
+pub fn bold() -> FontFamily {
+    FontFamily::Name("bold".into())
+}
+
+/// Bundle Roboto (Android TV's own typeface; Apache 2.0, see assets/fonts/LICENSE-Roboto.txt)
+/// in three weights. Its figures are all one width, so times and numbers line up.
+pub fn install_fonts(ctx: &egui::Context) {
+    use std::sync::Arc;
+    let mut f = egui::FontDefinitions::default();
+    let fallbacks: Vec<String> = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for (name, bytes) in [
+        ("roboto", &include_bytes!("../assets/fonts/Roboto-Regular.ttf")[..]),
+        ("roboto-medium", &include_bytes!("../assets/fonts/Roboto-Medium.ttf")[..]),
+        ("roboto-bold", &include_bytes!("../assets/fonts/Roboto-Bold.ttf")[..]),
+    ] {
+        f.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
+    }
+    let with = |first: &str| std::iter::once(first.to_string()).chain(fallbacks.iter().cloned()).collect::<Vec<_>>();
+    f.families.insert(FontFamily::Proportional, with("roboto"));
+    f.families.insert(medium(), with("roboto-medium"));
+    f.families.insert(bold(), with("roboto-bold"));
+    ctx.set_fonts(f);
+}
 pub const SPACE_SM: f32 = 12.0;
 pub const SPACE_MD: f32 = 16.0;
 pub const SPACE_LG: f32 = 24.0;
@@ -168,7 +214,8 @@ impl Ui {
             sel_strong: alpha(p.accent, 0x60),
             text: Color32::from_rgb(236, 240, 244),
             dim: Color32::from_rgb(168, 178, 190),
-            faint: Color32::from_rgb(110, 120, 132),
+            // About 4.5:1 on the cards as well as the base, so secondary text reads from the sofa.
+            faint: Color32::from_rgb(138, 148, 160),
             line: alpha(Color32::WHITE, 18),
             scale: font_scale(font),
             level: font.min(3),
@@ -176,19 +223,28 @@ impl Ui {
         }
     }
 
+    /// Text at a step of the type scale (`TYPE_SCALE`): the size asked for snaps to the nearest
+    /// step, sizes from `MEDIUM_FROM` up use Roboto Medium, the rest Roboto Regular.
     pub fn font(&self, size: f32) -> FontId {
-        FontId::new(size * self.scale, FontFamily::Proportional)
+        let s = snap(size);
+        let family = if s >= MEDIUM_FROM { medium() } else { FontFamily::Proportional };
+        FontId::new(s * self.scale, family)
+    }
+
+    /// Roboto Medium at a scale step, for labels and buttons below `MEDIUM_FROM`.
+    pub fn font_medium(&self, size: f32) -> FontId {
+        FontId::new(snap(size) * self.scale, medium())
     }
 
     pub fn apply(&self, ctx: &egui::Context) {
         let s = self.scale;
         ctx.global_style_mut(|st| {
             st.text_styles = [
-                (TextStyle::Heading, FontId::new(22.0 * s, FontFamily::Proportional)),
-                (TextStyle::Body, FontId::new(14.0 * s, FontFamily::Proportional)),
+                (TextStyle::Heading, FontId::new(26.0 * s, medium())),
+                (TextStyle::Body, FontId::new(15.0 * s, FontFamily::Proportional)),
                 (TextStyle::Monospace, FontId::new(13.0 * s, FontFamily::Monospace)),
-                (TextStyle::Button, FontId::new(14.0 * s, FontFamily::Proportional)),
-                (TextStyle::Small, FontId::new(11.5 * s, FontFamily::Proportional)),
+                (TextStyle::Button, FontId::new(15.0 * s, medium())),
+                (TextStyle::Small, FontId::new(MIN_TEXT * s, FontFamily::Proportional)),
             ]
             .into();
             st.spacing.item_spacing = egui::vec2(SPACE_XS, SPACE_XS);
@@ -283,5 +339,18 @@ mod tests {
         }
         let between = eframe::egui::pos2(sw + gap / 2.0, sh / 2.0);
         assert_eq!(theme_at(between, n, origin, cols, sw, sh, gap), None);
+    }
+
+    #[test]
+    fn sizes_snap_to_the_scale() {
+        assert_eq!(super::snap(10.5), 13.0);
+        assert_eq!(super::snap(14.0), 15.0);
+        assert_eq!(super::snap(13.5), 13.0);
+        assert_eq!(super::snap(14.5), 15.0);
+        assert_eq!(super::snap(16.0), 17.0);
+        assert_eq!(super::snap(18.0), 17.0);
+        assert_eq!(super::snap(22.0), 20.0);
+        assert_eq!(super::snap(24.0), 26.0);
+        assert_eq!(super::snap(44.0), 44.0);
     }
 }

@@ -1,5 +1,81 @@
 # Changelog
 
+## 2.0
+
+Everything from 1.8 and 1.9 (never released on their own) plus a redesign for the sofa. Details are under 2.0, 1.9 and 1.8 below.
+
+### Upgrade note
+
+- Favourites, history, blocks, reminders and saved places move to a new channel key the first time 2.0 starts. Going back to 1.7 afterwards loses them.
+
+### Highlights
+
+- Stream info while watching (Hold OK → Stream info) and a connection test (Settings → Player).
+- Live channels that drop reconnect by themselves, up to six tries.
+- The TV guide and playlists keep their last good copy when an update fails.
+- Update check at start-up, with release notes and Skip this version.
+- A clearer look: Roboto type on a fixed scale, keycap hints, one focus style, a calmer guide and player banner.
+- Damaged saves are recovered from the previous copy; posters use less memory.
+
+### Design
+
+- Roboto (Regular, Medium, Bold) is bundled, and every size snaps to one scale (13, 15, 17, 20, 26, 34, 44 pt). Nothing is smaller than 13 pt.
+- Only the row the remote is on is filled. The current group or settings tab keeps just its bar while you are elsewhere, and the main button of a screen fills only when it has focus.
+- Remote hints are drawn as keycaps everywhere (player, error cards, sound sync, speed test, Settings → General).
+- TV guide: the time buttons read ‹ Earlier · Now · Later › · Next day ›, left to right. The now line runs under programme titles instead of through them; what is on now has a progress strip instead of a blue fill.
+- Player banner: a taller, softer fade, larger channel and programme names, start and end times under the progress bar, and the clock in the top-right corner.
+- Continue watching cards are larger, generated posters use calmer colours, and the bell in Up next appears only on a set reminder or the row you are on.
+- Reset buttons in Settings → General need a second press.
+
+### Added
+
+- Stream info while watching: Hold OK → Stream info moves between Off, Compact and Detailed. Compact is one line in the top-right corner (quality, codec, bitrate, buffer). Detailed adds the audio format, a minute of bitrate, the buffer as a bar, dropped frames and whether the TV's hardware decoder is in use, with Smooth / Struggling / Buffering in words. It never takes focus, so Up / Down still change channel; Back turns it off. The setting is remembered.
+- Settings → Player → Test connection: downloads from speed.cloudflare.com for 10 seconds, then checks how fast your TV provider answers. The result says what it means ("Good for HD: HD plays smoothly. 4K may pause to buffer.") and what to try. Nothing about you or your playlists is sent.
+
+### Fixed
+
+- The "1 of 14" place in a list no longer covers the first row's time; it sits above the list.
+- Times inside guide cells are no smaller than the rest of the text.
+- A TV guide that fails to download keeps its programmes from the last update instead of emptying the guide for those channels until the next successful update.
+- A playlist that fails to update still has the guide named inside it (`url-tvg`) refreshed.
+
+## 1.9 (included in 2.0)
+
+### Upgrade note
+
+- Favourites, history, blocks, reminders and saved places are moved to a new channel key the first time 1.9 starts (and when a backup is restored). Going back to 1.8 afterwards loses them.
+
+### Added
+
+- A live channel that drops is opened again after 1, 2, 4 and 8 seconds (six tries), with "Reconnecting to … (try 2 of 6)" on screen, before the error card appears. Films and catch-up are not retried.
+
+### Fixed
+
+- A playlist that fails to update keeps its channels from the last update, with a message, instead of vanishing until the next update.
+- A playlist load replaced by a newer one (a playlist added from the phone, Restore, a setting changed mid-load) can no longer overwrite the newer result.
+- Favourites, history and blocks survive a changed Xtream password or server address, and links whose token changes on every update.
+- Playback keeps going under the Assistant / voice overlay, the quick settings panel and the install prompt. It still stops when the app leaves the screen, and closing a picture-in-picture window now stops it too.
+
+### Changed
+
+- Easier to read from the sofa: no text below 12.5 pt, lighter secondary text, player hints at 14 pt, and hints, notices and the clock kept inside the title-safe area that some TVs crop.
+- Notices are larger (15 pt, up to three lines) and stay longer when they are long, so errors are read in full.
+- Plainer wording: "Reminder set", "Recording stopped", "Recording cancelled".
+
+## 1.8 (included in 2.0)
+
+### Added
+
+- The app checks for an update in the background when it starts, at most once a day (Settings → General → Check when Lumen TV starts). A newer version gets a pop-up with its size and Update now, Later and Skip this version. Focus starts on Later and OK is ignored for a moment, so a press meant for the screen behind cannot start an update. Settings → General shows the release notes under What's new.
+- CI runs the tests and compiles the TV build for both ARM kinds on every pull request. `android/publish.sh` refuses to publish with uncommitted changes or failing tests, and uses this changelog for the release notes.
+
+### Fixed
+
+- Posters and logos no longer pile up in graphics memory while browsing a large library. Past 32 MB (TVs under 3 GB of memory) or 96 MB, the ones not seen for longest are let go and reloaded from the disk cache when needed.
+- A damaged save file is no longer silently replaced by an empty one. The previous good copy (`state.json.prev`) is restored, the damaged file is kept as `state.json.bad-<time>`, and the app says so after it starts. A file that cannot be opened is left alone and nothing is saved over it.
+- Saved settings from an older or newer version load instead of counting as damaged: missing fields take defaults.
+- Saves are flushed to storage before they replace the old file.
+
 ## 1.7
 
 ### Upgrade note

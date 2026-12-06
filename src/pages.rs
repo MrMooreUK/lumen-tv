@@ -387,7 +387,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(nav.shrink(10.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, n) in SETTINGS_TABS.iter().enumerate() {
-                let (resp, r) = widgets::row(ui, row_h, self.settings_tab == i, &t);
+                let (resp, r) = widgets::row_mark(ui, row_h, widgets::Mark::of(self.settings_tab == i, self.nav.zone == Zone::Tabs), &t);
                 let g = widgets::fit(ui.painter(), n, t.font(13.5), t.text, r.width() - 20.0);
                 ui.painter().galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, t.text);
                 if ring && self.settings_tab == i {
@@ -400,8 +400,8 @@ impl App {
             }
             if ui.available_height() > 90.0 {
                 ui.add_space(16.0);
-                ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.faint).size(11.0));
-                ui.label(RichText::new("No TV channels are included — add the playlist from your IPTV provider.").color(t.faint).size(11.0));
+                ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.faint).size(13.0));
+                ui.label(RichText::new("No TV channels are included — add the playlist from your IPTV provider.").color(t.faint).size(13.0));
             }
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(if compact { 16.0 } else { 24.0 }, 18.0))), |ui| {
@@ -409,11 +409,6 @@ impl App {
                 ui.heading(SETTINGS_TABS[self.settings_tab]);
                 ui.add_space(10.0);
                 self.page_seed(ui);
-                {
-                    let hint = if self.nav.zone == Zone::Page { "Press Back to return to the list" } else { "Press OK or Right to change these settings" };
-                    ui.label(RichText::new(hint).color(t.faint).size(12.0));
-                    ui.add_space(6.0);
-                }
                 match self.settings_tab {
                     0 => self.set_playlists(ui),
                     1 => self.set_guide(ui),
@@ -464,7 +459,7 @@ impl App {
                     ui.add_space(2.0);
                     ui.label(RichText::new("Scan with your phone's camera, type the playlist details there and tap “Add to TV”. No remote typing needed.").color(t.dim));
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("Or open {url} on a phone or computer on the same Wi-Fi.")).color(t.faint).size(12.5));
+                    ui.label(RichText::new(format!("Or open {url} on a phone or computer on the same Wi-Fi.")).color(t.faint).size(13.0));
                 });
             });
         });
@@ -524,16 +519,16 @@ impl App {
                         }
                     });
                 });
-                ui.label(RichText::new(&pl.location).color(t.dim).size(12.0));
+                ui.label(RichText::new(&pl.location).color(t.dim).size(13.0));
                 if pl.kind == SourceKind::Stalker && !pl.username.is_empty() {
-                    ui.label(RichText::new(format!("MAC {}", pl.username)).color(t.faint).size(12.0));
+                    ui.label(RichText::new(format!("MAC {}", pl.username)).color(t.faint).size(13.0));
                 }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("TV guide:").color(t.faint).size(12.0));
+                    ui.label(RichText::new("TV guide:").color(t.faint).size(13.0));
                     let n = pl.epg_urls().len();
-                    ui.label(RichText::new(if n == 0 { "from playlist header (if any)".to_string() } else { format!("{} source(s)", n) }).color(t.faint).size(12.0));
+                    ui.label(RichText::new(if n == 0 { "from playlist header (if any)".to_string() } else { format!("{} source(s)", n) }).color(t.faint).size(13.0));
                     ui.add_space(16.0);
-                    ui.label(RichText::new("Catch-up type:").color(t.faint).size(12.0));
+                    ui.label(RichText::new("Catch-up type:").color(t.faint).size(13.0));
                     let cur = CATCHUP_TYPES.iter().position(|x| x.0 == pl.catchup).unwrap_or(0);
                     let names: Vec<&str> = CATCHUP_TYPES.iter().map(|x| x.1).collect();
                     if let Some(i) = choice(ui, ("cu", pl.id), "Catch-up type", cur, &names) {
@@ -659,14 +654,14 @@ impl App {
             section_label(ui, &t, &pl.name);
             for (ei, u) in pl.epg.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(u).color(t.dim).size(12.5));
+                    ui.label(RichText::new(u).color(t.dim).size(13.0));
                     if ui.small_button("Remove").clicked() {
                         rm = Some((pi, ei));
                     }
                 });
             }
             if pl.kind == SourceKind::Xtream {
-                ui.label(RichText::new("+ provider guide (xmltv.php)").color(t.faint).size(12.0));
+                ui.label(RichText::new("+ provider guide (xmltv.php)").color(t.faint).size(13.0));
             }
             ui.add_space(6.0);
         }
@@ -878,6 +873,13 @@ impl App {
                 crate::video::restart();
             }
         }
+        ui.add_space(16.0);
+        section_label(ui, &t, "Connection");
+        ui.label(RichText::new("Checks your internet speed and how fast your TV provider answers. About 10 seconds.").color(t.dim).size(13.0));
+        ui.add_space(6.0);
+        if soft_button(ui, &t, "Test connection").clicked() {
+            self.open_speed_test();
+        }
         if let Some(k) = ask {
             self.open_osk(k);
         }
@@ -1040,39 +1042,56 @@ impl App {
             ui.end_row();
         });
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if soft_button(ui, &t, "Clear recent channels").clicked() {
-                self.s.history.clear();
-                self.version += 1;
-                self.dirty = true;
-                self.toast("History cleared", now);
-            }
-            if soft_button(ui, &t, "Reset watch time").clicked() {
-                self.s.watch_seconds.clear();
-                self.version += 1;
-                self.dirty = true;
-                self.toast("Watch time reset", now);
-            }
-            if soft_button(ui, &t, "Clear continue watching").clicked() {
-                self.s.progress.clear();
-                self.dirty = true;
-                self.toast("Continue watching cleared", now);
-            }
-            if soft_button(ui, &t, "Clear watched").clicked() {
-                self.s.watched.clear();
-                self.dirty = true;
-                self.toast("Watched marks cleared", now);
-            }
-            if soft_button(ui, &t, "Clear sound sync").clicked() {
-                self.s.sync.clear();
-                self.dirty = true;
-                self.push_audio_prefs();
-                self.toast("Sound sync cleared", now);
+        // Resets erase things that can't be got back: each needs a second press within 4 s.
+        const RESETS: [(&str, &str); 5] = [
+            ("Clear recent channels", "History cleared"),
+            ("Reset watch time", "Watch time reset"),
+            ("Clear continue watching", "Continue watching cleared"),
+            ("Clear watched", "Watched marks cleared"),
+            ("Clear sound sync", "Sound sync cleared"),
+        ];
+        section_label(ui, &t, "Reset");
+        if self.reset_armed.is_some_and(|(_, until)| now > until) {
+            self.reset_armed = None;
+        }
+        let mut done = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, _)) in RESETS.iter().enumerate() {
+                let armed = self.reset_armed.is_some_and(|(k, _)| k == i);
+                let text = if armed { "Press again to clear" } else { label };
+                if soft_button(ui, &t, text).clicked() {
+                    if armed {
+                        done = Some(i);
+                    } else {
+                        self.reset_armed = Some((i, now + 4.0));
+                    }
+                }
             }
         });
+        if let Some(i) = done {
+            self.reset_armed = None;
+            match i {
+                0 => {
+                    self.s.history.clear();
+                    self.version += 1;
+                }
+                1 => {
+                    self.s.watch_seconds.clear();
+                    self.version += 1;
+                }
+                2 => self.s.progress.clear(),
+                3 => self.s.watched.clear(),
+                _ => {
+                    self.s.sync.clear();
+                    self.push_audio_prefs();
+                }
+            }
+            self.dirty = true;
+            self.toast(RESETS[i].1, now);
+        }
         ui.add_space(16.0);
         section_label(ui, &t, "Backup");
-        ui.label(RichText::new(format!("Your data is stored in {}", crate::store::dir().display())).color(t.faint).size(12.0));
+        ui.label(RichText::new(format!("Your data is stored in {}", crate::store::dir().display())).color(t.faint).size(13.0));
         ui.horizontal(|ui| {
             if soft_button(ui, &t, "Backup data").clicked() {
                 let dest = crate::platform::backup_file();
@@ -1085,7 +1104,8 @@ impl App {
                 let src = crate::platform::backup_file();
                 match std::fs::read(&src).ok().and_then(|b| serde_json::from_slice::<crate::store::Saved>(&b).ok()) {
                     Some(s) => {
-                        self.s = s;
+                        // A backup from an older version still uses the old channel keys.
+                        self.s = crate::store::migrate(s);
                         self.sync_sets();
                         self.dirty = true;
                         let ctx = ui.ctx().clone();
@@ -1105,10 +1125,8 @@ impl App {
             ("Back", "Go back one step"),
             ("Hold Back", "Leave the app"),
         ] {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(k).monospace().color(t.p.accent_light));
-                ui.label(RichText::new(d).color(t.dim));
-            });
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(520.0), 30.0), Sense::hover());
+            widgets::hints(ui.painter(), pos2(r.left(), r.center().y), egui::Align::Min, &format!("{k}  {d}"), &t);
         }
         let _ = Rect::NOTHING;
     }
@@ -1118,7 +1136,11 @@ impl App {
         let t = self.t;
         section_label(ui, &t, "Updates");
         ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.text));
-        ui.label(RichText::new("Downloads the latest version from this project's GitHub releases.").color(t.faint).size(12.0));
+        ui.label(RichText::new("Downloads the latest version from this project's GitHub releases.").color(t.faint).size(13.0));
+        ui.add_space(6.0);
+        if ui.checkbox(&mut self.s.settings.check_updates_on_start, "Check when Lumen TV starts (once a day)").changed() {
+            self.dirty = true;
+        }
         ui.add_space(8.0);
         let status = self.update.status.clone();
         match status {
@@ -1132,22 +1154,28 @@ impl App {
                     self.update.check(ui.ctx());
                 }
             }
-            crate::updater::Status::Available { version, bytes, .. } => {
+            crate::updater::Status::Available { version, bytes, notes, .. } => {
                 let size = if bytes == 0 { String::new() } else { format!(" ({:.1} MB)", bytes as f64 / 1_048_576.0) };
                 ui.label(RichText::new(format!("Version {version} is available{size}.")).color(t.p.accent_light));
+                if !notes.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("What's new").color(t.text).strong().size(13.0));
+                    ui.label(RichText::new(notes).color(t.dim).size(13.0));
+                    ui.add_space(6.0);
+                }
                 if crate::platform::installs_here() {
                     if accent_button(ui, &t, "Download and install").clicked() {
                         self.update.download(ui.ctx());
                     }
                 } else {
-                    ui.label(RichText::new("On the TV, Download and install saves it and Android asks you to confirm.").color(t.dim).size(12.0));
+                    ui.label(RichText::new("On the TV, Download and install saves it and Android asks you to confirm.").color(t.dim).size(13.0));
                 }
             }
             crate::updater::Status::Downloading { got, total, .. } => {
                 let frac = if total == 0 { 0.0 } else { (got as f32 / total as f32).clamp(0.0, 1.0) };
                 let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(360.0), 6.0), Sense::hover());
                 widgets::progress(ui.painter(), bar, frac, &t);
-                ui.label(RichText::new(format!("Downloading {:.1} MB / {:.1} MB", got as f64 / 1_048_576.0, total as f64 / 1_048_576.0)).color(t.dim).size(12.0));
+                ui.label(RichText::new(format!("Downloading {:.1} MB / {:.1} MB", got as f64 / 1_048_576.0, total as f64 / 1_048_576.0)).color(t.dim).size(13.0));
                 ui.ctx().request_repaint();
             }
             crate::updater::Status::Installing => {

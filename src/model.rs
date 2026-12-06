@@ -331,6 +331,33 @@ pub struct Library {
 }
 
 impl Library {
+    /// After a guide failed to download: give each channel that has no programmes now the
+    /// programmes it had in `old` (the library on screen until this update). The old schedules
+    /// are moved, not copied; `old` is about to be dropped. Returns how many channels got one.
+    pub fn carry_guides(&mut self, old: &mut Library) -> usize {
+        let mut moved: HashMap<usize, usize> = HashMap::new();
+        let mut n = 0;
+        for c in self.channels.iter_mut().filter(|c| c.sched.is_none()) {
+            let Some(oi) = old.by_key.get(&c.key).and_then(|&i| old.channels.get(i)).and_then(|o| o.sched) else { continue };
+            let si = match moved.get(&oi) {
+                Some(&si) => si,
+                None => {
+                    let Some(progs) = old.schedules.get_mut(oi).map(std::mem::take) else { continue };
+                    if progs.is_empty() {
+                        continue;
+                    }
+                    self.schedules.push(progs);
+                    let si = self.schedules.len() - 1;
+                    moved.insert(oi, si);
+                    si
+                }
+            };
+            c.sched = Some(si);
+            n += 1;
+        }
+        n
+    }
+
     pub fn schedule(&self, ch: usize) -> &[Program] {
         match self.channels.get(ch).and_then(|c| c.sched) {
             Some(i) => &self.schedules[i],
@@ -521,6 +548,25 @@ mod tests {
         assert_eq!(best_episode_title("North S01E02", "North", "The Door"), "The Door");
         assert!(!episode_title_known("Episode 2"));
         assert!(episode_title_known("The Door"));
+    }
+
+
+    #[test]
+    fn a_failed_guide_keeps_the_old_programmes() {
+        let base = crate::m3u::parse("#EXTM3U\n#EXTINF:-1,X\nhttp://h/x.ts\n", 1, 0).channels.remove(0);
+        let ch = |key: &str, sched: Option<usize>| Channel { key: key.into(), sched, ..base.clone() };
+        let prog = |t: &str| Program { start: 0, stop: 1, title: t.into(), desc: String::new(), category: String::new(), icon: None };
+        let mut old = Library { channels: vec![ch("a", Some(0)), ch("b", Some(1)), ch("c", Some(0))], schedules: vec![vec![prog("A")], vec![prog("B")]], ..Default::default() };
+        old.finish();
+        // New load: "b" got a fresh guide, "a" and "c" (same guide id) lost theirs, "d" never had one.
+        let mut new = Library { channels: vec![ch("a", None), ch("b", Some(0)), ch("c", None), ch("d", None)], schedules: vec![vec![prog("B2")]], ..Default::default() };
+        new.finish();
+        assert_eq!(new.carry_guides(&mut old), 2);
+        assert_eq!(new.schedule(0)[0].title, "A");
+        assert_eq!(new.schedule(1)[0].title, "B2");
+        assert_eq!(new.channels[0].sched, new.channels[2].sched);
+        assert!(new.channels[3].sched.is_none());
+        assert_eq!(new.schedules.len(), 2);
     }
 }
 

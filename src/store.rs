@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub enum SourceKind {
+    #[default]
     M3u,
     Xtream,
     /// MAG / Ministra portal. `location` is the portal address, `username` is the MAC.
@@ -38,7 +39,10 @@ pub fn xtream_epg_from_playlist(url: &str) -> Option<String> {
     Some(cut.replacen("get.php?", "xmltv.php?", 1))
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+// Every saved type fills missing fields with defaults, so a file written by an older or newer
+// version still loads instead of counting as damaged.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PlaylistSource {
     pub id: u64,
     pub name: String,
@@ -78,7 +82,8 @@ impl PlaylistSource {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Reminder {
     pub channel_key: String,
     pub channel_name: String,
@@ -88,16 +93,20 @@ pub struct Reminder {
     pub fired: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub enum RecState {
     Scheduled,
     Recording,
     Done,
     Failed(String),
+    /// Also what a state from a newer version reads as.
+    #[default]
+    #[serde(other)]
     Cancelled,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Recording {
     pub id: u64,
     pub channel_key: String,
@@ -130,6 +139,14 @@ pub struct Settings {
     pub user_agent: String,
     pub update_on_start: bool,
     pub remind_before_min: i64,
+    /// A release the user chose to skip at the launch pop-up. Settings → General still offers it.
+    pub skipped_update: String,
+    /// Look for a new version in the background when the app starts (at most once a day).
+    pub check_updates_on_start: bool,
+    /// Stream info while watching: 0 off, 1 compact, 2 detailed (`stream_info::MODES`).
+    pub stream_info: u8,
+    /// When the last launch check got an answer from GitHub, unix seconds.
+    pub last_update_check: i64,
     pub rec_before_min: i64,
     pub rec_after_min: i64,
     pub recordings_dir: String,
@@ -182,7 +199,8 @@ pub const SYNC_LIMIT_MS: i64 = 2_000;
 const SYNC_KEEP: usize = 200;
 
 /// One stream's saved sound sync. `ms` is absolute: 0 is kept, because the default may not be 0.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct StreamSync {
     pub key: String,
     pub ms: i64,
@@ -278,6 +296,10 @@ impl Default for Settings {
             user_agent: String::new(),
             update_on_start: true,
             remind_before_min: 2,
+            skipped_update: String::new(),
+            check_updates_on_start: true,
+            stream_info: 0,
+            last_update_check: 0,
             rec_before_min: 0,
             rec_after_min: 0,
             recordings_dir: crate::platform::recordings_dir().to_string_lossy().into_owned(),
@@ -300,7 +322,8 @@ impl Default for Settings {
 
 /// A film or episode left in the middle. Live TV is never stored here (it has no length).
 /// `key` is the channel key, or the stream address for catch-up and recordings.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct WatchProgress {
     pub key: String,
     pub title: String,
@@ -354,22 +377,136 @@ pub fn dir() -> PathBuf {
 }
 
 
-pub fn load() -> Saved {
-    std::fs::read(dir().join("state.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// The saved state, plus a message when it could not be read as it was.
+///
+/// `save` keeps the previous good copy as `state.json.prev`, so a damaged or missing
+/// `state.json` falls back to it. A file that does not parse is moved aside to
+/// `state.json.bad-<unix time>` (never overwritten). A file that exists but cannot be opened
+/// (a storage error, not damage) is left alone, and saving is switched off for this run so it
+/// is not replaced by an empty state.
+pub fn load() -> (Saved, Option<String>) {
+    load_from(&dir())
+}
+
+static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+enum Read {
+    Ok(Saved),
+    Missing,
+    Damaged,
+    Unreadable(String),
+}
+
+fn read(path: &std::path::Path) -> Read {
+    let mut last = String::new();
+    // A storage error at boot can be brief: try three times.
+    for attempt in 0..3 {
+        match std::fs::read(path) {
+            Ok(b) => return serde_json::from_slice(&b).map_or(Read::Damaged, Read::Ok),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
+            Err(e) => last = e.to_string(),
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+    Read::Unreadable(last)
+}
+
+/// Move channel keys saved by older versions to today's form (`m3u::channel_key`).
+pub fn migrate(mut s: Saved) -> Saved {
+    use crate::m3u::migrate_key as m;
+    fn list(v: &mut Vec<String>) {
+        let mut seen = std::collections::HashSet::new();
+        *v = std::mem::take(v).into_iter().map(|k| crate::m3u::migrate_key(&k)).filter(|k| seen.insert(k.clone())).collect();
+    }
+    for v in [&mut s.favorites, &mut s.history, &mut s.hidden, &mut s.blocked, &mut s.my_list, &mut s.watch_later, &mut s.watched] {
+        list(v);
+    }
+    for (k, _) in s.watch_seconds.iter_mut() {
+        *k = m(k);
+    }
+    for r in s.reminders.iter_mut() {
+        r.channel_key = m(&r.channel_key);
+    }
+    for r in s.recordings.iter_mut() {
+        r.channel_key = m(&r.channel_key);
+    }
+    for p in s.progress.iter_mut() {
+        p.key = m(&p.key);
+    }
+    for x in s.sync.iter_mut() {
+        x.key = m(&x.key);
+    }
+    s.last_channel = s.last_channel.map(|k| m(&k));
+    s
+}
+
+fn load_from(d: &std::path::Path) -> (Saved, Option<String>) {
+    let (s, msg) = load_raw(d);
+    (migrate(s), msg)
+}
+
+fn load_raw(d: &std::path::Path) -> (Saved, Option<String>) {
+    let main = d.join("state.json");
+    let prev = d.join("state.json.prev");
+    let damaged = match read(&main) {
+        Read::Ok(s) => return (s, None),
+        Read::Unreadable(e) => {
+            SAVE_BLOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
+            return (
+                Saved::default(),
+                Some(format!("Saved playlists and settings could not be opened ({e}). They are left as they are, and changes are not saved until Lumen TV is restarted.")),
+            );
+        }
+        Read::Missing => false,
+        Read::Damaged => true,
+    };
+    let aside = if damaged {
+        let bad = d.join(format!("state.json.bad-{}", chrono::Utc::now().timestamp()));
+        std::fs::rename(&main, &bad).ok().and_then(|_| bad.file_name().map(|n| n.to_string_lossy().into_owned()))
+    } else {
+        None
+    };
+    match read(&prev) {
+        Read::Ok(s) => {
+            let msg = damaged.then(|| "Saved settings were damaged. The previous saved copy was restored; recent changes may be missing.".to_string());
+            (s, msg)
+        }
+        _ if !damaged => (Saved::default(), None),
+        _ => {
+            let kept = aside.map(|n| format!(" The old file is kept as {n}.")).unwrap_or_default();
+            (Saved::default(), Some(format!("Saved playlists and settings were damaged. Starting fresh.{kept}")))
+        }
+    }
 }
 
 pub fn save(s: &Saved) {
-    let d = dir();
-    let _ = std::fs::create_dir_all(&d);
-    if let Ok(b) = serde_json::to_vec_pretty(s) {
-        let tmp = d.join("state.json.tmp");
-        if std::fs::write(&tmp, b).is_ok() {
-            let _ = std::fs::rename(tmp, d.join("state.json"));
-        }
+    save_to(&dir(), s)
+}
+
+fn save_to(d: &std::path::Path, s: &Saved) {
+    use std::io::Write;
+    if SAVE_BLOCKED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
     }
+    let _ = std::fs::create_dir_all(d);
+    let Ok(b) = serde_json::to_vec(s) else { return };
+    let tmp = d.join("state.json.tmp");
+    let main = d.join("state.json");
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(&b)?;
+        f.sync_all()
+    });
+    if written.is_err() {
+        return;
+    }
+    // Keep the last good copy, then put the new one in place. A crash between the two renames
+    // leaves no state.json, and `load` falls back to state.json.prev.
+    if main.exists() {
+        let _ = std::fs::rename(&main, d.join("state.json.prev"));
+    }
+    let _ = std::fs::rename(tmp, main);
 }
 
 #[cfg(test)]
@@ -456,5 +593,47 @@ mod tests {
         let s: super::Saved = serde_json::from_str(r#"{"settings":{"audio_offset_ms":50}}"#).unwrap();
         assert!(s.sync.is_empty());
         assert_eq!(s.settings.audio_offset_ms, 50);
+    }
+
+    #[test]
+    fn damaged_state_falls_back_to_the_previous_copy_and_is_kept() {
+        let d = std::env::temp_dir().join(format!("lumen-store-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // Missing: defaults, no message.
+        let (_, msg) = super::load_from(&d);
+        assert!(msg.is_none());
+        // Two saves: the first becomes state.json.prev.
+        let mut s = super::Saved::default();
+        s.favorites = vec!["one".into()];
+        super::save_to(&d, &s);
+        s.favorites = vec!["two".into()];
+        super::save_to(&d, &s);
+        assert_eq!(super::load_from(&d).0.favorites, vec!["two".to_string()]);
+        // Damaged: the previous copy is restored and the damaged bytes are kept aside.
+        std::fs::write(d.join("state.json"), b"{\"playlists\": [ truncated").unwrap();
+        let (got, msg) = super::load_from(&d);
+        assert_eq!(got.favorites, vec!["one".to_string()]);
+        assert!(msg.unwrap().contains("previous saved copy"));
+        let bad: Vec<_> = std::fs::read_dir(&d).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("state.json.bad-")).collect();
+        assert_eq!(bad.len(), 1);
+        // Damaged with no previous copy: fresh start with a message naming the kept file.
+        std::fs::remove_file(d.join("state.json.prev")).unwrap();
+        std::fs::write(d.join("state.json"), b"nope").unwrap();
+        let (got, msg) = super::load_from(&d);
+        assert!(got.favorites.is_empty());
+        assert!(msg.unwrap().contains("state.json.bad-"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn older_or_newer_files_still_load() {
+        // A playlist missing fields, a recording in a state this version does not know.
+        let j = r#"{"playlists":[{"id":3,"name":"P","location":"http://x"}],
+                    "recordings":[{"id":1,"title":"T","state":"Paused"}]}"#;
+        let s: super::Saved = serde_json::from_str(j).unwrap();
+        assert_eq!(s.playlists[0].name, "P");
+        assert_eq!(s.playlists[0].kind, super::SourceKind::M3u);
+        assert_eq!(s.recordings[0].state, super::RecState::Cancelled);
     }
 }

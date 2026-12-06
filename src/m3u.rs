@@ -75,6 +75,7 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
     let mut grp: Option<String> = None;
     let mut ua: Option<String> = None;
     let mut n = start_number;
+    let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -152,14 +153,71 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
                     n = n.max(c.number);
                 }
             }
-            // The stream link identifies a channel (repeats are removed in loader::dedupe).
-            c.key = format!("{}|{}", playlist, c.url);
+            // The stream link identifies a channel (repeats are removed in loader::dedupe), minus
+            // the parts that change by themselves. Two links that only differ there keep their
+            // full link as the key so they stay apart.
+            c.key = channel_key(playlist, &c.url);
+            if !keys.insert(c.key.clone()) {
+                c.key = format!("{}|{}", playlist, c.url);
+            }
             grp = None;
             ua = None;
             out.channels.push(c);
         }
     }
     out
+}
+
+/// Query parameters that rotate or carry the login. Left out of a channel's key so favourites,
+/// history and blocks survive a new token or a changed password.
+const VOLATILE_PARAMS: [&str; 14] =
+    ["token", "auth", "auth_token", "access_token", "wmsauthsign", "signature", "sig", "expires", "hdnts", "hdntl", "md5", "username", "password", "pass"];
+
+/// The saved identity of a playlist channel: `<playlist>|<stable link>`.
+///
+/// - Xtream Codes links (`…/live/USER/PASS/123.ts`, also `movie/` and `series/`) become
+///   `xt:live/123`, so a new password or server address keeps the same key.
+/// - Other links drop `VOLATILE_PARAMS` from the query and any `|Header=…` suffix.
+pub fn channel_key(playlist: u64, url: &str) -> String {
+    format!("{}|{}", playlist, stable_link(url))
+}
+
+fn stable_link(url: &str) -> String {
+    let url = url.split('|').next().unwrap_or(url).trim();
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    let path = base.split("://").nth(1).and_then(|r| r.split_once('/')).map_or("", |(_, p)| p);
+    let segs: Vec<&str> = path.split('/').collect();
+    if segs.len() >= 4 {
+        let n = segs.len();
+        let kind = segs[n - 4];
+        let id = segs[n - 1].split('.').next().unwrap_or("");
+        if matches!(kind, "live" | "movie" | "series") && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+            return format!("xt:{kind}/{id}");
+        }
+    }
+    let Some(q) = query else { return base.to_string() };
+    let kept: Vec<&str> = q
+        .split('&')
+        .filter(|kv| {
+            let k = kv.split('=').next().unwrap_or("").to_ascii_lowercase();
+            !k.is_empty() && !VOLATILE_PARAMS.contains(&k.as_str())
+        })
+        .collect();
+    if kept.is_empty() { base.to_string() } else { format!("{base}?{}", kept.join("&")) }
+}
+
+/// A key saved by an older version (`<playlist>|<full link>`) in today's form. Anything that is
+/// not a playlist key (Stalker keys, stream links saved as progress keys) comes back unchanged.
+pub fn migrate_key(key: &str) -> String {
+    match key.split_once('|') {
+        Some((pl, url)) if !pl.is_empty() && pl.bytes().all(|b| b.is_ascii_digit()) && url.contains("://") => {
+            format!("{pl}|{}", stable_link(url))
+        }
+        _ => key.to_string(),
+    }
 }
 
 /// Catch-up URL for a past programme (MECHANICS.md: estimated rules, standard IPTV templates).
@@ -257,5 +315,26 @@ mod tests {
         assert_eq!(u, "http://s:80/timeshift/u/p/60/2023-11-14:22-13/42.ts");
         c.catchup.as_mut().unwrap().mode = "default".into();
         assert!(super::catchup_url(&c, 1, 2, 3).unwrap().ends_with("?utc=1&lutc=3"));
+    }
+
+    #[test]
+    fn keys_survive_a_new_password_or_token() {
+        use super::{channel_key, migrate_key};
+        assert_eq!(channel_key(3, "http://a:80/live/u/p/123.ts"), "3|xt:live/123");
+        assert_eq!(channel_key(3, "http://b:8080/live/u2/p2/123.m3u8"), "3|xt:live/123");
+        assert_eq!(channel_key(3, "http://a/movie/u/p/77.mkv"), "3|xt:movie/77");
+        assert_eq!(channel_key(1, "http://h/ch.m3u8?id=5&token=abc"), channel_key(1, "http://h/ch.m3u8?token=zzz&id=5"));
+        assert_eq!(channel_key(1, "http://h/ch.m3u8?id=5&token=abc"), "1|http://h/ch.m3u8?id=5");
+        assert_eq!(channel_key(1, "http://h/ch.ts|User-Agent=X"), "1|http://h/ch.ts");
+        // Different channels stay different.
+        assert_ne!(channel_key(1, "http://h/play?id=5"), channel_key(1, "http://h/play?id=6"));
+        // Old keys move to the new form; other keys are left alone.
+        assert_eq!(migrate_key("3|http://a:80/live/u/p/123.ts"), "3|xt:live/123");
+        assert_eq!(migrate_key("3|xt:live/123"), "3|xt:live/123");
+        assert_eq!(migrate_key("3:stalker:42"), "3:stalker:42");
+        assert_eq!(migrate_key("http://h/rec.ts"), "http://h/rec.ts");
+        // Two lines whose links only differ in the token keep apart.
+        let p = super::parse("#EXTM3U\n#EXTINF:-1,A\nhttp://h/x?token=1\n#EXTINF:-1,B\nhttp://h/x?token=2\n", 1, 0);
+        assert_ne!(p.channels[0].key, p.channels[1].key);
     }
 }

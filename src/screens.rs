@@ -19,7 +19,7 @@ pub const GUIDE_HALF_HOUR_W: f32 = 230.0; // estimated (guide grid code is encry
 
 /// Guide toolbar, remote order. Index 0 is the category chips. Drawn right to left so
 /// index 1 sits on the left of the cluster and Right walks toward Later.
-pub const GUIDE_TIME: [(usize, &str); 4] = [(1, "Next day"), (2, "Earlier"), (3, "Now"), (4, "Later")];
+pub const GUIDE_TIME: [(usize, &str); 4] = [(1, "‹ Earlier"), (2, "Now"), (3, "Later ›"), (4, "Next day ›")];
 
 pub fn card(p: &egui::Painter, r: Rect, t: &theme::Ui) {
     let rad = CornerRadius::same(theme::RADIUS_CARD);
@@ -27,13 +27,27 @@ pub fn card(p: &egui::Painter, r: Rect, t: &theme::Ui) {
     p.rect_stroke(r, rad, Stroke::new(1.0, t.line), StrokeKind::Inside);
 }
 
+/// The main action of a screen. At rest it is a tinted outline; it fills with the accent only
+/// while it has focus (or the pointer), so it never competes with the row the remote is on.
 pub fn accent_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
-            .fill(t.p.accent)
+    accent_button_focus(ui, t, text, false)
+}
+
+/// `accent_button` for screens whose focus is kept by the app (`focused`) rather than egui.
+pub fn accent_button_focus(ui: &mut egui::Ui, t: &theme::Ui, text: &str, focused: bool) -> egui::Response {
+    let r = ui.add(
+        egui::Button::new(RichText::new(text).color(t.p.accent_light))
+            .fill(alpha(t.p.accent, 38))
+            .stroke(Stroke::new(1.0, alpha(t.p.accent, 150)))
             .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
             .min_size(vec2(96.0, theme::CONTROL_H)),
-    )
+    );
+    if focused || r.has_focus() || r.hovered() {
+        let p = ui.painter();
+        p.rect_filled(r.rect, CornerRadius::same(theme::RADIUS_CONTROL), t.p.accent);
+        p.text(r.rect.center(), Align2::CENTER_CENTER, text, t.font_medium(15.0), Color32::WHITE);
+    }
+    r
 }
 
 pub fn soft_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Response {
@@ -154,7 +168,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (cat, name, n, ic) in &cats {
                     let sel = self.cat == *cat;
-                    let (resp, r) = widgets::row(ui, t.look.group_row_h + 2.0, sel, &t);
+                    let (resp, r) = widgets::row_mark(ui, t.look.group_row_h + 2.0, widgets::Mark::of(sel, z == Zone::Groups), &t);
                     let p = ui.painter();
                     let mut x = r.left() + 12.0;
                     if let Some(ic) = ic {
@@ -208,7 +222,7 @@ impl App {
                 for idx in range.clone() {
                     let ci = list[idx];
                     let selected = self.sel == Some(ci);
-                    let (resp, r) = widgets::row(ui, row_h, selected, &t);
+                    let (resp, r) = widgets::row_mark(ui, row_h, widgets::Mark::of(selected, z == Zone::Channels), &t);
                     if selected && self.scroll_to_sel {
                         ui.scroll_to_rect(r, None);
                         self.scroll_to_sel = false;
@@ -400,8 +414,9 @@ impl App {
                 labels.push("From start");
             }
             for (k, l) in labels.iter().enumerate() {
-                let r = if k == 0 { accent_button(ui, &t, l) } else { soft_button(ui, &t, l) };
-                if ring && az && self.nav.idx == k {
+                let here = ring && az && self.nav.idx == k;
+                let r = if k == 0 { accent_button_focus(ui, &t, l, here) } else { soft_button(ui, &t, l) };
+                if here {
                     widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
                 }
                 if r.clicked() || fire == Some((Zone::Actions, k)) {
@@ -461,7 +476,11 @@ impl App {
                 let g = widgets::fit(p, &pg.title, t.font(13.5), t.text, r.width() - 110.0);
                 p.galley(pos2(r.left() + 58.0, r.center().y - g.size().y / 2.0), g, t.text);
                 let on = self.has_reminder(ci, pg.start);
-                widgets::icon(p, pos2(r.right() - 18.0, r.center().y), 14.0, Icon::Bell, if on { t.p.accent_light } else if resp.hovered() { t.dim } else { alpha(t.faint, 120) });
+                // The bell shows when a reminder is set, or on the row being pointed at ("press to set").
+                let here = ring && uz && self.nav.idx == k;
+                if on || here || resp.hovered() {
+                    widgets::icon(p, pos2(r.right() - 18.0, r.center().y), 14.0, Icon::Bell, if on { t.p.accent_light } else { t.dim });
+                }
                 if resp.clicked() {
                     toggle = Some((pg.start, pg.stop, pg.title.clone()));
                 }
@@ -486,7 +505,7 @@ impl App {
         // Toolbar: categories + time navigation.
         let bar = Rect::from_min_size(body.min, vec2(body.width(), theme::CONTROL_H + 4.0));
         // Time navigation sits at the right; the category chips scroll in whatever width is left.
-        // Remote: Right past the last category reaches these (1 Next day, 2 Earlier, 3 Now, 4 Later).
+        // Remote: Right past the last category reaches these, left to right (1 Earlier, 2 Now, 3 Later, 4 Next day).
         let btn_focus = if self.nav.zone == Zone::GuideCats { self.nav.idx } else { 0 };
         let fired = match self.nav.fire {
             Some((Zone::GuideCats, k)) => k,
@@ -494,17 +513,21 @@ impl App {
         };
         let nav_used = ui
             .scope_builder(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-                // Right-to-left so the first remote stop (Next day) sits on the left.
+                // Right-to-left so the first remote stop (Earlier) sits on the left.
                 for (k, label) in GUIDE_TIME.iter().rev() {
                     let r = soft_button(ui, &t, label);
+                    if *k == 4 {
+                        // Next day stands apart from the hour steps.
+                        ui.add_space(16.0);
+                    }
                     if btn_focus == *k {
                         widgets::focus_ring(ui.painter(), r.rect, theme::RADIUS_CONTROL as f32, &t);
                     }
                     if r.clicked() || fired == *k {
                         match k {
-                            4 => self.guide_t0 += 3600,
-                            3 => self.guide_t0 = self.now - self.now.rem_euclid(1800),
-                            2 => self.guide_t0 -= 3600,
+                            1 => self.guide_t0 -= 3600,
+                            2 => self.guide_t0 = self.now - self.now.rem_euclid(1800),
+                            3 => self.guide_t0 += 3600,
                             _ => self.guide_t0 += 86400,
                         }
                     }
@@ -648,6 +671,11 @@ impl App {
                     let sched = self.lib.schedule(ci);
                     let first = sched.partition_point(|pg| pg.stop <= t0);
                     let mut any = false;
+                    // The now line runs under the cells and their text, never through a title.
+                    let now_x = x_of(ts);
+                    if now_x > tl_x && now_x < r.right() {
+                        cp.line_segment([pos2(now_x, r.top()), pos2(now_x, r.bottom())], Stroke::new(2.0, alpha(t.p.accent, 150)));
+                    }
                     for pg in sched[first..].iter().take_while(|pg| pg.start < t1) {
                         any = true;
                         let x0 = x_of(pg.start).max(tl_x);
@@ -664,13 +692,18 @@ impl App {
                         let fill = if is_sel {
                             t.sel_strong
                         } else if live {
-                            alpha(t.p.accent, 0x30)
+                            alpha(Color32::WHITE, 20)
                         } else if resp.hovered() {
                             alpha(Color32::WHITE, 26)
                         } else {
                             alpha(Color32::WHITE, 10)
                         };
                         cp.rect_filled(cell, CornerRadius::same(6), fill);
+                        // On now: a thin strip along the bottom shows how far in it is.
+                        if live && !is_sel {
+                            let done = Rect::from_min_max(pos2(cell.left(), cell.bottom() - 3.0), pos2(now_x.clamp(cell.left(), cell.right()), cell.bottom()));
+                            cp.rect_filled(done, CornerRadius::same(1), t.p.accent);
+                        }
                         if is_sel && ring {
                             cp.rect_stroke(cell, CornerRadius::same(6), Stroke::new(2.5, t.p.accent_light), StrokeKind::Inside);
                         } else if is_sel {
@@ -683,7 +716,7 @@ impl App {
                             let tg = widgets::fit(&cp, &pg.title, egui::FontId::proportional(t.look.program_text), col, avail);
                             cp.galley(pos2(tx, cell.top() + 4.0), tg, col);
                             if cell.height() >= t.look.program_text + 18.0 {
-                                let sg = widgets::fit(&cp, &format!("{} – {}", hm(pg.start), hm(pg.stop)), egui::FontId::proportional(t.look.program_desc_text * 0.85), t.faint, avail);
+                                let sg = widgets::fit(&cp, &format!("{} – {}", hm(pg.start), hm(pg.stop)), egui::FontId::proportional((t.look.program_desc_text * 0.85).max(theme::MIN_TEXT)), t.faint, avail);
                                 cp.galley(pos2(tx, cell.bottom() - t.look.program_desc_text - 4.0), sg, t.faint);
                             }
                         }
@@ -719,10 +752,10 @@ impl App {
             });
             self.nav.guide_vis = out.inner;
         });
-        // Now line.
+        // Now marker on the time ruler; each row draws its part of the line under its cells.
         let nx = x_of(ts);
         if nx > tl_x && nx < g.right() {
-            p.line_segment([pos2(nx, ruler.top() + 4.0), pos2(nx, g.bottom())], Stroke::new(2.0, t.p.accent));
+            p.line_segment([pos2(nx, ruler.top() + 4.0), pos2(nx, ruler.bottom())], Stroke::new(2.0, t.p.accent));
             p.circle_filled(pos2(nx, ruler.top() + 6.0), 4.0, t.p.accent);
         }
         if let Some(s) = select {
@@ -891,7 +924,7 @@ impl App {
                 entries.extend(groups.iter().enumerate().map(|(i, (n, c))| (Some(i), n.clone(), *c)));
                 for (gi, name, n) in entries {
                     let sel = self.vod_cat == gi;
-                    let (resp, r) = widgets::row(ui, 38.0, sel, &t);
+                    let (resp, r) = widgets::row_mark(ui, 38.0, widgets::Mark::of(sel, z == Zone::VodCats), &t);
                     let p = ui.painter();
                     let g = widgets::fit(p, &name, t.font(13.5), t.text, r.width() - 56.0);
                     p.galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, t.text);
@@ -914,10 +947,10 @@ impl App {
         }
         // Continue watching sits above the posters. Up from the first poster row moves into it.
         if !resume_row.is_empty() {
-            let sr = Rect::from_min_size(lr.min, vec2(lr.width(), 96.0));
+            let sr = Rect::from_min_size(lr.min, vec2(lr.width(), 118.0));
             let focus = (ring && z == Zone::VodResume).then(|| self.nav.resume_i.min(resume_row.len() - 1));
             self.continue_strip(ui, sr, &resume_row, now, focus, title);
-            lr = Rect::from_min_max(pos2(lr.left(), lr.top() + 108.0), lr.max);
+            lr = Rect::from_min_max(pos2(lr.left(), lr.top() + 132.0), lr.max);
         }
         // Poster grid.
         let pw = if compact { 128.0 } else { 150.0 };
@@ -1083,26 +1116,26 @@ impl App {
 
     fn continue_strip(&mut self, ui: &mut egui::Ui, r: Rect, items: &[crate::store::WatchProgress], now: f64, focus: Option<usize>, salt: &str) {
         let t = self.t;
-        let p = ui.painter();
-        p.text(r.left_top(), Align2::LEFT_TOP, "CONTINUE WATCHING", t.font(11.0), t.faint);
+        section_label(&mut ui.new_child(egui::UiBuilder::new().max_rect(r)), &t, "Continue watching");
         let mut play: Option<String> = None;
-        let stride = 232.0;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.left(), r.top() + 16.0), r.max)), |ui| {
+        let (cw, ch) = (300.0, 92.0);
+        let stride = cw + 14.0;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(r.left(), r.top() + 22.0), r.max)), |ui| {
             let mut sa = egui::ScrollArea::horizontal()
                 .id_salt(("contstrip", salt))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false]);
             if let Some(i) = focus {
-                let view = r.width().max(220.0);
+                let view = r.width().max(cw);
                 let max_off = (items.len() as f32 * stride - view).max(0.0);
-                let target = (i as f32 * stride - (view - 220.0) * 0.5).clamp(0.0, max_off);
+                let target = (i as f32 * stride - (view - cw) * 0.5).clamp(0.0, max_off);
                 sa = sa.horizontal_scroll_offset(target);
             }
             sa.show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.spacing_mut().item_spacing.x = 14.0;
                     for (n, item) in items.iter().enumerate() {
-                        let (card, resp) = ui.allocate_exact_size(vec2(220.0, 72.0), Sense::click());
+                        let (card, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
                         let p = ui.painter();
                         p.rect_filled(card, CornerRadius::same(12), alpha(t.card, 230));
                         p.rect_stroke(card, CornerRadius::same(12), Stroke::new(1.0, t.line), StrokeKind::Inside);
@@ -1114,12 +1147,13 @@ impl App {
                             }
                             None => (0.6, None, initials(&item.title)),
                         };
-                        let pr = Rect::from_min_size(card.min + vec2(8.0, 8.0), vec2(38.0, 56.0));
-                        widgets::poster(p, pr, self.art.get(logo.as_deref()), hue, &initials_s, 12.0, 6);
-                        let g = widgets::fit(p, &item.title, t.font(13.5), t.text, card.width() - 64.0);
-                        p.galley(card.min + vec2(54.0, 10.0), g, t.text);
-                        p.text(card.min + vec2(54.0, 32.0), Align2::LEFT_TOP, remain(item.pos_ms, item.dur_ms), t.font(11.5), t.dim);
-                        widgets::progress(p, Rect::from_min_size(card.min + vec2(54.0, 54.0), vec2(card.width() - 68.0, 4.0)), item.pos_ms as f32 / item.dur_ms.max(1) as f32, &t);
+                        let pr = Rect::from_min_size(card.min + vec2(8.0, 8.0), vec2(51.0, 76.0));
+                        widgets::poster(p, pr, self.art.get(logo.as_deref()), hue, &initials_s, 15.0, 6);
+                        let tx = pr.right() + 14.0;
+                        let g = widgets::fit(p, &item.title, t.font_medium(17.0), t.text, card.right() - tx - 12.0);
+                        p.galley(pos2(tx, card.top() + 14.0), g, t.text);
+                        p.text(pos2(tx, card.top() + 40.0), Align2::LEFT_TOP, remain(item.pos_ms, item.dur_ms), t.font(13.0), t.dim);
+                        widgets::progress(p, Rect::from_min_max(pos2(tx, card.bottom() - 20.0), pos2(card.right() - 14.0, card.bottom() - 16.0)), item.pos_ms as f32 / item.dur_ms.max(1) as f32, &t);
                         if focus == Some(n) {
                             widgets::focus_ring(p, card, 12.0, &t);
                         } else if resp.hovered() {
@@ -2110,7 +2144,7 @@ mod tests {
 
     #[test]
     fn guide_time_labels_follow_the_remote() {
-        assert_eq!(GUIDE_TIME, [(1, "Next day"), (2, "Earlier"), (3, "Now"), (4, "Later")]);
+        assert_eq!(GUIDE_TIME, [(1, "‹ Earlier"), (2, "Now"), (3, "Later ›"), (4, "Next day ›")]);
     }
 
     #[test]

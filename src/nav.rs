@@ -187,6 +187,12 @@ pub enum MenuAct {
     SleepList,
     OffsetList,
     MultiList,
+    /// Open Settings → General and start downloading the update.
+    InstallUpdate,
+    /// Don't announce this version at launch again.
+    SkipUpdate(String),
+    /// Stream info while watching: Off → Compact → Detailed → Off.
+    StreamInfo,
 }
 
 #[derive(Clone)]
@@ -229,6 +235,9 @@ pub struct Menu {
     pub until: f64,
     /// Item drawn with a tick (a picker's current value).
     pub check: Option<usize>,
+    /// OK does nothing before this time (egui seconds), so a press meant for the screen
+    /// underneath cannot choose an item of a pop-up that has just appeared.
+    pub armed_at: f64,
 }
 
 pub struct Nav {
@@ -615,7 +624,7 @@ impl App {
         }
         if let Some(req) = ctx.data_mut(|d| d.remove_temp::<Option<PickReq>>(pick_req_id())).flatten() {
             let items = req.labels.iter().enumerate().map(|(i, l)| (l.clone(), MenuAct::Pick(req.id, i))).collect();
-            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY, check: Some(req.cur) });
+            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY, check: Some(req.cur), armed_at: 0.0 });
         }
     }
 
@@ -665,6 +674,10 @@ impl App {
             }
             if self.pin.is_some() {
                 self.pin_btn(b, now);
+                continue;
+            }
+            if self.speed.is_some() {
+                self.speed_btn(b);
                 continue;
             }
             if self.playing.is_some() {
@@ -879,7 +892,7 @@ impl App {
             Zone::GuideCats => {
                 let cats = self.guide_cats();
                 let pos = cats.iter().position(|c| *c == self.guide_cat).unwrap_or(0);
-                // idx 0 = category chips; 1..=4 = Next day, Earlier, Now, Later buttons.
+                // idx 0 = category chips; 1..=4 = Earlier, Now, Later, Next day buttons.
                 let on_btn = self.nav.idx > 0;
                 match b {
                     Right if !on_btn && pos + 1 == cats.len() => self.nav.idx = 1,
@@ -1175,7 +1188,7 @@ impl App {
 
     pub fn open_menu(&mut self, title: &str, items: Vec<(String, MenuAct)>) {
         if !items.is_empty() {
-            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY, check: None });
+            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY, check: None, armed_at: 0.0 });
         }
     }
 
@@ -1202,6 +1215,7 @@ impl App {
             items.push(("Audio track".into(), MenuAct::AudioList));
             items.push((self.sound_sync_menu_label(), MenuAct::OffsetList));
             items.push(("Picture-in-picture".into(), MenuAct::Pip));
+            items.push((self.stream_info_menu_label(), MenuAct::StreamInfo));
             if c.kind == Kind::Live {
                 items.push(("Multi-view".into(), MenuAct::MultiList));
             }
@@ -1239,6 +1253,11 @@ impl App {
         );
     }
 
+    /// "Stream info: Off" — the item names the current setting; OK moves to the next.
+    fn stream_info_menu_label(&self) -> String {
+        format!("Stream info: {}", crate::stream_info::MODES[(self.s.settings.stream_info as usize).min(2)])
+    }
+
     /// Hold OK while a film or episode is playing.
     pub fn player_menu(&mut self) {
         let mut items = vec![
@@ -1246,6 +1265,7 @@ impl App {
             ("Audio track".into(), MenuAct::AudioList),
             (self.sound_sync_menu_label(), MenuAct::OffsetList),
             ("Picture-in-picture".into(), MenuAct::Pip),
+            (self.stream_info_menu_label(), MenuAct::StreamInfo),
         ];
         if self.playing.as_ref().and_then(|p| p.channel).is_some() {
             items.push(("Multi-view".into(), MenuAct::MultiList));
@@ -1266,7 +1286,7 @@ impl App {
             return;
         }
         let cur = cur.min(items.len() - 1);
-        self.menu = Some(Menu { title: title.to_string(), items, idx: cur, until: f64::INFINITY, check: Some(cur) });
+        self.menu = Some(Menu { title: title.to_string(), items, idx: cur, until: f64::INFINITY, check: Some(cur), armed_at: 0.0 });
     }
 
     fn audio_menu(&mut self) {
@@ -1337,6 +1357,7 @@ impl App {
         let Some(m) = self.menu.as_mut() else { return };
         match b {
             Btn::Up | Btn::Down => m.idx = step(m.idx, m.items.len(), if b == Btn::Up { -1 } else { 1 }),
+            Btn::Ok if now < m.armed_at => {}
             Btn::Ok => {
                 let act = m.items[m.idx].1.clone();
                 self.menu = None;
@@ -1394,6 +1415,28 @@ impl App {
             }
             MenuAct::Pick(id, i) => self.nav.picked = Some((id, i)),
             MenuAct::Close => {}
+            MenuAct::StreamInfo => {
+                let m = (self.s.settings.stream_info + 1) % crate::stream_info::MODES.len() as u8;
+                self.s.settings.stream_info = m;
+                self.stream_hist.clear();
+                self.dirty = true;
+                self.toast(format!("Stream info: {}", crate::stream_info::MODES[m as usize]), now);
+            }
+            MenuAct::SkipUpdate(v) => {
+                self.s.settings.skipped_update = v;
+                self.dirty = true;
+                self.toast("Skipped · Settings > General still has it", now);
+            }
+            MenuAct::InstallUpdate => {
+                self.go_screen(Screen::Settings);
+                self.settings_tab = crate::pages::SETTINGS_TABS.len() - 1;
+                self.nav.zone = Zone::Page;
+                self.nav.seed_page = true;
+                self.nav.page_last = None;
+                if let Some(ctx) = self.ui_ctx.clone().filter(|_| crate::platform::installs_here()) {
+                    self.update.download(&ctx);
+                }
+            }
             MenuAct::MyList(i) => {
                 let k = self.lib.channels[i].key.clone();
                 let added = App::toggle_in(&mut self.s.my_list, &k);

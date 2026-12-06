@@ -12,10 +12,18 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+/// Every message carries the generation of the load that sent it (`Job::generation`), so
+/// the app can ignore a load that a newer one has replaced.
 pub enum Msg {
-    Status(String),
-    Done(Box<Library>, Vec<String>),
+    Status(u64, String),
+    /// Generation, the new library, problems to show, and whether any guide failed to load
+    /// (the app then keeps the previous programmes of channels left without any).
+    Done(u64, Box<Library>, Vec<String>, bool),
 }
+
+/// Guide links found inside each playlist (`url-tvg`) at its last successful load, so a
+/// playlist that fails to update still gets its guide refreshed.
+static HEADER_GUIDES: std::sync::Mutex<Option<HashMap<u64, Vec<String>>>> = std::sync::Mutex::new(None);
 
 /// Seconds to look up and connect to a server.
 const CONNECT_S: u64 = 15;
@@ -127,6 +135,11 @@ pub struct Job {
     pub user_agent: String,
     pub epg_shift_min: i64,
     pub past_days: i64,
+    /// Increases with every load the app starts.
+    pub generation: u64,
+    /// The channels on screen now. A playlist that fails to load keeps its channels from here
+    /// instead of disappearing until the next successful update.
+    pub previous: Vec<crate::model::Channel>,
 }
 
 pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
@@ -135,9 +148,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let mut lib = Library::default();
         let now = chrono::Utc::now().timestamp();
         let lists: Vec<_> = job.playlists.iter().filter(|p| p.enabled).cloned().collect();
+        let gen_ = job.generation;
 
         // Fetch every playlist in parallel.
-        let _ = tx.send(Msg::Status(format!("Loading {} playlist(s)…", lists.len())));
+        let _ = tx.send(Msg::Status(gen_, format!("Loading {} playlist(s)…", lists.len())));
         ctx.request_repaint();
         let handles: Vec<_> = lists
             .iter()
@@ -163,6 +177,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                     let mut parsed = m3u::parse(&text, id, number);
                     apply_catchup_type(&mut parsed.channels, p.catchup);
                     number = parsed.channels.iter().map(|c| c.number).max().unwrap_or(number);
+                    HEADER_GUIDES.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, parsed.epg_urls.clone());
                     for u in parsed.epg_urls {
                         if !epg_urls.contains(&u) {
                             epg_urls.push(u);
@@ -174,7 +189,22 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                     number = chs.iter().map(|c| c.number).max().unwrap_or(number);
                     lib.channels.extend(chs);
                 }
-                Err(e) => errors.push(format!("Playlist \"{}\": {}", p.name, redact_urls(&e))),
+                Err(e) => {
+                    let kept = keep_previous(&job.previous, p.id, number);
+                    if kept.is_empty() {
+                        errors.push(format!("Playlist \"{}\": {}", p.name, redact_urls(&e)));
+                    } else {
+                        errors.push(format!("Playlist \"{}\" could not be updated, so its channels from the last update are shown. {}", p.name, redact_urls(&e)));
+                        number = kept.iter().map(|c| c.number).max().unwrap_or(number);
+                        lib.channels.extend(kept);
+                        let header = HEADER_GUIDES.lock().unwrap().as_ref().and_then(|m| m.get(&p.id).cloned()).unwrap_or_default();
+                        for u in header {
+                            if !epg_urls.contains(&u) {
+                                epg_urls.push(u);
+                            }
+                        }
+                    }
+                }
             }
         }
         // Messy playlists list the same thing many times: show each once.
@@ -182,7 +212,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         renumber(&mut lib.channels);
         // Guides in parallel.
         if !epg_urls.is_empty() {
-            let _ = tx.send(Msg::Status(format!("Updating TV guide from {} source(s)…", epg_urls.len())));
+            let _ = tx.send(Msg::Status(gen_, format!("Updating TV guide from {} source(s)…", epg_urls.len())));
             ctx.request_repaint();
         }
         let keep_from = now - job.past_days.max(0) * 86400 - 3600 * 3;
@@ -203,6 +233,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let mut by_id: HashMap<String, usize> = HashMap::new();
         let mut by_name: HashMap<String, usize> = HashMap::new();
         let mut icons: HashMap<usize, String> = HashMap::new();
+        let mut guide_failed = false;
         for (h, u) in ghandles.into_iter().zip(epg_urls.iter()) {
             match h.join().unwrap_or_else(|_| Err("crashed".into())) {
                 Ok((g, too_big)) => {
@@ -227,7 +258,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         by_id.insert(id, i);
                     }
                 }
-                Err(e) => errors.push(format!("TV guide {}: {}", redact_urls(&short(u)), redact_urls(&e))),
+                Err(e) => {
+                    guide_failed = true;
+                    errors.push(format!("TV guide {} could not be updated, so its last programmes are kept. {}", redact_urls(&short(u)), redact_urls(&e)));
+                }
             }
         }
         for c in lib.channels.iter_mut() {
@@ -247,9 +281,28 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             }
         }
         lib.finish();
-        let _ = tx.send(Msg::Done(Box::new(lib), errors));
+        let _ = tx.send(Msg::Done(gen_, Box::new(lib), errors, guide_failed));
         ctx.request_repaint();
     });
+}
+
+/// The previously loaded channels of playlist `id`, ready to be merged again: guide links
+/// cleared (the guide is matched afresh) and numbers given in order after `after`.
+fn keep_previous(previous: &[crate::model::Channel], id: u64, after: u32) -> Vec<crate::model::Channel> {
+    let mut n = after;
+    previous
+        .iter()
+        .filter(|c| c.playlist == id)
+        .map(|c| {
+            let mut c = c.clone();
+            c.sched = None;
+            if c.auto_number {
+                n += 1;
+                c.number = n;
+            }
+            c
+        })
+        .collect()
 }
 
 fn short(u: &str) -> String {

@@ -28,6 +28,11 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
+import androidx.media3.datasource.TransferListener;
+import androidx.media3.exoplayer.DecoderCounters;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
@@ -92,6 +97,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     static final long INITIAL_BITRATE = 25_000_000L;
     static final int QUALITY_UP_MS = 4_000, QUALITY_DOWN_MS = 25_000, QUALITY_KEEP_MS = 15_000;
     static final float BANDWIDTH_FRACTION = 0.9f;
+    // A live channel that drops (the panel closed the connection, the network blinked, the server
+    // answered 5xx or "too many connections") is opened again after these pauses before the error
+    // card is shown. Films and catch-up are not retried: they have an end, and a position to keep.
+    static final long[] RETRY_MS = {1_000, 2_000, 4_000, 8_000, 8_000, 8_000};
     // Default for a stream with no saved sync. Positive offset releases the picture earlier, so the sound is later.
     static volatile int audioDecoder;
     static volatile boolean audioPassthrough = true;
@@ -132,6 +141,56 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private volatile int what, extra, width, height;
     private volatile boolean buffering;
     private volatile long pos, dur;
+    // ---- stream info (Hold OK → Stream info) ----
+    /** Bytes received from the network by this pane, and frames handed to the screen. */
+    private final java.util.concurrent.atomic.AtomicLong netBytes = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong framesShown = new java.util.concurrent.atomic.AtomicLong();
+    private long infoAt, infoBytes, infoFrames;
+    private volatile long bitrateBps, fpsMilli;
+    private volatile String videoDecoder = "", audioDecoderName = "";
+    private volatile String infoJoined = "";
+    private final TransferListener meter = new TransferListener() {
+        @Override
+        public void onTransferInitializing(DataSource source, DataSpec spec, boolean isNetwork) {
+        }
+
+        @Override
+        public void onTransferStart(DataSource source, DataSpec spec, boolean isNetwork) {
+        }
+
+        @Override
+        public void onBytesTransferred(DataSource source, DataSpec spec, boolean isNetwork, int bytes) {
+            if (isNetwork) {
+                netBytes.addAndGet(bytes);
+            }
+        }
+
+        @Override
+        public void onTransferEnd(DataSource source, DataSpec spec, boolean isNetwork) {
+        }
+    };
+    private final AnalyticsListener decoders = new AnalyticsListener() {
+        @Override
+        public void onVideoDecoderInitialized(EventTime t, String name, long initializedTimestampMs, long initializationDurationMs) {
+            videoDecoder = name;
+        }
+
+        @Override
+        public void onAudioDecoderInitialized(EventTime t, String name, long initializedTimestampMs, long initializationDurationMs) {
+            audioDecoderName = name;
+        }
+    };
+
+    /** Reconnect attempts since the last picture; shown as "Reconnecting" while above 0. */
+    private volatile int retries;
+    private final Runnable reconnect = new Runnable() {
+        @Override
+        public void run() {
+            if (url != null && state == LOADING && retries > 0) {
+                start(triedHls);
+            }
+        }
+    };
 
     /**
      * @param context the app (used to open streams and to hear about the app going to the background)
@@ -164,6 +223,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 VideoPlayer.this.userAgent = userAgent;
                 VideoPlayer.this.startMs = Math.max(0, startMs);
                 triedHls = false;
+                retries = 0;
+                main.removeCallbacks(reconnect);
                 start(false);
             }
         });
@@ -231,6 +292,14 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     /** Sound tracks of the current stream, or an empty string before any are known. */
     public String audioTracks() {
         return audioJoined;
+    }
+
+    /**
+     * What is playing, for the stream-info panel: one "key\tvalue" per line, refreshed once a
+     * second. Keys: size, fps, codec, hdr, audio, kbps, buffer_ms, dropped, shown, vdec, adec.
+     */
+    public String streamInfo() {
+        return infoJoined;
     }
 
     /**
@@ -340,7 +409,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     /** {state, error code, http status, video width, video height, buffering, position ms, duration ms}. */
     public int[] status() {
-        return new int[] {state, what, extra, width, height, buffering ? 1 : 0, (int) Math.min(pos, Integer.MAX_VALUE), (int) Math.min(dur, Integer.MAX_VALUE)};
+        return new int[] {state, what, extra, width, height, buffering ? 1 : 0, (int) Math.min(pos, Integer.MAX_VALUE), (int) Math.min(dur, Integer.MAX_VALUE), retries};
     }
 
     /** Latch the newest frame into the texture (call on the GL thread) and return its UV matrix. */
@@ -359,6 +428,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     @Override
     public void onFrameAvailable(SurfaceTexture surfaceTexture) {
+        framesShown.incrementAndGet();
         frameReady = true;
     }
 
@@ -392,7 +462,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 .setConnectTimeoutMs(CONNECT_TIMEOUT_MS)
                 .setReadTimeoutMs(READ_TIMEOUT_MS)
                 .setAllowCrossProtocolRedirects(true)
-                .setKeepPostFor302Redirects(true);
+                .setKeepPostFor302Redirects(true)
+                .setTransferListener(meter);
         // Live MPEG-TS from IPTV panels often starts mid-picture and marks keyframes loosely.
         // One programme per channel, and a longer search for the clock, so timestamps do not jump.
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
@@ -464,6 +535,11 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
         p.setVideoSurface(surface);
         p.addListener(this);
+        p.addAnalyticsListener(decoders);
+        videoDecoder = audioDecoderName = "";
+        infoJoined = "";
+        infoAt = 0;
+        bitrateBps = fpsMilli = 0;
         MediaItem.Builder item = new MediaItem.Builder().setUri(url);
         String mime = asHls ? MimeTypes.APPLICATION_M3U8 : mimeFor(url);
         if (mime != null) {
@@ -611,6 +687,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     private void releasePlayer() {
         main.removeCallbacks(tick);
+        main.removeCallbacks(reconnect);
         if (exo != null) {
             ExoPlayer p = exo;
             exo = null;
@@ -645,12 +722,17 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             return;
         }
         if (ps == Player.STATE_ENDED) {
+            // A live stream has no end: the server closed it. Open it again.
+            if (retryLive()) {
+                return;
+            }
             state = ENDED;
         } else if (ps == Player.STATE_READY || (ps == Player.STATE_BUFFERING && state != LOADING)) {
             state = p.getPlayWhenReady() ? PLAYING : PAUSED;
         }
         buffering = ps == Player.STATE_BUFFERING;
         refreshAudio();
+        refreshInfo(p);
     }
 
     /** Names of the sound tracks, one per line. A leading "1\t" marks the one that is playing. */
@@ -687,6 +769,119 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             }
         }
         audioJoined = b.toString();
+    }
+
+    /** Rates over the last second, then the text for {@link #streamInfo()}. */
+    private void refreshInfo(ExoPlayer p) {
+        long now = SystemClock.elapsedRealtime();
+        long bytes = netBytes.get(), frames = framesShown.get();
+        if (infoAt == 0) {
+            infoAt = now;
+            infoBytes = bytes;
+            infoFrames = frames;
+            return;
+        }
+        long dt = now - infoAt;
+        if (dt < 1000) {
+            return;
+        }
+        bitrateBps = (bytes - infoBytes) * 8_000 / dt;
+        fpsMilli = (frames - infoFrames) * 1_000_000 / dt;
+        infoAt = now;
+        infoBytes = bytes;
+        infoFrames = frames;
+        StringBuilder b = new StringBuilder();
+        Format v = p.getVideoFormat();
+        if (v != null) {
+            line(b, "size", v.width + "x" + v.height);
+            line(b, "codec", codecName(v.sampleMimeType, v.codecs));
+            if (v.frameRate > 0) {
+                line(b, "nominal_fps", String.valueOf(v.frameRate));
+            }
+            ColorInfo c = v.colorInfo;
+            if (c != null && c.colorTransfer == C.COLOR_TRANSFER_ST2084) {
+                line(b, "hdr", "HDR10");
+            } else if (c != null && c.colorTransfer == C.COLOR_TRANSFER_HLG) {
+                line(b, "hdr", "HLG");
+            } else {
+                line(b, "hdr", "SDR");
+            }
+        }
+        line(b, "fps", String.valueOf(fpsMilli / 1000.0));
+        Format a = p.getAudioFormat();
+        if (a != null) {
+            String ch = a.channelCount == 6 ? "5.1" : a.channelCount == 8 ? "7.1" : a.channelCount == 2 ? "Stereo" : a.channelCount == 1 ? "Mono" : (a.channelCount > 0 ? a.channelCount + " ch" : "");
+            String rate = a.sampleRate > 0 ? (a.sampleRate / 1000) + " kHz" : "";
+            line(b, "audio", join(codecName(a.sampleMimeType, a.codecs), ch, rate));
+        }
+        line(b, "kbps", String.valueOf(bitrateBps / 1000));
+        line(b, "buffer_ms", String.valueOf(Math.max(0, p.getTotalBufferedDuration())));
+        DecoderCounters dc = p.getVideoDecoderCounters();
+        if (dc != null) {
+            dc.ensureUpdated();
+            line(b, "dropped", String.valueOf(dc.droppedBufferCount));
+            line(b, "shown", String.valueOf(dc.renderedOutputBufferCount));
+        }
+        line(b, "vdec", videoDecoder);
+        line(b, "adec", audioDecoderName);
+        infoJoined = b.toString();
+    }
+
+    private static void line(StringBuilder b, String k, String v) {
+        if (v == null || v.isEmpty()) {
+            return;
+        }
+        b.append(k).append('\t').append(v.replace('\n', ' ').replace('\t', ' ')).append('\n');
+    }
+
+    private static String join(String... parts) {
+        StringBuilder b = new StringBuilder();
+        for (String s : parts) {
+            if (s != null && !s.isEmpty()) {
+                if (b.length() > 0) {
+                    b.append(" · ");
+                }
+                b.append(s);
+            }
+        }
+        return b.toString();
+    }
+
+    /** "video/avc" + "avc1.640028" → "H.264 High"; unknown types keep their short name. */
+    static String codecName(String mime, String codecs) {
+        if (mime == null) {
+            return "";
+        }
+        String c = codecs == null ? "" : codecs;
+        switch (mime) {
+            case MimeTypes.VIDEO_H264:
+                return c.startsWith("avc1.6400") ? "H.264 High" : c.startsWith("avc1.4d") ? "H.264 Main" : "H.264";
+            case MimeTypes.VIDEO_H265:
+                return c.contains(".2.") ? "HEVC Main 10" : "HEVC";
+            case MimeTypes.VIDEO_VP9:
+                return "VP9";
+            case MimeTypes.VIDEO_AV1:
+                return "AV1";
+            case MimeTypes.VIDEO_MPEG2:
+                return "MPEG-2";
+            case MimeTypes.AUDIO_AAC:
+                return "AAC";
+            case MimeTypes.AUDIO_AC3:
+                return "AC-3";
+            case MimeTypes.AUDIO_E_AC3:
+            case MimeTypes.AUDIO_E_AC3_JOC:
+                return "E-AC-3";
+            case MimeTypes.AUDIO_MPEG:
+            case MimeTypes.AUDIO_MPEG_L2:
+                return "MPEG audio";
+            case MimeTypes.AUDIO_DTS:
+                return "DTS";
+            case MimeTypes.AUDIO_OPUS:
+                return "Opus";
+            default:
+                int slash = mime.indexOf('/');
+                return slash >= 0 ? mime.substring(slash + 1).toUpperCase() : mime;
+        }
     }
 
     /** Refill a thin raw-live cushion by drifting the speed, instead of stopping to buffer. */
@@ -758,8 +953,42 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
     }
 
+    /**
+     * Schedule the next reconnect of a live stream. False for films and catch-up (they have a
+     * length) and once the attempts are used up, so the caller shows the end or the error.
+     */
+    private boolean retryLive() {
+        if (url == null || isFilm(url) || dur > 0 || retries >= RETRY_MS.length) {
+            return false;
+        }
+        long wait = RETRY_MS[retries++];
+        releasePlayer();
+        state = LOADING;
+        buffering = true;
+        what = extra = 0;
+        main.postDelayed(reconnect, wait);
+        return true;
+    }
+
+    /** Network trouble worth another try; not "removed" (404), not a format the TV cannot play. */
+    private static boolean retryable(PlaybackException e, int http) {
+        switch (e.errorCode) {
+            case PlaybackException.ERROR_CODE_IO_UNSPECIFIED:
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT:
+            case PlaybackException.ERROR_CODE_TIMEOUT:
+            case PlaybackException.ERROR_CODE_UNSPECIFIED:
+                return true;
+            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS:
+                return http >= 500 || http == 403 || http == 429 || http == 458;
+            default:
+                return false;
+        }
+    }
+
     @Override
     public void onRenderedFirstFrame() {
+        retries = 0;
         buffering = false;
         update();
     }
@@ -789,6 +1018,9 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         if (c instanceof HttpDataSource.InvalidResponseCodeException) {
             code = ((HttpDataSource.InvalidResponseCodeException) c).responseCode;
         }
+        if (retryable(e, code) && retryLive()) {
+            return;
+        }
         what = e.errorCode;
         extra = code;
         buffering = false;
@@ -797,20 +1029,14 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     }
 
     // ---- app sent to the background (Home button): stop, so sound does not carry on ----
+    // Only when the app is no longer visible (stopped). A pause alone is the Assistant / voice
+    // overlay, the quick settings panel, the install prompt or picture-in-picture: the picture is
+    // still on screen and keeps playing.
 
     @Override
     public void onActivityPaused(Activity a) {
-        // Picture-in-picture pauses the Activity but the picture should keep playing.
-        // Home (and leaving the app) still stops the sound.
-        boolean inPip = keepForPip || (Build.VERSION.SDK_INT >= 26 && a.isInPictureInPictureMode());
-        if (inPip) {
+        if (keepForPip || (Build.VERSION.SDK_INT >= 26 && a.isInPictureInPictureMode())) {
             pip = true;
-            return;
-        }
-        if (exo != null) {
-            releasePlayer();
-            state = STOPPED_IN_BACKGROUND;
-            keepScreenOn(false);
         }
     }
 
@@ -833,6 +1059,15 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     @Override
     public void onActivityStopped(Activity a) {
+        // Still in a picture-in-picture window: keep playing. Closing that window stops it.
+        if (Build.VERSION.SDK_INT >= 26 && a.isInPictureInPictureMode()) {
+            return;
+        }
+        if (exo != null || state == LOADING) {
+            releasePlayer();
+            state = STOPPED_IN_BACKGROUND;
+            keepScreenOn(false);
+        }
     }
 
     @Override

@@ -22,7 +22,7 @@ The keystore is created at `~/.android/lumen-tv.keystore` the first time and the
 
 ## Updates
 
-Settings → General → **Check for updates**. On the TV, **Download and install** fetches the latest GitHub release and Android asks you to confirm. The first time, the TV asks you to allow Lumen TV to install unknown apps.
+The app checks GitHub once in the background each time it starts. When a newer release exists it shows a pop-up: **Update now**, **Later**, or **Skip this version** (which stops the pop-up for that version only). A failed check stays silent. Settings → General → **Check for updates** checks by hand and shows the release notes under What's new. On the TV, **Download and install** fetches the latest GitHub release and Android asks you to confirm. The first time, the TV asks you to allow Lumen TV to install unknown apps.
 
 A release has to be a public GitHub release of this repo:
 
@@ -32,8 +32,10 @@ A release has to be a public GitHub release of this repo:
 
 ```sh
 sh android/build-apk.sh
-sh android/publish.sh   # pushes main, writes the checksum, creates release v<versionName>
+sh android/publish.sh   # runs the tests, pushes main, writes the checksum, creates release v<versionName>
 ```
+
+`publish.sh` refuses to run with uncommitted changes or failing tests. The release notes are the `## <versionName>` section of `CHANGELOG.md`.
 
 The app accepts the file only from `https://github.com/MrMooreUK/lumen-tv/releases/download/…` and checks the checksum before installing.
 
