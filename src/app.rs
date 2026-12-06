@@ -217,7 +217,7 @@ pub struct App {
     pub phone: Option<crate::phone::PhoneLink>,
     pub phone_failed: bool,
     /// Context from the current frame, so a portal lookup can ask for another frame.
-    ui_ctx: Option<eframe::egui::Context>,
+    pub(crate) ui_ctx: Option<eframe::egui::Context>,
     /// When the current sleep-timer countdown started (unix seconds).
     sleep_from: Option<i64>,
     portal: Option<PortalLink>,
@@ -238,6 +238,10 @@ pub struct App {
     splash_at: Option<f64>,
     /// The first playlist and guide load has finished.
     boot_loaded: bool,
+    /// The launch update check has been started.
+    update_checked: bool,
+    /// Messages from startup (a damaged save file) shown once the splash has gone.
+    after_splash: Vec<String>,
     /// When the launch splash started fading out.
     splash_leave: Option<f64>,
     pub update: crate::updater::Update,
@@ -268,7 +272,7 @@ impl App {
     /// `new` without the window: tests build the app from a bare egui context.
     pub(crate) fn build(ctx: &egui::Context, shot: Option<String>) -> Self {
         let screenshot = shot.is_some();
-        let s = if screenshot { Saved::default() } else { store::load() };
+        let (s, load_problem) = if screenshot { (Saved::default(), None) } else { store::load() };
         let t = theme::Ui::new(s.settings.theme, s.settings.font_size);
         t.apply(ctx);
         let (tx, rx) = channel();
@@ -344,6 +348,8 @@ impl App {
             screen_since: 0.0,
             splash_at: None,
             boot_loaded: false,
+            update_checked: false,
+            after_splash: load_problem.into_iter().collect(),
             splash_leave: None,
             update: crate::updater::Update::default(),
             s,
@@ -1458,6 +1464,7 @@ impl App {
         self.poll_series(t);
         self.sleep_check(t);
         self.update.poll(ctx);
+        self.launch_notices(ctx, t);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Status(s) => self.loading = Some(s),
@@ -1773,6 +1780,44 @@ impl App {
             p.text(egui::pos2(mark.right() + h * 0.10, full.center().y), Align2::LEFT_CENTER, "Lumen TV", egui::FontId::proportional(h * 0.19), Color32::WHITE);
         }
         self.loading = None;
+    }
+
+    /// Startup news, held until the splash has gone so it is not hidden or skipped by a key
+    /// press: a damaged save file, and a newer release. GitHub is checked once per launch in
+    /// the background; a newer version gets a pop-up the remote can answer, or a toast if a
+    /// pop-up is already open. A version skipped from that pop-up is not announced again.
+    fn launch_notices(&mut self, ctx: &egui::Context, t: f64) {
+        if self.shot.is_some() {
+            return;
+        }
+        if !self.update_checked {
+            self.update_checked = true;
+            self.update.check_in_background(ctx);
+        }
+        if self.splash_blocks_input(t) {
+            return;
+        }
+        for text in std::mem::take(&mut self.after_splash) {
+            self.toasts.push(Toast { text, until: t + 15.0, action: None });
+        }
+        let Some(version) = self.update.take_announcement() else { return };
+        if version == self.s.settings.skipped_update {
+            return;
+        }
+        let text = format!("Lumen TV {version} is available");
+        if self.menu.is_none() && self.osk.is_none() && self.pin.is_none() {
+            let install = if crate::platform::installs_here() { "Update now" } else { "What's new" };
+            self.open_menu(
+                &text,
+                vec![
+                    (install.into(), crate::nav::MenuAct::InstallUpdate),
+                    ("Later".into(), crate::nav::MenuAct::Close),
+                    ("Skip this version".into(), crate::nav::MenuAct::SkipUpdate(version)),
+                ],
+            );
+        } else {
+            self.toasts.push(Toast { text: format!("{text} · Settings > General to update"), until: t + 10.0, action: None });
+        }
     }
 
     /// Advance the launch splash. It covers the window until the first playlist update

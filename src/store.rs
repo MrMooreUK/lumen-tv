@@ -130,6 +130,8 @@ pub struct Settings {
     pub user_agent: String,
     pub update_on_start: bool,
     pub remind_before_min: i64,
+    /// A release the user chose to skip at the launch pop-up. Settings → General still offers it.
+    pub skipped_update: String,
     pub rec_before_min: i64,
     pub rec_after_min: i64,
     pub recordings_dir: String,
@@ -278,6 +280,7 @@ impl Default for Settings {
             user_agent: String::new(),
             update_on_start: true,
             remind_before_min: 2,
+            skipped_update: String::new(),
             rec_before_min: 0,
             rec_after_min: 0,
             recordings_dir: crate::platform::recordings_dir().to_string_lossy().into_owned(),
@@ -354,11 +357,31 @@ pub fn dir() -> PathBuf {
 }
 
 
-pub fn load() -> Saved {
-    std::fs::read(dir().join("state.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// The saved state, plus a message when the file was there but could not be read. That file is
+/// moved aside to `state.json.bad` (never overwritten by the next save) and the app starts fresh.
+pub fn load() -> (Saved, Option<String>) {
+    load_from(&dir())
+}
+
+fn load_from(d: &std::path::Path) -> (Saved, Option<String>) {
+    let path = d.join("state.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Saved::default(), None),
+        Err(e) => return (Saved::default(), Some(set_aside(d, &format!("could not be opened ({e})")))),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(s) => (s, None),
+        Err(_) => (Saved::default(), Some(set_aside(d, "were damaged"))),
+    }
+}
+
+fn set_aside(d: &std::path::Path, why: &str) -> String {
+    let bad = d.join("state.json.bad");
+    match std::fs::rename(d.join("state.json"), &bad) {
+        Ok(()) => format!("Saved playlists and settings {why}. Starting fresh; the old file is kept as state.json.bad."),
+        Err(_) => format!("Saved playlists and settings {why}. Starting fresh."),
+    }
 }
 
 pub fn save(s: &Saved) {
@@ -456,5 +479,23 @@ mod tests {
         let s: super::Saved = serde_json::from_str(r#"{"settings":{"audio_offset_ms":50}}"#).unwrap();
         assert!(s.sync.is_empty());
         assert_eq!(s.settings.audio_offset_ms, 50);
+    }
+
+    #[test]
+    fn damaged_state_is_set_aside_not_overwritten() {
+        let d = std::env::temp_dir().join(format!("lumen-store-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // Missing file: defaults, no message.
+        let (_, msg) = super::load_from(&d);
+        assert!(msg.is_none());
+        // Damaged file: defaults, a message, and the bytes kept aside.
+        std::fs::write(d.join("state.json"), b"{\"playlists\": [ truncated").unwrap();
+        let (s, msg) = super::load_from(&d);
+        assert!(s.playlists.is_empty());
+        assert!(msg.unwrap().contains("state.json.bad"));
+        assert!(!d.join("state.json").exists());
+        assert_eq!(std::fs::read(d.join("state.json.bad")).unwrap(), b"{\"playlists\": [ truncated");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -187,6 +187,10 @@ pub enum MenuAct {
     SleepList,
     OffsetList,
     MultiList,
+    /// Open Settings → General and start downloading the update.
+    InstallUpdate,
+    /// Don't announce this version at launch again.
+    SkipUpdate(String),
 }
 
 #[derive(Clone)]
@@ -1394,6 +1398,21 @@ impl App {
             }
             MenuAct::Pick(id, i) => self.nav.picked = Some((id, i)),
             MenuAct::Close => {}
+            MenuAct::SkipUpdate(v) => {
+                self.s.settings.skipped_update = v;
+                self.dirty = true;
+                self.toast("Skipped · Settings > General still has it", now);
+            }
+            MenuAct::InstallUpdate => {
+                self.go_screen(Screen::Settings);
+                self.settings_tab = crate::pages::SETTINGS_TABS.len() - 1;
+                self.nav.zone = Zone::Page;
+                self.nav.seed_page = true;
+                self.nav.page_last = None;
+                if let Some(ctx) = self.ui_ctx.clone().filter(|_| crate::platform::installs_here()) {
+                    self.update.download(&ctx);
+                }
+            }
             MenuAct::MyList(i) => {
                 let k = self.lib.channels[i].key.clone();
                 let added = App::toggle_in(&mut self.s.my_list, &k);

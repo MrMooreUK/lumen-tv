@@ -19,11 +19,19 @@ const MAX_QUEUE: usize = 256;
 const MAX_BYTES: u64 = 12 << 20;
 /// Pictures are shrunk to fit this square before upload (sharp on a 2x screen at poster size).
 const MAX_SIDE: u32 = 560;
+/// Graphics memory the pictures may use. Over this, the ones not seen for longest are let go
+/// (the disk cache brings them back quickly). A full-size poster is about 1 MB.
+const MAX_TEXTURE_BYTES: usize = 96 << 20;
+/// A picture drawn within this many seconds is on screen and is never let go.
+const KEEP_RECENT_S: f64 = 2.0;
+/// How often (seconds) the memory check runs.
+const TRIM_EVERY_S: f64 = 3.0;
 
 enum Slot {
     Pending,
-    /// Texture and the time (egui seconds) it arrived, for the fade-in.
-    Ready(TextureHandle, f64),
+    /// Texture, the time (egui seconds) it arrived for the fade-in, when it was last drawn,
+    /// and its size in bytes.
+    Ready { tex: TextureHandle, at: f64, used: f64, bytes: usize },
     Failed,
 }
 
@@ -45,6 +53,9 @@ struct Inner {
     running: usize,
     /// When the latest picture arrived (egui seconds), so callers can wait for fades to end.
     last_arrival: f64,
+    /// Bytes held by `Ready` textures.
+    texture_bytes: usize,
+    last_trim: f64,
     tx: Sender<(String, Option<ColorImage>)>,
     rx: Receiver<(String, Option<ColorImage>)>,
     agent: ureq::Agent,
@@ -63,7 +74,7 @@ impl Art {
             .user_agent("LumenTV/1.0")
             .build()
             .into();
-        Art { inner: RefCell::new(Inner { slots: HashMap::new(), queue: VecDeque::new(), running: 0, last_arrival: f64::NEG_INFINITY, tx, rx, agent }), ctx: ctx.clone() }
+        Art { inner: RefCell::new(Inner { slots: HashMap::new(), queue: VecDeque::new(), running: 0, last_arrival: f64::NEG_INFINITY, texture_bytes: 0, last_trim: 0.0, tx, rx, agent }), ctx: ctx.clone() }
     }
 
     /// The picture for a link, if it has arrived, fading in over the logo time.
@@ -75,9 +86,11 @@ impl Art {
     pub fn get_fade(&self, url: Option<&str>, fade_s: f64) -> Option<Pic> {
         let url = url.map(str::trim).filter(|u| !u.is_empty())?;
         let mut s = self.inner.borrow_mut();
-        match s.slots.get(url) {
-            Some(Slot::Ready(t, at)) => {
-                let age = self.ctx.input(|i| i.time) - at;
+        let now = self.ctx.input(|i| i.time);
+        match s.slots.get_mut(url) {
+            Some(Slot::Ready { tex: t, at, used, .. }) => {
+                *used = now;
+                let age = now - *at;
                 let opacity = if fade_s <= 0.0 { 1.0 } else { (age / fade_s).clamp(0.0, 1.0) as f32 };
                 if opacity < 1.0 {
                     self.ctx.request_repaint();
@@ -113,10 +126,21 @@ impl Art {
             let now = self.ctx.input(|i| i.time);
             s.last_arrival = now;
             let slot = match img {
-                Some(img) => Slot::Ready(self.ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR), now),
+                Some(img) => {
+                    let bytes = img.width() * img.height() * 4;
+                    s.texture_bytes += bytes;
+                    Slot::Ready { tex: self.ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR), at: now, used: now, bytes }
+                }
                 None => Slot::Failed,
             };
-            s.slots.insert(url, slot);
+            if let Some(Slot::Ready { bytes, .. }) = s.slots.insert(url, slot) {
+                s.texture_bytes -= bytes;
+            }
+        }
+        let now = self.ctx.input(|i| i.time);
+        if now - s.last_trim >= TRIM_EVERY_S {
+            s.last_trim = now;
+            trim(&mut s, now, MAX_TEXTURE_BYTES);
         }
         while s.running < MAX_PARALLEL {
             let Some(url) = s.queue.pop_front() else { break };
@@ -129,6 +153,31 @@ impl Art {
                 let _ = tx.send((url, img));
                 ctx.request_repaint();
             });
+        }
+    }
+}
+
+/// Let go of the pictures not drawn for longest until the total fits `budget`. Pictures drawn
+/// in the last `KEEP_RECENT_S` stay even over budget, so nothing on screen blinks out.
+fn trim(s: &mut Inner, now: f64, budget: usize) {
+    if s.texture_bytes <= budget {
+        return;
+    }
+    let mut old: Vec<(f64, String)> = s
+        .slots
+        .iter()
+        .filter_map(|(u, slot)| match slot {
+            Slot::Ready { used, .. } if now - used > KEEP_RECENT_S => Some((*used, u.clone())),
+            _ => None,
+        })
+        .collect();
+    old.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, url) in old {
+        if s.texture_bytes <= budget {
+            break;
+        }
+        if let Some(Slot::Ready { bytes, .. }) = s.slots.remove(&url) {
+            s.texture_bytes -= bytes;
         }
     }
 }
@@ -184,5 +233,27 @@ mod tests {
         let img = super::load(&agent, &format!("file://{}", f.display())).unwrap();
         assert_eq!(img.size, [373, 560]);
         assert!(super::load(&agent, "/no/such/file.png").is_none());
+    }
+
+    #[test]
+    fn trim_lets_go_of_the_least_recently_drawn_and_keeps_what_is_on_screen() {
+        let ctx = eframe::egui::Context::default();
+        let art = super::Art::new(&ctx);
+        let mut s = art.inner.borrow_mut();
+        let img = || eframe::egui::ColorImage::filled([10, 10], eframe::egui::Color32::RED);
+        // used at: a=1, b=5, c=9 (on screen), each 400 bytes.
+        for (u, used) in [("a", 1.0), ("b", 5.0), ("c", 9.0)] {
+            let tex = ctx.load_texture(u, img(), Default::default());
+            s.slots.insert(u.into(), super::Slot::Ready { tex, at: 0.0, used, bytes: 400 });
+            s.texture_bytes += 400;
+        }
+        super::trim(&mut s, 10.0, 800);
+        assert!(!s.slots.contains_key("a"));
+        assert!(s.slots.contains_key("b") && s.slots.contains_key("c"));
+        assert_eq!(s.texture_bytes, 800);
+        // Over budget but only on-screen pictures left: nothing more goes.
+        super::trim(&mut s, 10.0, 0);
+        assert!(s.slots.contains_key("c"));
+        assert_eq!(s.texture_bytes, 400);
     }
 }

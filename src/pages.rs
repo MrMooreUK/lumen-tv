@@ -1132,9 +1132,15 @@ impl App {
                     self.update.check(ui.ctx());
                 }
             }
-            crate::updater::Status::Available { version, bytes, .. } => {
+            crate::updater::Status::Available { version, bytes, notes, .. } => {
                 let size = if bytes == 0 { String::new() } else { format!(" ({:.1} MB)", bytes as f64 / 1_048_576.0) };
                 ui.label(RichText::new(format!("Version {version} is available{size}.")).color(t.p.accent_light));
+                if !notes.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("What's new").color(t.text).strong().size(13.0));
+                    ui.label(RichText::new(notes).color(t.dim).size(12.0));
+                    ui.add_space(6.0);
+                }
                 if crate::platform::installs_here() {
                     if accent_button(ui, &t, "Download and install").clicked() {
                         self.update.download(ui.ctx());

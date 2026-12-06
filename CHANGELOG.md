@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8
+
+### Added
+
+- The app checks for an update in the background when it starts. A newer version gets a pop-up with Update now, Later and Skip this version. Settings → General shows the release notes under What's new.
+- CI runs the tests and compiles the TV build for both ARM kinds on every pull request. `android/publish.sh` refuses to publish with uncommitted changes or failing tests, and uses this changelog for the release notes.
+
+### Fixed
+
+- Posters and logos no longer pile up in graphics memory while browsing a large library. Past 96 MB, the ones not seen for longest are let go and reloaded from the disk cache when needed.
+- A damaged save file no longer gets silently replaced by an empty one on the next save. It is kept as `state.json.bad` and the app says so after it starts.
+
 ## 1.7
 
 ### Upgrade note
