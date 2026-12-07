@@ -169,7 +169,12 @@ impl App {
         crate::screens::empty_state(ui, &self.t, icon, title, hint);
     }
 
+    pub(crate) fn can_play_recording(state: &RecState, bytes: u64) -> bool {
+        matches!(state, RecState::Done) || (bytes > 0 && matches!(state, RecState::Failed(_)))
+    }
+
     fn recordings_list(&mut self, ui: &mut egui::Ui, now: f64) {
+
         let t = self.t;
         if self.s.recordings.is_empty() {
             self.empty(ui, Icon::Record, "No recordings", "Use Record on a channel or in the TV guide.");
@@ -214,7 +219,7 @@ impl App {
                             remove = Some(rec.id);
                         }
                     }
-                    RecState::Done => {
+                    RecState::Done | RecState::Failed(_) if Self::can_play_recording(&rec.state, rec.bytes) => {
                         if accent_button(ui, &t, "Play").clicked() {
                             play = Some((rec.file.clone(), rec.title.clone()));
                         }
@@ -1226,5 +1231,21 @@ impl App {
                 }
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod recording_ui_tests {
+    use crate::store::RecState;
+    use super::App;
+
+    #[test]
+    fn a_failed_recording_with_video_can_still_be_played() {
+        assert!(App::can_play_recording(&RecState::Done, 100));
+        assert!(App::can_play_recording(&RecState::Failed("Stopped at 8 GB; the file can be played".into()), 8 << 30));
+        assert!(!App::can_play_recording(&RecState::Failed("The channel sent no video".into()), 0));
+        assert!(!App::can_play_recording(&RecState::Scheduled, 0));
+        assert!(!App::can_play_recording(&RecState::Cancelled, 10));
     }
 }

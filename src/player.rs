@@ -77,6 +77,46 @@ pub struct RecHandle {
 }
 
 /// Copy a live stream (direct TS / HTTP) to `file` until `stop_at` or until stopped.
+
+/// Most bytes a single recording may write, including a file resumed after the app restarts.
+/// About 2 to 4 hours of a typical IPTV stream (4-8 Mbps), or about an hour of a high-bitrate
+/// HD stream. Many Android TVs and USB sticks are 16-32 GB and already hold the system and
+/// apps, so 8 GB leaves room and stops one long recording from filling the volume. There is
+/// no free-space check: the standard library has no portable one, and the cap is the bound.
+pub const RECORD_MAX: u64 = 8 << 30;
+
+pub(crate) fn record_cap_message(cap: u64) -> String {
+    format!("Stopped at {} GB; the file can be played", cap >> 30)
+}
+
+fn hls_read_err(e: std::io::Error) -> String {
+    if e.to_string().contains("larger than the limit") {
+        format!("The stream playlist is larger than {} MB", crate::loader::HLS_MAX >> 20)
+    } else {
+        e.to_string()
+    }
+}
+
+/// Write `data` until `cap` (counting bytes already in the file). Errors when the cap is hit;
+/// any bytes up to the cap are kept, so the partial file can be played.
+fn write_capped(f: &mut impl Write, data: &[u8], bytes: &AtomicU64, cap: u64) -> Result<(), String> {
+    let used = bytes.load(Ordering::Relaxed);
+    if used >= cap {
+        return Err(record_cap_message(cap));
+    }
+    if data.is_empty() {
+        return Ok(());
+    }
+    let room = cap - used;
+    let n = (data.len() as u64).min(room) as usize;
+    f.write_all(&data[..n]).map_err(|e| e.to_string())?;
+    bytes.fetch_add(n as u64, Ordering::Relaxed);
+    if n < data.len() {
+        return Err(record_cap_message(cap));
+    }
+    Ok(())
+}
+
 pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle {
     let h = RecHandle {
         stop: Arc::new(AtomicBool::new(false)),
@@ -94,22 +134,26 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
             let resp = crate::loader::http().get(&url).header("User-Agent", &ua).call().map_err(|e| e.to_string())?;
             let base = { use ureq::ResponseExt; resp.get_uri().to_string() };
             let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-            let mut r = resp.into_body().into_reader();
+            let mut body = resp.into_body().into_reader();
             // Append, so a recording resumed after the app restarts keeps what it already has.
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| e.to_string())?;
             bytes.store(f.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
+            if bytes.load(Ordering::Relaxed) >= RECORD_MAX {
+                return Err(record_cap_message(RECORD_MAX));
+            }
             let mut buf = vec![0u8; 1 << 16];
             // HLS (most IPTV services): the address is a playlist of short video pieces, so
-            // follow it and join the pieces into one file.
-            let first = r.read(&mut buf).map_err(|e| e.to_string())?;
+            // follow it and join the pieces into one file. Capped counts the first chunk too,
+            // and errors instead of silently cutting a huge playlist short.
+            let mut r = crate::loader::Capped::new(&mut body, crate::loader::HLS_MAX);
+            let first = r.read(&mut buf).map_err(|e| hls_read_err(e))?;
             if ctype.contains("mpegurl") || buf[..first].starts_with(b"#EXTM3U") {
                 let mut text = buf[..first].to_vec();
-                (&mut r).take(crate::loader::HLS_MAX).read_to_end(&mut text).map_err(|e| e.to_string())?;
+                r.read_to_end(&mut text).map_err(|e| hls_read_err(e))?;
                 let text = String::from_utf8_lossy(&text).into_owned();
                 return record_hls(text, base, &mut f, stop_at, &ua, &stop, &bytes);
             }
-            f.write_all(&buf[..first]).map_err(|e| e.to_string())?;
-            bytes.fetch_add(first as u64, Ordering::Relaxed);
+            write_capped(&mut f, &buf[..first], &bytes, RECORD_MAX)?;
             if first == 0 {
                 return Err("The stream sent no data".into());
             }
@@ -117,12 +161,11 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
                 if stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at {
                     break;
                 }
-                let n = r.read(&mut buf).map_err(|e| e.to_string())?;
+                let n = body.read(&mut buf).map_err(|e| e.to_string())?;
                 if n == 0 {
                     break;
                 }
-                f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                bytes.fetch_add(n as u64, Ordering::Relaxed);
+                write_capped(&mut f, &buf[..n], &bytes, RECORD_MAX)?;
             }
             Ok(())
         })();
@@ -307,8 +350,7 @@ fn fetch_piece(p: &Piece, f: &mut std::fs::File, ua: &str, stopped: &dyn Fn() ->
         if n == 0 {
             break;
         }
-        f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        bytes.fetch_add(n as u64, Ordering::Relaxed);
+        write_capped(f, &buf[..n], bytes, RECORD_MAX)?;
         left -= n as u64;
     }
     Ok(true)
@@ -340,5 +382,48 @@ mod tests {
         assert_eq!(p[0].range, Some((100, 721)));
         assert_eq!(p[1].range, Some((50, 821)));
         assert_eq!(p[1].url, "http://h/v/main.mp4");
+    }
+
+    #[test]
+    fn a_huge_hls_playlist_errors_instead_of_being_cut_short() {
+        // Same pattern as record(): a first 64 KB read, then the rest, under one cap.
+        let cap = 1000u64;
+        let src = vec![b'a'; 2000];
+        let mut body = src.as_slice();
+        let mut r = crate::loader::Capped::new(&mut body, cap);
+        let mut buf = vec![0u8; 64]; // smaller stand-in for the 64 KB first read
+        let first = r.read(&mut buf).unwrap();
+        assert_eq!(first, 64);
+        let mut text = buf[..first].to_vec();
+        let err = r.read_to_end(&mut text).unwrap_err();
+        assert!(err.to_string().contains("larger than the limit"), "{err}");
+        assert_eq!(text.len() as u64, cap);
+        assert_eq!(hls_read_err(err), "The stream playlist is larger than 10 MB");
+    }
+
+    #[test]
+    fn a_recording_stops_at_the_size_cap_and_keeps_the_file() {
+        let dir = std::env::temp_dir().join("lumen-tv-rec-cap");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("cap.ts");
+        let _ = std::fs::remove_file(&path);
+        let mut f = std::fs::File::create(&path).unwrap();
+        let bytes = AtomicU64::new(0);
+        let cap = 1000u64;
+        write_capped(&mut f, &[1; 800], &bytes, cap).unwrap();
+        let err = write_capped(&mut f, &[2; 300], &bytes, cap).unwrap_err();
+        assert_eq!(err, record_cap_message(cap));
+        assert_eq!(bytes.load(Ordering::Relaxed), cap);
+        drop(f);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), cap);
+        // A file already at the cap (a resume) does not grow.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let bytes = AtomicU64::new(cap);
+        assert!(write_capped(&mut f, &[3; 10], &bytes, cap).is_err());
+        drop(f);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), cap);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(record_cap_message(RECORD_MAX), "Stopped at 8 GB; the file can be played");
+        assert!(record_cap_message(RECORD_MAX).chars().count() <= 40);
     }
 }

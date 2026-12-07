@@ -86,11 +86,17 @@ pub const HLS_MAX: u64 = 10 << 20;
 /// Reader that hands out at most `left` bytes, then fails if the source still has more, and
 /// records that it did. The bytes up to the cap are delivered first, so a guide keeps the part
 /// that was read.
-struct Capped<R> {
+pub(crate) struct Capped<R> {
     inner: R,
     left: u64,
     over: bool,
     hit: Arc<AtomicBool>,
+}
+
+impl<R: Read> Capped<R> {
+    pub(crate) fn new(inner: R, cap: u64) -> Self {
+        Self { inner, left: cap, over: false, hit: Arc::new(AtomicBool::new(false)) }
+    }
 }
 
 impl<R: Read> Read for Capped<R> {
@@ -122,9 +128,9 @@ impl<R: Read> Read for Capped<R> {
 fn maybe_gz(r: Box<dyn Read + Send>, cap: u64) -> (Box<dyn BufRead + Send>, Arc<AtomicBool>) {
     let mut br = BufReader::with_capacity(1 << 16, r);
     let gz = br.fill_buf().map(|b| b.len() >= 2 && b[0] == 0x1f && b[1] == 0x8b).unwrap_or(false);
-    let hit = Arc::new(AtomicBool::new(false));
     let plain: Box<dyn Read + Send> = if gz { Box::new(flate2::read::MultiGzDecoder::new(br)) } else { Box::new(br) };
-    let capped = Capped { inner: plain, left: cap, over: false, hit: hit.clone() };
+    let capped = Capped::new(plain, cap);
+    let hit = capped.hit.clone();
     (Box::new(BufReader::with_capacity(1 << 16, capped)), hit)
 }
 
