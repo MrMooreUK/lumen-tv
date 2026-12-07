@@ -8,6 +8,11 @@ const SECRET_KEYS: [&str; 6] = ["username", "password", "user", "pass", "token",
 const LOGIN_PATHS: [&str; 4] = ["live", "movie", "series", "timeshift"];
 
 /// Hides the login in every link (`scheme://...`) inside `msg`, leaving other text as it is.
+/// Error shown when the TV refuses an update step. The exception text is redacted first.
+pub fn refused_step(text: &str) -> String {
+    format!("The TV refused this step ({}).", redact_urls(text))
+}
+
 pub fn redact_urls(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
@@ -30,11 +35,15 @@ pub fn redact_urls(msg: &str) -> String {
     out
 }
 
-/// One link without its `scheme://`: host part, path and query.
+/// One link without its `scheme://`: host part, path, query and fragment.
 fn redact_link(after: &str) -> String {
-    let (before_q, query) = match after.split_once('?') {
-        Some((a, q)) => (a, Some(q)),
+    let (rest, frag) = match after.split_once('#') {
+        Some((a, f)) => (a, Some(f)),
         None => (after, None),
+    };
+    let (before_q, query) = match rest.split_once('?') {
+        Some((a, q)) => (a, Some(q)),
+        None => (rest, None),
     };
     let (auth, path) = match before_q.split_once('/') {
         Some((a, p)) => (a, Some(p)),
@@ -46,8 +55,11 @@ fn redact_link(after: &str) -> String {
     if let Some(path) = path {
         s.push('/');
         let segs: Vec<&str> = path.split('/').collect();
-        // The first login word that still has USER, PASS and a file after it.
-        let at = segs.iter().enumerate().position(|(i, g)| LOGIN_PATHS.contains(g) && i + 3 < segs.len());
+        // USER and PASS after the login word, even when nothing follows (`/live/USER/PASS`).
+        // The login word is matched without regard to case (`/Live/...`).
+        let at = segs.iter().enumerate().position(|(i, g)| {
+            LOGIN_PATHS.contains(&g.to_ascii_lowercase().as_str()) && i + 2 < segs.len()
+        });
         for (i, g) in segs.iter().enumerate() {
             if i > 0 {
                 s.push('/');
@@ -60,16 +72,23 @@ fn redact_link(after: &str) -> String {
     }
     if let Some(q) = query {
         s.push('?');
-        let parts: Vec<String> = q
-            .split('&')
-            .map(|p| match p.split_once('=') {
-                Some((k, _)) if SECRET_KEYS.contains(&k.to_ascii_lowercase().as_str()) => format!("{k}=***"),
-                _ => p.to_string(),
-            })
-            .collect();
-        s.push_str(&parts.join("&"));
+        s.push_str(&redact_params(q));
+    }
+    if let Some(f) = frag {
+        s.push('#');
+        s.push_str(&redact_params(f));
     }
     s
+}
+
+fn redact_params(q: &str) -> String {
+    q.split('&')
+        .map(|p| match p.split_once('=') {
+            Some((k, _)) if SECRET_KEYS.contains(&k.to_ascii_lowercase().as_str()) => format!("{k}=***"),
+            _ => p.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 #[cfg(test)]
@@ -91,6 +110,14 @@ mod tests {
             ("http://h/timeshift/FAKEU/FAKEP/60/2026-12-02:10-00/42.ts", "http://h/timeshift/***/***/60/2026-12-02:10-00/42.ts"),
             ("portal http://h/c/?mac=00:1A:79:00:00:01&type=stb", "portal http://h/c/?mac=***&type=stb"),
             ("http://h/get.php?Username=FAKEU&PASSWORD=FAKEP", "http://h/get.php?Username=***&PASSWORD=***"),
+            ("http://h/Live/FAKEU/FAKEP/123.ts", "http://h/Live/***/***/123.ts"),
+            ("http://h/MOVIE/FAKEU/FAKEP/9.mp4", "http://h/MOVIE/***/***/9.mp4"),
+            ("http://h/Series/FAKEU/FAKEP/5.mkv", "http://h/Series/***/***/5.mkv"),
+            ("http://h/TIMESHIFT/FAKEU/FAKEP/60/x.ts", "http://h/TIMESHIFT/***/***/60/x.ts"),
+            ("http://h/live/FAKEU/FAKEP", "http://h/live/***/***"),
+            ("http://h/live/FAKEU/FAKEP/", "http://h/live/***/***/"),
+            ("http://h/list.m3u#password=FAKEP", "http://h/list.m3u#password=***"),
+            ("http://h/get.php?type=m3u#username=FAKEU&password=FAKEP", "http://h/get.php?type=m3u#username=***&password=***"),
         ];
         for (input, want) in cases {
             let got = redact_urls(input);
@@ -109,7 +136,18 @@ mod tests {
             redact_urls("\u{e9}\u{1F4FA} http://a/get.php?pass=X then rtsp://u:p@b/s \u{e9}"),
             "\u{e9}\u{1F4FA} http://a/get.php?pass=*** then rtsp://b/s \u{e9}"
         );
-        // A short Xtream-looking path is not mangled.
+        // A short Xtream-looking path is not mangled (no USER/PASS pair).
         assert_eq!(redact_urls("http://h/live/1.ts"), "http://h/live/1.ts");
+        assert_eq!(redact_urls("http://h/Live/1.ts"), "http://h/Live/1.ts");
+        assert_eq!(redact_urls("http://h/list.m3u#type=m3u_plus"), "http://h/list.m3u#type=m3u_plus");
+    }
+
+    #[test]
+    fn the_tv_refused_message_hides_logins() {
+        use super::refused_step;
+        let s = refused_step("install failed: https://u:FAKEP@h/LumenTV.apk?token=SECRET");
+        assert_eq!(s, "The TV refused this step (install failed: https://h/LumenTV.apk?token=***).");
+        assert!(!s.contains("FAKE") && !s.contains("SECRET"));
+        assert_eq!(refused_step("nothing to hide"), "The TV refused this step (nothing to hide).");
     }
 }

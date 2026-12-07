@@ -306,6 +306,17 @@ pub fn day_label(t: i64, now: i64) -> String {
     }
 }
 
+/// How a finished recording is stored. An error (including the 8 GB size cap) is kept as
+/// Failed even when some video was written, so the reason is visible; the file stays on disk.
+pub(crate) fn recording_finish(bytes: u64, err: Option<String>) -> crate::store::RecState {
+    use crate::store::RecState;
+    match err {
+        Some(e) => RecState::Failed(e),
+        None if bytes == 0 => RecState::Failed("The channel sent no video".into()),
+        _ => RecState::Done,
+    }
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<String>) -> Self {
         Self::build(&cc.egui_ctx, shot)
@@ -1732,11 +1743,7 @@ impl App {
                         r.bytes = h.bytes.load(Ordering::Relaxed);
                         if h.done.load(Ordering::Relaxed) {
                             let err = h.error.lock().unwrap().clone();
-                            r.state = match err {
-                                Some(e) if r.bytes == 0 => RecState::Failed(e),
-                                None if r.bytes == 0 => RecState::Failed("The channel sent no video".into()),
-                                _ => RecState::Done,
-                            };
+                            r.state = recording_finish(r.bytes, err);
                             self.recs.remove(&r.id);
                             self.dirty = true;
                         }
@@ -2292,5 +2299,19 @@ mod splash_tests {
         let (phase, leave) = splash_phase(SPLASH_MIN_S + SPLASH_FADE_S, 0.0, true, Some(SPLASH_MIN_S));
         assert_eq!(phase, Splash::Off);
         assert_eq!(leave, Some(SPLASH_MIN_S));
+    }
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use crate::store::RecState;
+
+    #[test]
+    fn a_size_cap_stop_is_visible_even_when_the_file_has_video() {
+        let msg = crate::player::record_cap_message(crate::player::RECORD_MAX);
+        assert!(matches!(super::recording_finish(8 << 30, Some(msg.clone())), RecState::Failed(e) if e == msg));
+        assert!(matches!(super::recording_finish(0, Some("timeout".into())), RecState::Failed(_)));
+        assert!(matches!(super::recording_finish(0, None), RecState::Failed(_)));
+        assert!(matches!(super::recording_finish(100, None), RecState::Done));
     }
 }

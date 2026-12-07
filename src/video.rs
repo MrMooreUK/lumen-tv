@@ -58,6 +58,18 @@ impl Status {
     }
 }
 
+/// Whether this failure has not been logged yet. `logged` remembers the last message so a
+/// new failure (after a retry) is logged once, not on every status poll.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn should_log_failure(logged: &mut Option<String>, error: &str) -> bool {
+    if logged.as_deref() == Some(error) {
+        false
+    } else {
+        *logged = Some(error.to_string());
+        true
+    }
+}
+
 #[cfg(target_os = "android")]
 mod imp {
     use super::{State, Status};
@@ -78,6 +90,8 @@ mod imp {
         /// Last stream opened, to start again after the app comes back from the background.
         last: Option<(String, Option<String>, i64)>,
         failed: Option<String>,
+        /// Last failure already written to the log, so status polls do not repeat it.
+        logged_fail: Option<String>,
         /// 0 = mute, 1 = full. Kept until the player object exists.
         volume: f32,
         /// This pane's sound sync in milliseconds. Kept until the player object exists.
@@ -86,7 +100,7 @@ mod imp {
 
     impl Default for Slot {
         fn default() -> Self {
-            Slot { player: None, pending: None, last: None, failed: None, volume: 1.0, offset_ms: 0 }
+            Slot { player: None, pending: None, last: None, failed: None, logged_fail: None, volume: 1.0, offset_ms: 0 }
         }
     }
 
@@ -154,6 +168,7 @@ mod imp {
         slot.last = Some(req.clone());
         slot.pending = Some(req);
         slot.failed = None;
+        slot.logged_fail = None;
     }
 
     pub fn stop() {
@@ -366,12 +381,15 @@ mod imp {
     }
 
     pub fn status_slot(slot: usize) -> Status {
-        let s = shared().lock().unwrap();
-        let Some(slot) = s.slots.get(slot) else { return Status::default() };
-        if let Some(e) = &slot.failed {
-            log::error!("video: {}", crate::redact::redact_urls(e));
+        let mut s = shared().lock().unwrap();
+        let Some(slot) = s.slots.get_mut(slot) else { return Status::default() };
+        if let Some(e) = slot.failed.clone() {
+            if super::should_log_failure(&mut slot.logged_fail, &e) {
+                log::error!("video: {}", crate::redact::redact_urls(&e));
+            }
             return Status { state: State::Error, what: -2, ..Default::default() };
         }
+        slot.logged_fail = None;
         if slot.pending.is_some() {
             return Status { state: State::Loading, buffering: true, ..Default::default() };
         }
@@ -651,4 +669,19 @@ pub fn fit(area: egui::Rect, w: i32, h: i32) -> egui::Rect {
     let a = w as f32 / h as f32;
     let size = if area.width() / area.height() > a { egui::vec2(area.height() * a, area.height()) } else { egui::vec2(area.width(), area.width() / a) };
     egui::Rect::from_center_size(area.center(), size)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_failure_is_logged_once_until_it_changes() {
+        let mut logged = None;
+        assert!(super::should_log_failure(&mut logged, "could not create the player"));
+        assert!(!super::should_log_failure(&mut logged, "could not create the player"));
+        assert!(super::should_log_failure(&mut logged, "a different error"));
+        assert!(!super::should_log_failure(&mut logged, "a different error"));
+        // A retry that clears the last message logs the same error again.
+        logged = None;
+        assert!(super::should_log_failure(&mut logged, "could not create the player"));
+    }
 }
