@@ -34,6 +34,13 @@ ndk-context = "0.1"
 log = "0.4"
 android_logger = "0.15"
 
+# Host preview window and CI (`cargo test` on Linux, macOS or Windows). Without a window
+# backend, winit 0.30 will not compile on the host ("The platform you're compiling for is
+# not supported"). x11 uses x11-dl (no headers at compile time). wayland uses the crate's
+# rust backend, so CI does not need libwayland-dev. The Android features above are unchanged.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["x11", "wayland"] }
+
 [profile.dev.package."*"]
 opt-level = 2
 
