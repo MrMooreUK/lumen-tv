@@ -309,6 +309,14 @@ impl App {
             self.sel = Some(i);
             self.preview_or_watch(i, now);
         }
+        // While browsing other channels or groups, keep consuming the active preview's frames
+        // even when its picture is off-screen. This also lets a pending preview open.
+        if self.playing.as_ref().is_some_and(|p| {
+            p.mini && (!show_detail || p.channel != self.sel)
+                && p.fail.is_none() && !p.link_wait && p.status.needs_surface()
+        }) {
+            p.add(crate::video::drain_callback(body));
+        }
         // Detail panel.
         if show_detail {
             ui.scope_builder(egui::UiBuilder::new().max_rect(dr.shrink(if compact { 12.0 } else { 16.0 })), |ui| {
@@ -377,21 +385,29 @@ impl App {
         let hov = resp.hovered();
         if let Some((st, since, fail, link_wait)) = preview {
             p.rect_filled(pr, CornerRadius::same(14), Color32::BLACK);
-            let showing = st.width > 0 && matches!(st.state, crate::video::State::Playing | crate::video::State::Paused);
-            if showing {
+            // The callback opens a pending stream. Schedule it even before the first frame.
+            if fail.is_none() && !link_wait && st.needs_surface() {
                 p.add(crate::video::callback(crate::video::fit(pr, st.width, st.height)));
             }
             let note = if let Some(f) = fail {
                 Some(f)
             } else if st.state == crate::video::State::Error {
-                Some("Can't play this channel".to_string())
-            } else if link_wait || !showing || since.is_some_and(|s| now - s > 0.6) {
-                Some("Loading…".to_string())
+                Some(st.error_text())
+            } else if st.state == crate::video::State::Ended {
+                Some("Stream ended".into())
+            } else if st.retries > 0 && !st.has_frame {
+                Some(format!("Reconnecting… (try {})", st.retries))
+            } else if link_wait || st.state == crate::video::State::Loading {
+                Some("Connecting…".into())
+            } else if !st.has_frame {
+                Some("Waiting for picture…".into())
+            } else if since.is_some_and(|s| now - s > 0.6) {
+                Some("Buffering…".into())
             } else {
                 None
             };
             if let Some(n) = note {
-                let g = widgets::fit(&p, &n, t.font(14.0), Color32::WHITE, pr.width() - 40.0);
+                let g = widgets::fit_rows(&p, &n, t.font(14.0), Color32::WHITE, pr.width() - 40.0, 3);
                 p.galley(pr.center() - g.size() / 2.0, g, Color32::WHITE);
             }
             let hint = if self.nav.zone == Zone::Channels { "OK  Full screen" } else { "Full screen" };

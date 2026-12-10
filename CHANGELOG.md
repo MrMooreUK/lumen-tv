@@ -2,6 +2,11 @@
 
 ## 2.2.1
 
+- Live TV previews start on the first press of OK and keep playing while you browse. Going full screen reuses the stream.
+- The Android renderer acquires the latest decoded picture on each render. Stream info reports the rate at which the renderer acquires those pictures.
+- Stream info shows decoding and rendering rates side by side, with distinct messages for buffering, decoder drops and a stalled picture.
+- Playlist refreshes preserve the playing channel and any pending parental PIN prompt.
+- New recordings use distinct files when their titles and start times match.
 - Downloaded updates no longer stay on the TV. The APK is deleted once it is handed to the installer, and any update file left from an earlier version or an interrupted download is removed when the app starts.
 
 ## 2.2

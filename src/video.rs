@@ -35,9 +35,16 @@ pub struct Status {
     pub dur_ms: i64,
     /// Reconnect attempt of a live stream that dropped (0 when it is not reconnecting).
     pub retries: i32,
+    /// The GL renderer has acquired a picture from the current stream.
+    pub has_frame: bool,
 }
 
 impl Status {
+    /// Opening the decoder and draining its output both require the GL callback.
+    pub fn needs_surface(self) -> bool {
+        matches!(self.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background)
+    }
+
     /// Friendly text for an engine error.
     pub fn error_text(&self) -> String {
         // `what` is the engine's error code (Media3 PlaybackException: 1xxx general, 2xxx network,
@@ -52,6 +59,7 @@ impl Status {
             (3001..=3004, _) => "This stream's format could not be read.",
             (4001..=4005, _) => "The TV's video chip cannot decode this channel's picture format.",
             (5001 | 5002, _) => "The TV could not play this channel's sound.",
+            (-2, _) => "The TV could not start the video renderer. Press OK to try again.",
             _ => "The channel did not start. It may be offline.",
         };
         if self.extra > 0 { format!("{why} (code {}, HTTP {})", self.what, self.extra) } else { format!("{why} (code {})", self.what) }
@@ -181,6 +189,7 @@ mod imp {
         let mut s = shared().lock().unwrap();
         for slot in &mut s.slots {
             slot.pending = slot.last.clone();
+            slot.failed = None;
         }
     }
 
@@ -192,6 +201,7 @@ mod imp {
         }
         for slot in &mut s.slots {
             slot.pending = slot.last.clone();
+            slot.failed = None;
         }
     }
 
@@ -335,11 +345,11 @@ mod imp {
     fn read_status(player: &GlobalRef) -> Status {
         let v = with_env(|env| {
             let arr = JIntArray::from(env.call_method(player, "status", "()[I", &[])?.l()?);
-            let mut v = [0i32; 9];
+            let mut v = [0i32; 10];
             env.get_int_array_region(&arr, 0, &mut v)?;
             Ok(v)
-        })
-        .unwrap_or_default();
+        });
+        let Some(v) = v else { return Status { state: State::Error, what: -2, ..Default::default() } };
         Status {
             state: match v[0] {
                 1 => State::Loading,
@@ -358,6 +368,7 @@ mod imp {
             pos_ms: v[6] as i64,
             dur_ms: v[7] as i64,
             retries: v[8],
+            has_frame: v[9] != 0,
         }
     }
 
@@ -461,7 +472,7 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
     }
 
     /// Runs inside egui's painter with the GL context current. `slot` is one pane of multi-view.
-    fn paint(gl: &Arc<glow::Context>, slot: usize) {
+    fn paint(gl: &Arc<glow::Context>, slot: usize, draw: bool) {
         let slot = slot.min(SLOTS - 1);
         let mut s = shared().lock().unwrap();
         let key = Arc::as_ptr(gl) as usize;
@@ -509,7 +520,7 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
             push_vol = true;
         }
         if let Some((url, ua, start_ms)) = s.slots[slot].pending.take() {
-            with_env(|env| {
+            let opened = with_env(|env| {
                 let u = env.new_string(&url)?;
                 let a = env.new_string(ua.as_deref().unwrap_or(""))?;
                 env.call_method(
@@ -520,6 +531,10 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
                 )
                 .map(|_| ())
             });
+            if opened.is_none() {
+                s.slots[slot].failed = Some("could not open the video renderer".into());
+                return;
+            }
         }
         if push_vol {
             let volume = s.slots[slot].volume;
@@ -530,13 +545,24 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
                 Ok(())
             });
         }
-        let m = with_env(|env| {
-            let arr = JFloatArray::from(env.call_method(&player, "frame", "()[F", &[])?.l()?);
+        // updateTexImage binds the external texture, even when there's no picture to draw yet.
+        unsafe { gl.active_texture(glow::TEXTURE0) };
+        let frame = with_env(|env| {
+            let result = env.call_method(&player, "frame", "()[F", &[])?.l()?;
+            if !draw || result.is_null() {
+                return Ok(None);
+            }
+            let arr = JFloatArray::from(result);
             let mut m = [0f32; 16];
             env.get_float_array_region(&arr, 0, &mut m)?;
-            Ok(m)
+            Ok(Some(m))
         });
-        let Some(m) = m else { return };
+        unsafe { gl.bind_texture(TEXTURE_EXTERNAL_OES, None) };
+        let Some(frame) = frame else {
+            s.slots[slot].failed = Some("could not acquire a video frame".into());
+            return;
+        };
+        let Some(m) = frame else { return };
         let g = s.gl.as_ref().unwrap();
         unsafe {
             gl.disable(glow::BLEND);
@@ -557,9 +583,17 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
     }
 
     pub fn callback_slot(slot: usize, rect: egui::Rect) -> egui::PaintCallback {
+        surface_callback(slot, rect, true)
+    }
+
+    pub fn drain_callback(rect: egui::Rect) -> egui::PaintCallback {
+        surface_callback(0, rect, false)
+    }
+
+    fn surface_callback(slot: usize, rect: egui::Rect, draw: bool) -> egui::PaintCallback {
         egui::PaintCallback {
             rect,
-            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| paint(painter.gl(), slot))),
+            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| paint(painter.gl(), slot, draw))),
         }
     }
 
@@ -613,13 +647,20 @@ mod imp {
         callback_slot(0, rect)
     }
     pub fn callback_slot(_slot: usize, rect: egui::Rect) -> egui::PaintCallback {
-        egui::PaintCallback { rect, callback: std::sync::Arc::new(()) }
+        egui::PaintCallback {
+            rect,
+            callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(|_, _| {})),
+        }
+    }
+
+    pub fn drain_callback(rect: egui::Rect) -> egui::PaintCallback {
+        callback(rect)
     }
     pub const AVAILABLE: bool = false;
 }
 
 pub use imp::{
-    audio_tracks, select_text, stream_info, subtitles, text_tracks, callback, callback_slot, configure, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
+    audio_tracks, select_text, stream_info, subtitles, text_tracks, callback, callback_slot, configure, drain_callback, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
     status_slot, stop, stop_slot, AVAILABLE,
 };
 #[cfg(target_os = "android")]

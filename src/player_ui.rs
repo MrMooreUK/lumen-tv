@@ -2,8 +2,8 @@
 //!
 //! Remote while watching:
 //! * Live TV: Up / Down = previous / next channel in the list it was picked from (wraps round);
-//!   OK = show the info banner; hold OK = channel options; Play/Pause pauses; Left / Right jump
-//!   10 s when the provider's stream allows it; Back = close.
+//!   OK = open the channel list; hold OK = channel options; Play/Pause pauses; Left / Right jump
+//!   10 s when the provider's stream allows it; Back = return to the Live TV preview when available.
 //! * Films, episodes, catch-up, recordings: OK or Play/Pause = pause / play; Left / Right = jump
 //!   back / forward 10 s; hold OK = player options; Back = close.
 //! * Multi-view: Left / Right choose a picture, Up / Down change that channel, OK fills the
@@ -60,21 +60,6 @@ impl App {
         self.playing.as_ref().is_some_and(|p| !p.mini)
     }
 
-    /// OK on a channel in the Live TV list: start it in the preview picture, or, when it is
-    /// already playing there, go full screen. Films and shows open full screen straight away.
-    pub fn preview_or_watch(&mut self, i: usize, now: f64) {
-        let live = self.lib.channels.get(i).is_some_and(|c| c.kind == crate::model::Kind::Live);
-        let previewing = self.playing.as_ref().is_some_and(|p| p.mini && p.channel == Some(i));
-        if !live || previewing || self.s.settings.player != 0 || !video::AVAILABLE {
-            self.play(i, now);
-            return;
-        }
-        self.play(i, now);
-        if let Some(p) = self.playing.as_mut().filter(|p| p.channel == Some(i)) {
-            p.mini = true;
-        }
-    }
-
     /// Full screen → the Live TV list, with the channel still playing in the preview.
     fn to_preview(&mut self) {
         let Some(p) = self.playing.as_mut() else { return };
@@ -83,14 +68,9 @@ impl App {
         p.syncing = false;
         let ch = p.channel;
         self.toasts.retain(|t| t.text != BACK_ASK);
-        if self.screen != Screen::Tv {
-            self.go_screen(Screen::Tv);
-        }
         if let Some(ci) = ch {
-            self.sel = Some(ci);
-            self.scroll_to_sel = true;
+            self.select_live_channel(ci);
         }
-        self.nav.zone = crate::nav::Zone::Channels;
     }
 
     /// Keep the preview's status current (the full-screen player does this in player_screen).
@@ -107,13 +87,6 @@ impl App {
         }
         p.status = st;
         ctx.request_repaint();
-    }
-
-    pub fn close_player(&mut self) {
-        // Pause and Back, or Back on its own: keep the place in a film or episode.
-        self.remember_progress(true);
-        video::stop();
-        self.playing = None;
     }
 
     /// Write the current film or episode position. Live TV is skipped. `force` is used when leaving.
@@ -158,12 +131,6 @@ impl App {
         }
         // Blocked channels ask for the PIN first; the current one keeps playing meanwhile.
         self.play(next, now);
-    }
-
-    /// Channels Up / Down and the channel list go through: the group the channel was picked
-    /// from, or every live channel.
-    fn zap_list(&self, cur: usize) -> Vec<usize> {
-        if self.zap.contains(&cur) { self.zap.clone() } else { self.lib.live.clone() }
     }
 
     /// Channel list over the video, opened with OK on a live channel: each channel with what is
@@ -344,7 +311,12 @@ impl App {
             }
             return;
         }
-        let list_open = self.playing.as_ref().and_then(|p| p.list);
+        let list_open = self.playing.as_mut().and_then(|p| {
+            if now >= p.list_until {
+                p.list = None;
+            }
+            p.list
+        });
         if let Some(hi) = list_open {
             let list = self.zap_list(channel.unwrap_or(hi));
             let n = list.len().max(1) as i32;
@@ -415,7 +387,10 @@ impl App {
         }
         if st.state == State::Error {
             match b {
-                Btn::Ok => video::restart(),
+                Btn::Ok => {
+                    self.reset_stream_info();
+                    video::restart();
+                }
                 Btn::Right => self.open_in_other_app(now),
                 Btn::Up if live => self.zap(-1, now),
                 Btn::Down if live => self.zap(1, now),
@@ -479,7 +454,7 @@ impl App {
         let mut st = video::status();
         // Build screenshots of the playing state (no video on the preview): LUMEN_OSD=1.
         if self.shot.is_some() && std::env::var("LUMEN_OSD").is_ok() {
-            st = video::Status { state: State::Playing, width: 1920, height: 1080, ..Default::default() };
+            st = video::Status { state: State::Playing, width: 1920, height: 1080, has_frame: true, ..Default::default() };
         }
         if st.state == State::Background {
             // Home sent the app away and stopped the picture. Save the place, then carry on.
@@ -521,18 +496,20 @@ impl App {
         let link_wait = self.playing.as_ref().is_some_and(|p| p.link_wait);
         let fail = self.playing.as_ref().and_then(|p| p.fail.clone());
         let info_mode = self.s.settings.stream_info;
-        if info_mode > 0 {
+        if info_mode > 0 && st.state == State::Loading && !st.has_frame && self.stream_now.is_some() {
+            self.reset_stream_info();
+        }
+        if info_mode > 0 && st.state != State::Loading {
             self.poll_stream_info(now);
         }
-        let info = self.stream_now.clone();
-        let hist = self.stream_hist.clone();
         let Some(p) = self.playing.as_mut() else { return };
-        if fail.is_none() && !link_wait && matches!(st.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background) && video::AVAILABLE {
+        if fail.is_none() && !link_wait && st.needs_surface() && video::AVAILABLE {
             ui.painter().add(video::callback(video::fit_mode(r, st.width, st.height, self.s.settings.picture_size)));
         }
 
         // Subtitles: bottom centre, above the banner when it is up.
-        let subs = if video::in_pip() { String::new() } else { video::subtitles(0) };
+        let in_pip = video::in_pip();
+        let subs = if in_pip { String::new() } else { video::subtitles(0) };
         let title = p.title.clone();
         if now >= p.banner_until {
             // The info panel for another channel closes with the panel timeout; nothing changes.
@@ -546,9 +523,9 @@ impl App {
             let lift = if banner && p.list.is_none() { 210.0 } else { 0.0 };
             paint_subtitles(&painter, r, &subs, lift);
         }
-        if !video::in_pip() {
+        if !in_pip {
             let error_up = fail.is_some() || st.state == State::Error;
-            crate::stream_info::paint(&painter, r, &t, info_mode, info.as_ref(), &hist, st.buffering, error_up);
+            crate::stream_info::paint(&painter, r, &t, info_mode, self.stream_now.as_ref(), &self.stream_hist, st, error_up);
         }
 
         // Connecting, a portal lookup, or a stall that has already lasted long enough to be worth showing.
@@ -690,7 +667,7 @@ impl App {
             let cell = Rect::from_min_size(pos2(area.left() + (i % cols) as f32 * (w + gap), area.top() + (i / cols) as f32 * (h + gap)), vec2(w, h));
             painter.rect_filled(cell, CornerRadius::ZERO, Color32::BLACK);
             let st = video::status_slot(i);
-            let show_video = video::AVAILABLE && matches!(st.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background);
+            let show_video = video::AVAILABLE && st.needs_surface();
             if let Some((_, _, hue, _, initials, pic)) = infos.get(i).and_then(|x| x.as_ref()) {
                 if !show_video {
                     let poster = Rect::from_center_size(cell.center(), vec2(cell.height() * 0.42, cell.height() * 0.62).min(cell.size() * 0.7));

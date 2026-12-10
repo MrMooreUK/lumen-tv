@@ -51,8 +51,11 @@ impl NumEntry {
 }
 
 /// First live channel with this number that is not hidden.
-pub fn channel_by_number(lib: &crate::model::Library, hidden: &std::collections::HashSet<String>, n: u32) -> Option<usize> {
-    lib.live.iter().copied().find(|&i| lib.channels[i].number == n && !hidden.contains(&lib.channels[i].key))
+fn channel_by_number(lib: &crate::model::Library, hidden: &std::collections::HashSet<String>, hidden_groups: &[String], n: u32) -> Option<usize> {
+    lib.live.iter().copied().find(|&i| {
+        let c = &lib.channels[i];
+        c.number == n && !hidden.contains(&c.key) && !hidden_groups.contains(&c.group)
+    })
 }
 
 /// What a Back press does once overlays (the player, keyboard, menus) are closed.
@@ -608,6 +611,21 @@ impl App {
         self.nav.zone = Zone::Rail;
     }
 
+    /// Bring the tuned channel into view, even when it came from outside the current group.
+    pub(crate) fn select_live_channel(&mut self, ci: usize) {
+        if !self.cat_list(self.cat).contains(&ci) {
+            self.cat = if self.s.settings.show_all_cat {
+                Cat::All
+            } else {
+                self.lib.groups.iter().position(|g| g.channels.contains(&ci)).map_or(Cat::All, Cat::Group)
+            };
+            self.pending_offset = None;
+        }
+        self.sel = Some(ci);
+        self.scroll_to_sel = true;
+        self.nav.zone = Zone::Channels;
+    }
+
     /// Live TV with the list, the groups, or the rail in front. Nothing else is open.
     fn on_tv_home(&self) -> bool {
         self.screen == Screen::Tv && matches!(self.nav.zone, Zone::Rail | Zone::Groups | Zone::Channels)
@@ -903,12 +921,13 @@ impl App {
     fn num_commit(&mut self, now: f64) {
         let Some(e) = self.num_entry.take() else { return };
         self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
-        match channel_by_number(&self.lib, &self.hidden, e.value) {
+        match channel_by_number(&self.lib, &self.hidden, &self.s.hidden_groups, e.value) {
             Some(ci) => {
                 self.sel = Some(ci);
                 self.scroll_to_sel = true;
                 // In the Live TV list a typed number plays in the preview, like OK does.
                 if self.screen == Screen::Tv && !self.fullscreen() {
+                    self.select_live_channel(ci);
                     self.preview_or_watch(ci, now);
                 } else {
                     self.play(ci, now);
@@ -944,6 +963,12 @@ impl App {
         // A double tap leaves from any screen. On Live TV a slower second press does too.
         // Left still moves between the rail, groups and the channel list.
         if b == Back {
+            if self.moving.is_none() && self.on_tv_home() && self.playing.as_ref().is_some_and(|p| p.mini) {
+                self.close_player();
+                self.nav.last_back = f64::NEG_INFINITY;
+                self.toasts.retain(|t| t.text != "Press Back again to exit");
+                return;
+            }
             match exit_step(self.on_tv_home(), self.nav.last_back, now) {
                 (ExitStep::Leave, last) => {
                     self.nav.last_back = last;
@@ -1042,7 +1067,6 @@ impl App {
                             self.channel_menu(s);
                         }
                     }
-                    Back if self.playing.as_ref().is_some_and(|p| p.mini) => self.close_player(),
                     Left | Back => self.nav.zone = Zone::Groups,
                     Right => {
                         if self.sel.is_some() {
@@ -1416,7 +1440,7 @@ impl App {
         }
         items.push((if bl { "Unblock channel" } else { "Block channel" }.to_string(), MenuAct::Block(ci)));
         items.push(("Hide channel".to_string(), MenuAct::Hide(ci)));
-        let watching = self.playing.as_ref().is_some_and(|p| p.channel == Some(ci) || p.pane_ch.contains(&ci));
+        let watching = self.playing.as_ref().is_some_and(|p| !p.mini && (p.channel == Some(ci) || p.pane_ch.contains(&ci)));
         if watching {
             items.push(("Sleep timer".into(), MenuAct::SleepList));
             items.push(("Audio track".into(), MenuAct::AudioList));
@@ -1718,7 +1742,7 @@ impl App {
             MenuAct::StreamInfo => {
                 let m = (self.s.settings.stream_info + 1) % crate::stream_info::MODES.len() as u8;
                 self.s.settings.stream_info = m;
-                self.stream_hist.clear();
+                self.reset_stream_info();
                 self.dirty = true;
                 self.toast(format!("Stream info: {}", crate::stream_info::MODES[m as usize]), now);
             }
@@ -2241,11 +2265,11 @@ mod tests {
         lib.channels = crate::m3u::parse(text, 1, 0).channels;
         lib.finish();
         let mut hidden = std::collections::HashSet::new();
-        assert_eq!(channel_by_number(&lib, &hidden, 1).map(|i| lib.channels[i].name.as_str()), Some("One"));
-        assert_eq!(channel_by_number(&lib, &hidden, 7).map(|i| lib.channels[i].name.as_str()), Some("Seven"));
+        assert_eq!(channel_by_number(&lib, &hidden, &[], 1).map(|i| lib.channels[i].name.as_str()), Some("One"));
+        assert_eq!(channel_by_number(&lib, &hidden, &[], 7).map(|i| lib.channels[i].name.as_str()), Some("Seven"));
         hidden.insert(lib.channels[1].key.clone());
-        assert_eq!(channel_by_number(&lib, &hidden, 7).map(|i| lib.channels[i].name.as_str()), Some("Other seven"));
-        assert_eq!(channel_by_number(&lib, &hidden, 99), None);
+        assert_eq!(channel_by_number(&lib, &hidden, &[], 7).map(|i| lib.channels[i].name.as_str()), Some("Other seven"));
+        assert_eq!(channel_by_number(&lib, &hidden, &[], 99), None);
     }
 
     #[test]
@@ -2351,6 +2375,27 @@ mod tests {
         assert!(app.num_entry.is_none());
         assert!(matches!(app.pin, Some((PinAction::Play(1), _))));
         assert!(app.playing.is_none());
+    }
+
+    #[test]
+    fn typing_a_channel_number_reveals_its_row_and_skips_hidden_groups() {
+        let (mut app, _) = app_with_groups();
+        let one = app.lib.channels[0].number;
+        let three = app.lib.channels[2].number;
+        app.s.settings.show_all_cat = true;
+        app.cat = crate::app::Cat::Group(0);
+        app.nav.zone = super::Zone::Groups;
+        app.s.hidden_groups.push("B".into());
+        app.num_entry = Some(NumEntry { value: three, digits: 1, last: 0.0 });
+        app.num_commit(1.0);
+        assert!(app.sel.is_none());
+        app.cat = crate::app::Cat::Group(2);
+        app.num_entry = Some(NumEntry { value: one, digits: 1, last: 1.0 });
+        app.num_commit(2.0);
+        assert_eq!(app.cat, crate::app::Cat::All);
+        assert_eq!(app.sel, Some(0));
+        assert_eq!(app.nav.zone, super::Zone::Channels);
+        assert!(app.scroll_to_sel);
     }
 
     #[test]
