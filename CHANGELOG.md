@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1
+
+- Downloaded updates no longer stay on the TV. The APK is deleted once it is handed to the installer, and any update file left from an earlier version or an interrupted download is removed when the app starts.
+
 ## 2.2
 
 ### Watching

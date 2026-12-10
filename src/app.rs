@@ -314,6 +314,10 @@ impl App {
     /// `new` without the window: tests build the app from a bare egui context.
     pub(crate) fn build(ctx: &egui::Context, shot: Option<String>) -> Self {
         let screenshot = shot.is_some();
+        if !screenshot {
+            // An update APK from an earlier version is never needed once the app runs again.
+            crate::updater::clear_downloads();
+        }
         let (s, load_problem) = if screenshot { (Saved::default(), None) } else { store::load() };
         theme::install_fonts(ctx);
         let t = theme::Ui::new(s.settings.theme, s.settings.font_size);

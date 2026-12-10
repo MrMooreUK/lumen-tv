@@ -189,10 +189,15 @@ impl Update {
                         self.status = Status::Downloading { version, got, total };
                     }
                 }
-                Msg::File(Ok(path)) => match crate::platform::install_apk(&path) {
-                    Ok(()) => self.status = Status::Installing,
-                    Err(e) => self.status = Status::Failed(e),
-                },
+                Msg::File(Ok(path)) => {
+                    let r = crate::platform::install_apk(&path);
+                    // The installer has its own copy now (or refused it): the APK is not needed.
+                    let _ = std::fs::remove_file(&path);
+                    match r {
+                        Ok(()) => self.status = Status::Installing,
+                        Err(e) => self.status = Status::Failed(e),
+                    }
+                }
                 Msg::File(Err(e)) => self.status = Status::Failed(e),
             }
         }
@@ -311,13 +316,46 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).build().into()
 }
 
+const UPDATE_FILE: &str = "LumenTV-update.apk";
+const PARTIAL_FILE: &str = "LumenTV-update.apk.partial";
+
+/// Delete downloaded update files: the APK of a version already handed to the installer (or
+/// installed), and any half-finished download. Called at launch and before each new download.
+pub fn clear_downloads() {
+    if let Some(dir) = crate::platform::cache_dir() {
+        clear_downloads_in(&dir);
+    }
+}
+
+fn clear_downloads_in(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        // Also older naming (`LumenTV-1.2.apk` and the like) if any was ever left behind.
+        let ours = name == UPDATE_FILE || name == PARTIAL_FILE || (name.starts_with("LumenTV") && (name.ends_with(".apk") || name.ends_with(".apk.partial")));
+        if ours && e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn download(url: &str, sha_url: &str, bytes: u64, tx: &Sender<Msg>, ctx: &eframe::egui::Context) -> Result<PathBuf, String> {
+    let dir = crate::platform::cache_dir().ok_or_else(|| "No cache folder on this device.".to_string())?;
+    clear_downloads_in(&dir);
+    let r = download_to(&dir, url, sha_url, bytes, tx, ctx);
+    if r.is_err() {
+        clear_downloads_in(&dir);
+    }
+    r
+}
+
+fn download_to(dir: &std::path::Path, url: &str, sha_url: &str, bytes: u64, tx: &Sender<Msg>, ctx: &eframe::egui::Context) -> Result<PathBuf, String> {
     let http = agent();
     let expect = parse_sha(&get_text(&http, sha_url)?)?;
-    let dir = crate::platform::cache_dir().ok_or_else(|| "No cache folder on this device.".to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join("LumenTV-update.apk");
-    let partial = dir.join("LumenTV-update.apk.partial");
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let dest = dir.join(UPDATE_FILE);
+    let partial = dir.join(PARTIAL_FILE);
     let total = if bytes == 0 { MAX_BYTES } else { bytes.min(MAX_BYTES) };
     let mut file = std::fs::File::create(&partial).map_err(|e| format!("Could not save the update: {e}"))?;
     let resp = http
@@ -445,6 +483,22 @@ mod tests {
         u.tx.send(Msg::Checked(Ok(rel("999.0")))).unwrap();
         u.poll(&ctx);
         assert_eq!(u.take_announcement(), None);
+    }
+
+    #[test]
+    fn clearing_downloads_removes_only_update_files() {
+        let d = std::env::temp_dir().join(format!("lumen-upd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("art")).unwrap();
+        for f in [UPDATE_FILE, PARTIAL_FILE, "LumenTV-2.1.apk", "art/poster", "keep.txt"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        clear_downloads_in(&d);
+        let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, vec!["art".to_string(), "keep.txt".to_string()]);
+        assert!(d.join("art/poster").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
