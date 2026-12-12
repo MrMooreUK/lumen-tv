@@ -167,7 +167,7 @@ impl App {
                 ui.add_space(8.0);
                 section_label(ui, &t, "Groups");
             });
-            egui::ScrollArea::vertical().id_salt("groups").auto_shrink([false, false]).show(ui, |ui| {
+            let out = egui::ScrollArea::vertical().id_salt("groups").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (cat, name, n, ic) in &cats {
                     let sel = self.cat == *cat;
@@ -200,6 +200,7 @@ impl App {
                     }
                 }
             });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         });
         }
 
@@ -511,7 +512,7 @@ impl App {
         let mut toggle: Option<(i64, i64, String)> = None;
         self.nav.counts[1] = next.len();
         let uz = self.nav.zone == Zone::UpNext;
-        egui::ScrollArea::vertical().id_salt("next").max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+        let out = egui::ScrollArea::vertical().id_salt("next").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
             for (k, pg) in next.iter().enumerate() {
                 let (resp, r) = widgets::row(ui, 40.0, false, &t);
                 if ring && uz && self.nav.idx == k {
@@ -539,6 +540,7 @@ impl App {
                 resp.on_hover_text(if on { "Delete reminder" } else { "Remind me" });
             }
         });
+        widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         if let Some((s, e, ti)) = toggle {
             self.remind(ci, s, e, &ti, now);
         }
@@ -683,7 +685,7 @@ impl App {
                 return;
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            let mut sa = egui::ScrollArea::vertical().id_salt(("grid", self.guide_cat)).auto_shrink([false, false]);
+            let mut sa = egui::ScrollArea::vertical().id_salt(("grid", self.guide_cat)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]);
             if self.nav.guide_scroll {
                 self.nav.guide_scroll = false;
                 if let Some(pos) = sel.and_then(|(c, _)| list.iter().position(|x| *x == c)) {
@@ -800,6 +802,7 @@ impl App {
                 range
             });
             self.nav.guide_vis = out.inner;
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         });
         // Now marker on the time ruler; each row draws its part of the line under its cells.
         let nx = x_of(ts);
@@ -968,7 +971,7 @@ impl App {
         if show_cats {
         ui.scope_builder(egui::UiBuilder::new().max_rect(gr.shrink(10.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            egui::ScrollArea::vertical().id_salt(("vodcats", title)).auto_shrink([false, false]).show(ui, |ui| {
+            let out = egui::ScrollArea::vertical().id_salt(("vodcats", title)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(ui, |ui| {
                 let mut entries = vec![(None, all_name.to_string(), 0usize)];
                 entries.extend(groups.iter().enumerate().map(|(i, (n, c))| (Some(i), n.clone(), *c)));
                 for (gi, name, n) in entries {
@@ -992,6 +995,7 @@ impl App {
                     }
                 }
             });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         });
         }
         // Continue watching sits above the posters. Up from the first poster row moves into it.
@@ -1571,7 +1575,7 @@ impl App {
             ui.add_space(12.0);
             section_label(ui, &t, "Episodes");
             let mut play: Option<usize> = fire.filter(|k| *k >= nbtn).and_then(|k| eps.get(k - nbtn).copied());
-            egui::ScrollArea::vertical().id_salt(("eps", ci)).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+            let out = egui::ScrollArea::vertical().id_salt(("eps", ci)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (k, &e) in eps.iter().enumerate() {
                     let (resp, r) = widgets::row(ui, 36.0, false, &t);
@@ -1590,6 +1594,7 @@ impl App {
                     }
                 }
             });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
             if let Some(e) = play {
                 self.play(e, now);
             }

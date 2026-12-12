@@ -2254,6 +2254,8 @@ impl eframe::App for App {
             });
             if matches!(phase, Splash::Off) {
                 self.overlays(&ctx);
+                // Menus and the channel list over the video mark their focus with the ring too.
+                self.ring.paint(&ctx, &t);
             }
             self.nav.fire = None;
         } else {

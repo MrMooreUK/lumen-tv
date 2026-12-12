@@ -5,7 +5,10 @@ use crate::app::App;
 use crate::store;
 use crate::theme;
 use crate::widgets;
-use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, Sense};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense};
+
+/// Space kept clear above and below a pop-up menu.
+const MENU_MARGIN: f32 = 24.0;
 
 impl App {
     pub fn open_speed_test(&mut self) {
@@ -212,28 +215,46 @@ impl App {
         let idx = m.idx;
         let check = m.check;
         let mut pick = None;
+        // A long menu (Hold OK while watching has up to 17 items) scrolls inside the screen
+        // instead of growing past it. The title, padding and frame take about 90 points.
+        let max_list_h = (ctx.content_rect().height() - 2.0 * MENU_MARGIN - 90.0).max(120.0);
         let resp = egui::Modal::new(egui::Id::unique("options")).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(egui::RichText::new(&title).size(17.0).strong());
             ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for (k, label) in items.iter().enumerate() {
-                let (resp, r) = widgets::row(ui, 40.0, k == idx && ring, &t);
-                ui.painter().text(egui::pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, label, t.font(14.0), t.text);
-                if check == Some(k) {
-                    // Tick for the current value (drawn: the TV font has no tick character).
-                    let c = egui::pos2(r.right() - 22.0, r.center().y);
-                    let st = egui::Stroke::new(2.2, t.p.accent_light);
-                    ui.painter().line_segment([c + egui::vec2(-6.0, 0.0), c + egui::vec2(-2.0, 4.5)], st);
-                    ui.painter().line_segment([c + egui::vec2(-2.0, 4.5), c + egui::vec2(6.0, -5.0)], st);
+            let out = egui::ScrollArea::vertical().id_salt("options-list").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(max_list_h).auto_shrink([false, true]).show(ui, |ui| {
+                // Let focus rings draw past the list's sides; top and bottom stay clipped to it.
+                let c = ui.clip_rect();
+                ui.set_clip_rect(Rect::from_min_max(pos2(c.left() - 8.0, c.top()), pos2(c.right() + 8.0, c.bottom())));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                // Leave a gutter for the scroll rail when the list is longer than the screen allows.
+                if items.len() as f32 * 44.0 > max_list_h {
+                    ui.set_max_width(ui.available_width() - 14.0);
                 }
-                if k == idx && ring {
-                    widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                for (k, label) in items.iter().enumerate() {
+                    let (resp, r) = widgets::row(ui, 40.0, k == idx && ring, &t);
+                    ui.painter().text(egui::pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, label, t.font(14.0), t.text);
+                    if check == Some(k) {
+                        // Tick for the current value (drawn: the TV font has no tick character).
+                        let c = egui::pos2(r.right() - 22.0, r.center().y);
+                        let st = egui::Stroke::new(2.2, t.p.accent_light);
+                        ui.painter().line_segment([c + egui::vec2(-6.0, 0.0), c + egui::vec2(-2.0, 4.5)], st);
+                        ui.painter().line_segment([c + egui::vec2(-2.0, 4.5), c + egui::vec2(6.0, -5.0)], st);
+                    }
+                    if k == idx {
+                        // Keep the focused item on screen (scrolls only when it is not fully shown;
+                        // the margin keeps its focus ring clear of the edge).
+                        ui.scroll_to_rect(r.expand(6.0), None);
+                        if ring {
+                            widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                        }
+                    }
+                    if resp.clicked() {
+                        pick = Some(k);
+                    }
                 }
-                if resp.clicked() {
-                    pick = Some(k);
-                }
-            }
+            });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         });
         if let Some(k) = pick {
             if let Some(m) = self.menu.take() {
