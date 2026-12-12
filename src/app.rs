@@ -159,6 +159,12 @@ struct SeriesJob {
     rx: std::sync::mpsc::Receiver<crate::xtream::LoadOut>,
 }
 
+struct VodJob {
+    key: (u64, String),
+    generation: u64,
+    rx: std::sync::mpsc::Receiver<Option<crate::xtream::VodDetail>>,
+}
+
 /// One film or show found by Search.
 #[derive(Clone)]
 pub struct SearchTitle {
@@ -258,6 +264,9 @@ pub struct App {
     /// Shows that were asked and did not return details. Cleared when a playlist reloads.
     series_miss: HashSet<(u64, String)>,
     series_job: Option<SeriesJob>,
+    /// Film details and failed lookups, keyed by playlist id and stream id.
+    vod_info: HashMap<(u64, String), Option<crate::xtream::VodDetail>>,
+    vod_job: Option<VodJob>,
     /// Gliding remote focus ring.
     pub ring: widgets::FocusRing,
     /// Screen-change fade: which screen is on show and since when.
@@ -284,6 +293,8 @@ pub struct App {
     pub(crate) speed: Option<crate::speedtest::SpeedTest>,
     /// Generation of the latest playlist load; results from older loads are ignored.
     load_gen: u64,
+    library_gen: u64,
+    pending_ratings: Vec<(usize, String)>,
     /// The launch check was started; record the time once GitHub answers.
     update_stamp_pending: bool,
     /// Messages from startup (a damaged save file) shown once the splash has gone.
@@ -397,6 +408,8 @@ impl App {
             series_info: HashMap::new(),
             series_miss: HashSet::new(),
             series_job: None,
+            vod_info: HashMap::new(),
+            vod_job: None,
             ring: Default::default(),
             shown_screen: None,
             shown_view: 0,
@@ -406,6 +419,8 @@ impl App {
             early_lib: false,
             update_checked: false,
             load_gen: 0,
+            library_gen: 0,
+            pending_ratings: Vec::new(),
             stream_now: None,
             stream_hist: std::collections::VecDeque::new(),
             stream_polled: 0.0,
@@ -474,6 +489,8 @@ impl App {
     }
 
     pub fn reload(&mut self, ctx: &egui::Context) {
+        self.pending_ratings.clear();
+        self.vod_info.retain(|_, detail| detail.is_some());
         let real = self.s.playlists.iter().any(|p| p.enabled);
         self.loading = Some(if real { "Updating playlists…".into() } else { "Loading…".into() });
         loader::spawn(
@@ -1159,6 +1176,95 @@ impl App {
         }
     }
 
+    pub(crate) fn request_vod(&mut self, c: &crate::model::Channel) {
+        if self.vod_job.is_some() || self.library_gen != self.load_gen {
+            return;
+        }
+        let Some(id) = crate::xtream::stream_id(&c.url) else { return };
+        let key = (c.playlist, id);
+        if self.vod_info.contains_key(&key) {
+            return;
+        }
+        let Some(pl) = self.s.playlists.iter().find(|p| p.id == c.playlist) else { return };
+        let Some(creds) = crate::xtream::creds(pl, &c.url) else { return };
+        let ua = if self.s.settings.user_agent.is_empty() {
+            c.user_agent.clone().unwrap_or_default()
+        } else {
+            self.s.settings.user_agent.clone()
+        };
+        let (tx, rx) = channel();
+        let ctx = self.ui_ctx.clone();
+        let id = key.1.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::xtream::load_vod(&creds, &ua, &id));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        self.vod_job = Some(VodJob { key, generation: self.load_gen, rx });
+    }
+
+    pub(crate) fn film_detail(&self, c: &crate::model::Channel) -> Option<&crate::xtream::VodDetail> {
+        let id = crate::xtream::stream_id(&c.url)?;
+        self.vod_info.get(&(c.playlist, id))?.as_ref()
+    }
+
+    fn poll_vod(&mut self) {
+        let Some(job) = self.vod_job.as_ref() else { return };
+        let detail = match job.rx.try_recv() {
+            Ok(detail) => detail,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        let Some(job) = self.vod_job.take() else { return };
+        if job.generation != self.load_gen {
+            return;
+        }
+        if let Some(detail) = &detail {
+            for &i in &self.lib.movies {
+                let c = &mut self.lib.channels[i];
+                if c.playlist == job.key.0 && crate::xtream::stream_id(&c.url).as_ref() == Some(&job.key.1) {
+                    Self::apply_vod(c, detail);
+                }
+            }
+        }
+        self.vod_info.insert(job.key, detail);
+    }
+
+    fn reapply_vod(&mut self) {
+        if self.vod_info.is_empty() {
+            return;
+        }
+        for &i in &self.lib.movies {
+            let c = &mut self.lib.channels[i];
+            if let Some(id) = crate::xtream::stream_id(&c.url) {
+                if let Some(Some(detail)) = self.vod_info.get(&(c.playlist, id)) {
+                    Self::apply_vod(c, detail);
+                }
+            }
+        }
+    }
+
+    fn apply_vod(c: &mut crate::model::Channel, detail: &crate::xtream::VodDetail) {
+        if c.rating.is_empty() {
+            c.rating.clone_from(&detail.rating);
+        }
+        if c.plot.is_empty() {
+            c.plot.clone_from(&detail.plot);
+        }
+        if c.runtime_s == 0 {
+            c.runtime_s = detail.runtime_s;
+        }
+    }
+
+    fn apply_ratings(lib: &mut Library, updates: &[(usize, String)]) {
+        for (i, rating) in updates {
+            if let Some(c) = lib.channels.get_mut(*i).filter(|c| c.rating.is_empty()) {
+                c.rating.clone_from(rating);
+            }
+        }
+    }
+
     fn poll_portal(&mut self, now: f64) {
         let Some(job) = self.portal.as_ref() else { return };
         if job.generation != self.portal_gen {
@@ -1698,6 +1804,7 @@ impl App {
         self.now = chrono::Utc::now().timestamp();
         self.poll_portal(t);
         self.poll_series(t);
+        self.poll_vod();
         self.sleep_check(t);
         self.update.poll(ctx);
         if self.shot.is_none() {
@@ -1710,13 +1817,27 @@ impl App {
             match m {
                 // A load replaced by a newer one (Restore, a playlist added from the phone, a
                 // setting changed mid-load) must not overwrite the newer result.
-                Msg::Status(g, _) | Msg::Done(g, ..) | Msg::Channels(g, _) if g != self.load_gen => {}
+                Msg::Status(g, _) | Msg::Done(g, ..) | Msg::Channels(g, _) | Msg::Ratings(g, ..) if g != self.load_gen => {}
                 Msg::Status(_, s) => self.loading = Some(s),
+                Msg::Ratings(g, playlist, updates, catalog) => {
+                    if let Some(cat) = catalog {
+                        self.series_catalog.insert(playlist, cat);
+                    }
+                    if self.library_gen == g {
+                        Self::apply_ratings(&mut self.lib, &updates);
+                    }
+                    if self.loading.is_some() {
+                        self.pending_ratings.extend(updates);
+                    }
+                }
                 // First load: open the app on the channels while the TV guide downloads. Later
                 // reloads wait for Done so the guide on screen doesn't blank out meanwhile.
-                Msg::Channels(_, lib) => {
+                Msg::Channels(g, lib) => {
                     if !self.boot_loaded {
                         self.lib = *lib;
+                        self.library_gen = g;
+                        Self::apply_ratings(&mut self.lib, &self.pending_ratings);
+                        self.reapply_vod();
                         self.series_miss.clear();
                         self.reapply_series();
                         self.boot_loaded = true;
@@ -1726,12 +1847,15 @@ impl App {
                         self.scroll_to_sel = true;
                     }
                 }
-                Msg::Done(_, mut lib, errors, guide_failed) => {
+                Msg::Done(g, mut lib, errors, guide_failed) => {
                     // A guide that failed to download keeps its programmes until it loads again.
                     if guide_failed {
                         lib.carry_guides(&mut self.lib);
                     }
                     self.replace_library(*lib, t);
+                    self.library_gen = g;
+                    Self::apply_ratings(&mut self.lib, &std::mem::take(&mut self.pending_ratings));
+                    self.reapply_vod();
                     self.series_miss.clear();
                     self.reapply_series();
                     self.loading = None;
@@ -2633,6 +2757,48 @@ mod playback_tests {
             output.drop_without_applying_deltas();
             assert!(drew_heading, "{screen:?} did not draw its heading");
         }
+    }
+
+    #[test]
+    fn film_details_and_poster_rating_fit_above_the_buttons() {
+        let (mut app, ctx) = live_app();
+        let mut movie = crate::m3u::parse(
+            "#EXTM3U\n#EXTINF:-1 group-title=\"Movies\",Quiet Fields\nhttp://a/movie/u/p/9.mp4\n", 1, 0,
+        ).channels.pop().unwrap();
+        let detail = crate::xtream::VodDetail {
+            rating: "7.4".into(), year: "2021".into(), genre: "Drama".into(),
+            director: "Pat Lee".into(), cast: "Jo Bell, Kim Doe".into(),
+            plot: "They cross the valley. ".repeat(150), ..Default::default()
+        };
+        App::apply_vod(&mut movie, &detail);
+        app.vod_info.insert((1, "9".into()), Some(detail));
+        app.lib.channels.push(movie);
+        app.lib.finish();
+        app.go_screen(Screen::Movies);
+        app.vod_sel = app.lib.movies.first().copied();
+        app.nav.zone = Zone::VodDetail;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 420.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.vod(ui, crate::model::Kind::Movie));
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        let find_text = |prefix: &str| shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(prefix) => Some((text, shape.clip_rect)),
+            _ => None,
+        }).unwrap_or_else(|| panic!("Missing {prefix}"));
+        let button = find_text("Play").0.visual_bounding_rect();
+        for prefix in ["★ 7.4", "Director", "Cast", "They cross"] {
+            let (text, clip) = find_text(prefix);
+            assert!(clip.contains_rect(text.visual_bounding_rect()), "{prefix} was clipped");
+            assert!(clip.bottom() <= button.top(), "{prefix} overlaps the action row");
+        }
+        assert!(find_text("★ 7.4").0.galley.text().contains("2021   ·   Drama"));
+        assert!(find_text("They cross").0.galley.elided);
+        assert_eq!(find_text("7.4").0.galley.text(), "7.4");
     }
 
     #[test]

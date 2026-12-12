@@ -1,9 +1,9 @@
 //! Background loading: fetch playlists and guides on worker threads, merge into a Library.
 
-use crate::model::{norm, Library};
+use crate::model::{norm, show_name, Channel, Kind, Library};
 use crate::redact::redact_urls;
 use crate::store::PlaylistSource;
-use crate::{m3u, xmltv};
+use crate::{m3u, xmltv, xtream};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +22,8 @@ pub enum Msg {
     /// The channels, before the guides have downloaded (guides can take a long time). Sent
     /// only when guides follow; `Done` then brings the same channels in the same order.
     Channels(u64, Box<Library>),
+    /// Rating updates use the channel order shared by Channels and Done.
+    Ratings(u64, u64, Vec<(usize, String)>, Option<Vec<xtream::SeriesHit>>),
 }
 
 /// Guide links found inside each playlist (`url-tvg`) at its last successful load, so a
@@ -221,6 +223,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             let _ = tx.send(Msg::Status(gen_, if epg_urls.len() == 1 { "Updating TV guide…".to_string() } else { format!("Updating TV guide from {} sources…", epg_urls.len()) }));
             ctx.request_repaint();
         }
+        spawn_ratings(&lists, &lib.channels, &job.user_agent, gen_, &tx, &ctx);
         let keep_from = now - job.past_days.max(0) * 86400 - 3600 * 3;
         let keep_to = now + 8 * 86400;
         let shift = job.epg_shift_min * 60;
@@ -290,6 +293,65 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let _ = tx.send(Msg::Done(gen_, Box::new(lib), errors, guide_failed));
         ctx.request_repaint();
     });
+}
+
+fn spawn_ratings(lists: &[PlaylistSource], channels: &[Channel], ua: &str, generation: u64, tx: &Sender<Msg>, ctx: &eframe::egui::Context) {
+    let mut by_playlist: HashMap<u64, Vec<(usize, &Channel)>> = HashMap::new();
+    for (i, c) in channels.iter().enumerate().filter(|(_, c)| c.kind != Kind::Live) {
+        by_playlist.entry(c.playlist).or_default().push((i, c));
+    }
+    for pl in lists {
+        let Some(chs) = by_playlist.remove(&pl.id) else { continue };
+        let Some((creds, sample)) = chs.iter().find_map(|(_, c)| xtream::creds(pl, &c.url).map(|creds| (creds, *c))) else { continue };
+        let ua = if ua.is_empty() { sample.user_agent.clone().unwrap_or_default() } else { ua.to_string() };
+        let mut movies = Vec::new();
+        let mut shows: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, c) in chs.into_iter().filter(|(_, c)| c.rating.is_empty()) {
+            match c.kind {
+                Kind::Movie => {
+                    if let Some(id) = xtream::stream_id(&c.url) {
+                        movies.push((i, id));
+                    }
+                }
+                Kind::Series => shows.entry(show_name(&c.name)).or_default().push(i),
+                Kind::Live => {}
+            }
+        }
+        let playlist = pl.id;
+        let tx = tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            if !movies.is_empty() {
+                let ratings = xtream::load_vod_ratings(&creds, &ua);
+                let updates: Vec<_> = movies.into_iter().filter_map(|(i, id)| {
+                    let rating = ratings.get(&id).or_else(|| ratings.get(id.trim_start_matches('0')))?;
+                    Some((i, rating.clone()))
+                }).collect();
+                if !updates.is_empty() {
+                    let _ = tx.send(Msg::Ratings(generation, playlist, updates, None));
+                    ctx.request_repaint();
+                }
+            }
+            if !shows.is_empty() {
+                let catalog = xtream::load_series_catalog(&creds, &ua);
+                if !catalog.is_empty() {
+                    let mut by_name = HashMap::new();
+                    for hit in &catalog {
+                        by_name.entry(hit.norm.as_str()).or_insert(hit);
+                    }
+                    let mut updates = Vec::new();
+                    for (show, indices) in shows {
+                        let hit = by_name.get(norm(&show).as_str()).copied().or_else(|| xtream::find_hit(&catalog, &show));
+                        if let Some(hit) = hit.filter(|h| !h.rating.is_empty()) {
+                            updates.extend(indices.into_iter().map(|i| (i, hit.rating.clone())));
+                        }
+                    }
+                    let _ = tx.send(Msg::Ratings(generation, playlist, updates, Some(catalog)));
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
 }
 
 /// The previously loaded channels of playlist `id`, ready to be merged again: guide links
