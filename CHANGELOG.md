@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.2.2
+
+### Watching
+
+- Up next: near the end of an episode a card shows the next one with a countdown. Play now starts it straight away; Cancel keeps watching. After three episodes in a row without touching the remote it asks "Still watching?" instead. Turn the countdown off in Settings → Player → Auto-play next episode.
+- Live channels whose stream stalls reconnect on their own after 12 seconds without a new picture.
+- Fixed dropped frames on some Sky channels.
+- Stream info stays on through channel changes until you turn it off from the menu.
+- Recordings reconnect when the stream drops instead of stopping.
+
+### Films and shows
+
+- Ratings on posters and in film details, from your provider where it supplies them (no extra accounts or paid services).
+- The categories list folds away while you browse posters, giving the posters more room.
+
+### Look and feel
+
+- Icons on buttons (Watch, Record, Favorite, Delete and more) and in menus.
+- Scroll bars on long lists, and list items no longer run underneath them.
+- On/off switches instead of checkboxes in Settings.
+- Menus open with a short rise, screens fade between each other, and spinners and progress bars animate smoothly.
+- Menus always stay on screen.
+
+### Fixes
+
+- Playlists starting with a byte-order mark load correctly.
+- Playlists added as short links can now reach the provider's film and series details.
+- Adding a playlist from your phone is more secure and handles malformed requests.
+
 ## 2.2.1
 
 - Live TV previews start on the first press of OK and keep playing while you browse. Going full screen reuses the stream.
