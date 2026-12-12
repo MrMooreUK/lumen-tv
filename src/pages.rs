@@ -500,12 +500,11 @@ impl App {
                         let arm_id = egui::Id::unique(("confirm_playlist_delete", pl.id));
                         let armed_at = ui.ctx().data(|d| d.get_temp::<f64>(arm_id)).unwrap_or(-100.0);
                         let armed = now - armed_at < 5.0;
-                        let b = if armed {
-                            egui::Button::new(RichText::new("Press OK again to delete").color(Color32::WHITE)).fill(Color32::from_rgb(160, 40, 38))
+                        let r = if armed {
+                            ui.add(egui::Button::new(RichText::new("Press OK again to delete").color(Color32::WHITE)).fill(Color32::from_rgb(160, 40, 38)))
                         } else {
-                            egui::Button::new("Delete")
+                            crate::screens::soft_button(ui, &t, "Delete")
                         };
-                        let r = ui.add(b);
                         if r.clicked() {
                             if armed {
                                 del = Some(pl.id);

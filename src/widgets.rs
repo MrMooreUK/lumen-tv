@@ -55,7 +55,7 @@ pub fn button_icon(label: &str) -> Option<Icon> {
         Icon::Restart
     } else if w == "cancel" {
         Icon::Close
-    } else if starts("try again") || starts("check again") || starts("test connection") || starts("update all") || starts("refresh") {
+    } else if starts("try again") || starts("check again") || starts("check for updates") || starts("test connection") || starts("update all") || starts("refresh") {
         Icon::Refresh
     } else {
         return None;
