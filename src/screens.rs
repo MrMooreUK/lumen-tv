@@ -1142,6 +1142,18 @@ impl App {
                             widgets::gradient_rounded(p, Rect::from_min_max(pos2(r.left(), r.bottom() - 18.0), r.max), 12.0, alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 0), alpha(Color32::BLACK, 160), alpha(Color32::BLACK, 160));
                             widgets::progress(p, Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 9.0), vec2(r.width() - 20.0, 4.0)), frac, &t);
                         }
+                        let score = eps.iter().find_map(|&i| {
+                            let raw = &self.lib.channels[i].rating;
+                            rating_score(raw).filter(|n| *n > 0.0)?;
+                            rating_text(raw)
+                        });
+                        if let Some(label) = score.as_deref().and_then(|s| s.strip_prefix("★ ")) {
+                            let g = widgets::fit(p, label, t.font(11.0), t.p.accent_light, 44.0);
+                            let badge = Rect::from_min_size(r.left_bottom() + vec2(8.0, -32.0), vec2(g.size().x + 31.0, 20.0));
+                            p.rect_filled(badge, CornerRadius::same(10), alpha(Color32::BLACK, 190));
+                            widgets::icon(p, pos2(badge.left() + 11.0, badge.center().y), 10.0, Icon::Star, t.p.accent_light);
+                            p.galley(pos2(badge.left() + 22.0, badge.center().y - g.size().y / 2.0), g, t.p.accent_light);
+                        }
                         let g = widgets::fit_rows(p, name, t.font(13.0), t.text, pw, 2);
                         p.galley(pos2(r.left(), r.bottom() + lift + 8.0), g, t.text);
                         if resp.clicked() {
@@ -1558,11 +1570,18 @@ impl App {
     fn vod_detail(&mut self, ui: &mut egui::Ui, ci: usize, eps: &[usize], kind: Kind, now: f64) {
         let t = self.t;
         let c = self.lib.channels[ci].clone();
+        let film = if kind == Kind::Movie {
+            self.request_vod(&c);
+            self.film_detail(&c)
+        } else {
+            None
+        };
         let title = if kind == Kind::Series { show_name(&c.name) } else { c.name.clone() };
         let w = ui.available_width();
         let saved = self.s.progress.iter().find(|p| p.key == c.key).cloned();
-        let tags = crate::model::genres(kind, &c.group).join(" · ");
-        let mut parts = vec![rating_label(&c.rating), tags, clock_len(runtime_secs(c.runtime_s, saved.as_ref().map(|p| p.dur_ms)))];
+        let tags = film.filter(|d| !d.genre.is_empty()).map(|d| d.genre.clone()).unwrap_or_else(|| crate::model::genres(kind, &c.group).join(" · "));
+        let year = film.map(|d| d.year.clone()).unwrap_or_default();
+        let mut parts = vec![rating_label(&c.rating), year, tags, clock_len(runtime_secs(c.runtime_s, saved.as_ref().map(|p| p.dur_ms)))];
         if kind == Kind::Series {
             parts.push(format!("{} episode{}", eps.len(), if eps.len() == 1 { "" } else { "s" }));
         }
@@ -1576,9 +1595,6 @@ impl App {
         let show_eps = kind == Kind::Series && eps.len() > 1;
         let resume = saved.is_some();
         let nbtn = if resume { 2 } else { 1 };
-        self.nav.detail_from = 0;
-        self.nav.seasons = 0;
-        self.nav.counts[3] = nbtn + if show_eps { eps.len() } else { 0 };
         let idx = self.nav.idx;
         let mut hit = fire.filter(|k| *k < nbtn);
         let labels: Vec<(String, bool)> = if resume {
@@ -1586,7 +1602,7 @@ impl App {
         } else {
             vec![("Play".into(), true)]
         };
-        let p = ui.painter().clone();
+        let p = ui.painter().with_clip_rect(ui.max_rect());
         let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
         let btn_h = action_block_height(&action_widths(&p, &t, &texts, w), w);
         let title_g = widgets::fit_rows(&p, &title, t.font(21.0), t.text, w, 2);
@@ -1595,12 +1611,41 @@ impl App {
         let fact_h = fact_g.as_ref().map(|g| g.size().y + 6.0).unwrap_or(0.0);
         let prog_h = if saved.is_some() { 36.0 } else { 0.0 };
         let area_h = ui.available_height();
-        let chrome = title_h + 8.0 + fact_h + prog_h + btn_h;
+        let mut chrome = title_h + 8.0 + fact_h + prog_h + btn_h;
+        let mut notes = Vec::new();
+        if let Some(d) = film {
+            for (label, text) in [("Director", d.director.as_str()), ("Cast", d.cast.as_str())] {
+                if !text.is_empty() {
+                    let g = widgets::fit(&p, &format!("{label}  {text}"), t.font(12.5), t.dim, w);
+                    let h = g.size().y + 4.0;
+                    if chrome + h <= area_h {
+                        notes.push((g, h));
+                        chrome += h;
+                    }
+                }
+            }
+        }
+        if kind == Kind::Movie && !c.plot.is_empty() {
+            for rows in (1..=4).rev() {
+                let g = widgets::fit_rows(&p, &c.plot, t.font(12.5), t.dim, w, rows);
+                let h = g.size().y + 8.0;
+                if chrome + h <= area_h {
+                    notes.push((g, h));
+                    chrome += h;
+                    break;
+                }
+            }
+        }
+        self.nav.detail_from = 0;
+        self.nav.seasons = 0;
+        self.nav.counts[3] = nbtn + if show_eps { eps.len() } else { 0 };
         let poster_budget = (area_h - chrome - 12.0).max(0.0);
         let poster_h = if poster_budget >= 72.0 { poster_budget.min(200.0) } else { 0.0 };
         let used_gap = if poster_h > 0.0 { 12.0 } else { 0.0 };
         let packed = (poster_h + used_gap + chrome).min(area_h.max(1.0));
         let (block, _) = ui.allocate_exact_size(vec2(w, packed), Sense::hover());
+        let btn_y = (block.bottom() - btn_h).max(block.top());
+        let p = p.with_clip_rect(Rect::from_min_max(block.min, pos2(block.right(), btn_y)));
         let mut y = block.top();
         if poster_h >= 72.0 {
             let pw = (poster_h / 1.5).min(w * 0.62).min(w).max(1.0);
@@ -1616,15 +1661,22 @@ impl App {
             p.galley(pos2(block.left(), y), g, t.dim);
             y += fact_h;
         }
+        for (g, h) in notes {
+            p.galley(pos2(block.left(), y), g, t.dim);
+            y += h;
+        }
         if let Some(pr) = &saved {
             widgets::progress(&p, Rect::from_min_size(pos2(block.left(), y), vec2(w.min(220.0), 6.0)), pr.pos_ms as f32 / pr.dur_ms.max(1) as f32, &t);
             p.text(pos2(block.left(), y + 10.0), Align2::LEFT_TOP, remain(pr.pos_ms, pr.dur_ms), t.font(12.0), t.dim);
-            y += prog_h;
         }
-        let btn_y = y.min(block.bottom() - btn_h).max(block.top());
         let btn_r = Rect::from_min_size(pos2(block.left(), btn_y), vec2(w, btn_h));
         let focus = (ring && idx < nbtn).then_some(idx);
-        if let Some(k) = action_row(ui, &t, btn_r, &labels, focus, ui.scope_id().with(("vod_actions", ci))) {
+        let id = ui.scope_id().with(("vod_actions", ci));
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(clip.intersect(ui.max_rect()));
+        let action = action_row(ui, &t, btn_r, &labels, focus, id);
+        ui.set_clip_rect(clip);
+        if let Some(k) = action {
             hit = Some(k);
         }
         match hit {
@@ -2081,11 +2133,17 @@ const ACTION_PAD: f32 = 16.0;
 /// "7.8" reads as a star rating. A word such as "PG-13" stays as written.
 fn rating_label(raw: &str) -> String {
     let s = raw.trim();
-    if s.is_empty() {
-        return String::new();
+    match rating_score(s) {
+        Some(n) if n > 0.0 => format!("★ {s}"),
+        Some(_) => String::new(),
+        None => s.to_string(),
     }
-    let numeric = s.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',');
-    if numeric { format!("★ {s}") } else { s.to_string() }
+}
+
+fn rating_score(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    let n = if s.contains(',') { s.replace(',', ".").parse::<f64>() } else { s.parse() }.ok()?;
+    n.is_finite().then_some(n)
 }
 
 fn rating_text(raw: &str) -> Option<String> {
