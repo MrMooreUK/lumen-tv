@@ -174,6 +174,8 @@ pub struct Settings {
     pub match_frame_rate: bool,
     /// When an episode ends, play the next one after a short countdown ("Up next").
     pub autoplay_next: bool,
+    /// Look up ratings on Wikidata for films and shows the provider gives none for.
+    pub wikidata_ratings: bool,
     /// How the picture fills the screen: index into `video::PICTURE_SIZES`.
     pub picture_size: usize,
 }
@@ -325,6 +327,7 @@ impl Default for Settings {
             audio_passthrough: true,
             match_frame_rate: false,
             autoplay_next: true,
+            wikidata_ratings: true,
             picture_size: 0,
         }
     }

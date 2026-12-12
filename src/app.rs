@@ -271,6 +271,11 @@ pub struct App {
     series_job: Option<SeriesJob>,
     /// Film details and failed lookups, keyed by playlist id and stream id.
     vod_info: HashMap<(u64, String), Option<crate::xtream::VodDetail>>,
+    /// Ratings found on Wikidata, by film key or show name; `None` once looked up and missing.
+    wd_found: HashMap<String, Option<String>>,
+    /// Titles waiting for the Wikidata worker, and the channel to it (started on first use).
+    wd_tx: Option<std::sync::mpsc::Sender<Vec<(String, crate::wikidata::Want)>>>,
+    wd_rx: Option<std::sync::mpsc::Receiver<Vec<(String, Option<String>)>>>,
     vod_job: Option<VodJob>,
     /// Gliding remote focus ring.
     pub ring: widgets::FocusRing,
@@ -416,6 +421,9 @@ impl App {
             series_miss: HashSet::new(),
             series_job: None,
             vod_info: HashMap::new(),
+            wd_found: HashMap::new(),
+            wd_tx: None,
+            wd_rx: None,
             vod_job: None,
             ring: Default::default(),
             shown_screen: None,
@@ -1238,6 +1246,100 @@ impl App {
         self.vod_info.insert(job.key, detail);
     }
 
+    /// Asks Wikidata for ratings of these grid items (channel indices) that have none yet.
+    pub(crate) fn want_wikidata(&mut self, items: &[usize]) {
+        if !self.s.settings.wikidata_ratings || items.is_empty() {
+            return;
+        }
+        let mut batch = Vec::new();
+        for &i in items {
+            let Some(c) = self.lib.channels.get(i) else { continue };
+            if !c.rating.is_empty() {
+                continue;
+            }
+            let (key, name) = match c.kind {
+                Kind::Movie => (c.key.clone(), c.name.clone()),
+                Kind::Series => {
+                    let show = crate::screens::show_name(&c.name);
+                    (format!("show:{show}"), show)
+                }
+                Kind::Live => continue,
+            };
+            if self.wd_found.contains_key(&key) {
+                continue;
+            }
+            let want = crate::wikidata::title_year(&name);
+            if want.title.is_empty() {
+                continue;
+            }
+            self.wd_found.insert(key.clone(), None);
+            batch.push((key, want));
+        }
+        if batch.is_empty() {
+            return;
+        }
+        if self.wd_tx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<(String, crate::wikidata::Want)>>();
+            let (rtx, rrx) = std::sync::mpsc::channel();
+            let ctx = self.ui_ctx.clone();
+            std::thread::spawn(move || {
+                while let Ok(mut wants) = rx.recv() {
+                    // Take everything queued meanwhile, then ask in batches.
+                    while let Ok(more) = rx.try_recv() {
+                        wants.extend(more);
+                    }
+                    for chunk in wants.chunks(crate::wikidata::BATCH) {
+                        let list: Vec<_> = chunk.iter().map(|(_, w)| w.clone()).collect();
+                        let Ok(found) = crate::wikidata::lookup(&list) else { continue };
+                        let out: Vec<_> = chunk.iter().map(|(k, _)| k.clone()).zip(found).collect();
+                        if rtx.send(out).is_err() {
+                            return;
+                        }
+                        if let Some(ctx) = &ctx {
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            });
+            self.wd_tx = Some(tx);
+            self.wd_rx = Some(rrx);
+        }
+        if let Some(tx) = &self.wd_tx {
+            let _ = tx.send(batch);
+        }
+    }
+
+    /// Takes in ratings the Wikidata worker has found.
+    fn poll_wikidata(&mut self) {
+        let Some(rx) = &self.wd_rx else { return };
+        let mut got = false;
+        while let Ok(found) = rx.try_recv() {
+            for (k, r) in found {
+                got |= r.is_some();
+                self.wd_found.insert(k, r);
+            }
+        }
+        if got {
+            self.reapply_wikidata();
+        }
+    }
+
+    fn reapply_wikidata(&mut self) {
+        if !self.wd_found.values().any(Option::is_some) {
+            return;
+        }
+        for c in self.lib.channels.iter_mut().filter(|c| c.rating.is_empty()) {
+            let key = match c.kind {
+                Kind::Movie => c.key.clone(),
+                Kind::Series => format!("show:{}", crate::screens::show_name(&c.name)),
+                Kind::Live => continue,
+            };
+            if let Some(Some(r)) = self.wd_found.get(&key) {
+                c.rating.clone_from(r);
+            }
+        }
+    }
+
     fn reapply_vod(&mut self) {
         if self.vod_info.is_empty() {
             return;
@@ -1812,6 +1914,7 @@ impl App {
         self.poll_portal(t);
         self.poll_series(t);
         self.poll_vod();
+        self.poll_wikidata();
         self.sleep_check(t);
         self.update.poll(ctx);
         if self.shot.is_none() {
@@ -1845,6 +1948,8 @@ impl App {
                         self.library_gen = g;
                         Self::apply_ratings(&mut self.lib, &self.pending_ratings);
                         self.reapply_vod();
+                    self.reapply_wikidata();
+                        self.reapply_wikidata();
                         self.series_miss.clear();
                         self.reapply_series();
                         self.boot_loaded = true;
@@ -1863,6 +1968,7 @@ impl App {
                     self.library_gen = g;
                     Self::apply_ratings(&mut self.lib, &std::mem::take(&mut self.pending_ratings));
                     self.reapply_vod();
+                    self.reapply_wikidata();
                     self.series_miss.clear();
                     self.reapply_series();
                     self.loading = None;
@@ -2801,12 +2907,13 @@ mod playback_tests {
             _ => None,
         }).unwrap_or_else(|| panic!("Missing {prefix}"));
         let button = find_text("Play").0.visual_bounding_rect();
-        for prefix in ["★ 7.4", "Director", "Cast", "They cross"] {
+        // The star is an icon drawn in the room left before the score: the font has no "★".
+        for prefix in ["     7.4", "Director", "Cast", "They cross"] {
             let (text, clip) = find_text(prefix);
             assert!(clip.contains_rect(text.visual_bounding_rect()), "{prefix} was clipped");
             assert!(clip.bottom() <= button.top(), "{prefix} overlaps the action row");
         }
-        assert!(find_text("★ 7.4").0.galley.text().contains("2021   ·   Drama"));
+        assert!(find_text("     7.4").0.galley.text().contains("2021   ·   Drama"));
         assert!(find_text("They cross").0.galley.elided);
         assert_eq!(find_text("7.4").0.galley.text(), "7.4");
     }

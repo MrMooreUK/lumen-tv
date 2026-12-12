@@ -867,7 +867,13 @@ impl App {
                 autoplay_changed = true;
             }
             ui.end_row();
+            ui.label("Ratings from Wikidata");
+            if widgets::switch(ui, &mut st.wikidata_ratings, "", &t).changed() {
+                autoplay_changed = true;
+            }
+            ui.end_row();
         });
+        ui.label(RichText::new("Ratings from Wikidata looks up film and show titles your provider has no rating for on wikidata.org (free, no account).").color(t.faint).size(13.0));
         ui.label(RichText::new("Match frame rate switches the TV to the channel's own rate (often 50 Hz) while you watch, so motion is smooth instead of juddering. Some TVs go black for a second when it switches.").color(t.faint).size(13.0));
         let after = {
             let st = &self.s.settings;

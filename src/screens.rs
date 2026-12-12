@@ -1108,6 +1108,7 @@ impl App {
             }
             let out = sa.show_rows(ui, ph + 44.0, rows, |ui, range| {
                 widgets::rail_gutter(ui);
+                let mut unrated = Vec::new();
                 for row in range.clone() {
                     let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), ph + 44.0), Sense::hover());
                     for col in 0..cols {
@@ -1147,6 +1148,9 @@ impl App {
                             rating_score(raw).filter(|n| *n > 0.0)?;
                             rating_text(raw)
                         });
+                        if score.is_none() {
+                            unrated.push(ci);
+                        }
                         if let Some(label) = score.as_deref().and_then(|s| s.strip_prefix("★ ")) {
                             let g = widgets::fit(p, label, t.font(11.0), t.p.accent_light, 44.0);
                             let badge = Rect::from_min_size(r.left_bottom() + vec2(8.0, -32.0), vec2(g.size().x + 31.0, 20.0));
@@ -1167,12 +1171,14 @@ impl App {
                         }
                     }
                 }
-                range
+                (range, unrated)
             });
             let place = gz.then(|| format!("{} of {}", focus + 1, items.len()));
             widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, place.as_deref());
             // Rows drawn, as poster-row indices.
-            self.nav.vod_vis = out.inner;
+            let (vis, unrated) = out.inner;
+            self.nav.vod_vis = vis;
+            self.want_wikidata(&unrated);
         });
         if let Some(c) = clicked {
             self.vod_sel = Some(c);
@@ -1378,8 +1384,12 @@ impl App {
         let facts = join_facts(&[rating, tags, clock_len(runtime)]);
         let line_w = (body.right() - x - 16.0).max(40.0);
         if !facts.is_empty() {
+            let (facts, star) = star_lead(&facts);
             let gm = widgets::fit(&p, &facts, t.font(13.5), t.dim, line_w);
             let mh = gm.size().y;
+            if star {
+                paint_star(&p, pos2(x, y), &gm, &t);
+            }
             p.galley(pos2(x, y), gm, t.dim);
             y += mh + 6.0;
         }
@@ -1624,6 +1634,7 @@ impl App {
         let texts: Vec<String> = labels.iter().map(|(s, _)| s.clone()).collect();
         let btn_h = action_block_height(&action_widths(&p, &t, &texts, w), w);
         let title_g = widgets::fit_rows(&p, &title, t.font(21.0), t.text, w, 2);
+        let (facts, fact_star) = star_lead(&facts);
         let fact_g = if facts.is_empty() { None } else { Some(widgets::fit_rows(&p, &facts, t.font(13.5), t.dim, w, 2)) };
         let title_h = title_g.size().y;
         let fact_h = fact_g.as_ref().map(|g| g.size().y + 6.0).unwrap_or(0.0);
@@ -1676,6 +1687,9 @@ impl App {
         p.galley(pos2(block.left(), y), title_g, t.text);
         y += title_h + 8.0;
         if let Some(g) = fact_g {
+            if fact_star {
+                paint_star(&p, pos2(block.left(), y), &g, &t);
+            }
             p.galley(pos2(block.left(), y), g, t.dim);
             y += fact_h;
         }
@@ -2162,6 +2176,20 @@ fn rating_score(raw: &str) -> Option<f64> {
     let s = raw.trim();
     let n = if s.contains(',') { s.replace(',', ".").parse::<f64>() } else { s.parse() }.ok()?;
     n.is_finite().then_some(n)
+}
+
+/// The UI font has no "★": a leading one becomes room for the star icon (`paint_star`).
+fn star_lead(text: &str) -> (String, bool) {
+    match text.strip_prefix("★ ") {
+        Some(rest) => (format!("     {rest}"), true),
+        None => (text.to_string(), false),
+    }
+}
+
+/// The star icon in the room `star_lead` left at the start of a galley drawn at `at`.
+fn paint_star(p: &egui::Painter, at: egui::Pos2, g: &egui::Galley, t: &theme::Ui) {
+    let row_h = g.rows.first().map_or(g.size().y, |r| r.rect().height());
+    widgets::icon(p, pos2(at.x + 6.0, at.y + row_h / 2.0), 11.0, Icon::Star, t.p.accent_light);
 }
 
 fn rating_text(raw: &str) -> Option<String> {

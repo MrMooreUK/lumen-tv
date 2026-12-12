@@ -24,6 +24,7 @@ pub mod theme;
 pub mod updater;
 pub mod video;
 pub mod widgets;
+pub mod wikidata;
 pub mod xmltv;
 pub mod xtream;
 
