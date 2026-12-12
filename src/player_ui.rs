@@ -34,6 +34,31 @@ const LIST_PAGE: i32 = 8;
 /// A stall shorter than this is ridden out by the player's cushion, so the spinner stays hidden.
 const BUFFER_SPINNER_S: f64 = 0.45;
 
+/// "Up next" appears this long before an episode ends.
+const UP_NEXT_MS: i64 = 15_000;
+/// Countdown when an episode ends without the card having shown (unknown length).
+const UP_NEXT_AT_END_S: f64 = 8.0;
+/// Episodes played back to back by the countdown before asking "Still watching?".
+const STILL_WATCHING_AFTER: u32 = 3;
+
+/// The "Up next" card over an episode near its end.
+pub struct UpNext {
+    /// Episode playing, and the one after it.
+    from: usize,
+    next: usize,
+    /// When the card appeared (None until then), and when the next episode starts by itself.
+    shown_at: Option<f64>,
+    deadline: Option<f64>,
+    /// 0 = Play now / Continue, 1 = Cancel / Stop.
+    focus: usize,
+    /// Cancelled (Back or Cancel): stays away for this episode.
+    dismissed: bool,
+    /// Ask "Still watching?" instead of counting down.
+    still: bool,
+    /// Last frame's time, to hold the countdown while paused.
+    last: f64,
+}
+
 fn clock(ms: i64) -> String {
     let s = (ms / 1000).max(0);
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
@@ -290,6 +315,34 @@ impl App {
             }
             return;
         }
+        // Someone is at the remote: the run of unattended episodes starts again.
+        self.auto_run = 0;
+        if panes <= 1 && self.up_next.as_ref().is_some_and(|u| u.shown_at.is_some() && !u.dismissed) {
+            let (focus, still) = self.up_next.as_ref().map(|u| (u.focus, u.still)).unwrap_or((0, false));
+            match b {
+                Btn::Left | Btn::Right => {
+                    if let Some(u) = self.up_next.as_mut() {
+                        u.focus = 1 - u.focus.min(1);
+                    }
+                    return;
+                }
+                Btn::Ok if focus == 0 => {
+                    self.play_next_episode(false, now);
+                    return;
+                }
+                Btn::Ok if still => {
+                    self.close_player();
+                    return;
+                }
+                Btn::Ok | Btn::Back => {
+                    if let Some(u) = self.up_next.as_mut() {
+                        u.dismissed = true;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if panes > 1 {
             match b {
                 Btn::Left | Btn::Right => {
@@ -441,6 +494,143 @@ impl App {
         }
     }
 
+    /// The episode after `cur` in the same show (season by season, specials last).
+    pub(crate) fn next_episode(&self, cur: usize) -> Option<usize> {
+        let c = self.lib.channels.get(cur)?;
+        if c.kind != crate::model::Kind::Series {
+            return None;
+        }
+        let show = crate::screens::show_name(&c.name);
+        let eps: Vec<usize> = self.lib.series.iter().copied().filter(|&i| {
+            let o = &self.lib.channels[i];
+            o.playlist == c.playlist && crate::screens::show_name(&o.name) == show
+        }).collect();
+        let order: Vec<usize> = self.series_seasons(&eps).into_iter().flat_map(|(_, e)| e).collect();
+        let pos = order.iter().position(|&i| i == cur)?;
+        order.get(pos + 1).copied()
+    }
+
+    /// Start the next episode from the card. `auto` when the countdown ran out.
+    fn play_next_episode(&mut self, auto: bool, now: f64) {
+        let Some(next) = self.up_next.as_ref().map(|u| u.next) else { return };
+        self.auto_run = if auto { self.auto_run + 1 } else { 0 };
+        self.up_next = None;
+        self.play(next, now);
+    }
+
+    /// Show, count down and draw the "Up next" card while an episode plays full screen.
+    fn up_next_frame(&mut self, ctx: &egui::Context, r: Rect, st: video::Status, now: f64) {
+        let cur = self.playing.as_ref().filter(|p| p.channel.is_none() && p.panes <= 1 && !p.mini && p.fail.is_none()).and_then(|p| p.item);
+        let Some(cur) = cur else {
+            self.up_next = None;
+            return;
+        };
+        if self.up_next.as_ref().map(|u| u.from) != Some(cur) {
+            self.up_next = self.next_episode(cur).map(|next| UpNext { from: cur, next, shown_at: None, deadline: None, focus: 0, dismissed: false, still: false, last: now });
+        }
+        let auto = self.s.settings.autoplay_next;
+        let still_due = self.auto_run >= STILL_WATCHING_AFTER;
+        let Some(u) = self.up_next.as_mut() else { return };
+        let dt = (now - u.last).max(0.0);
+        u.last = now;
+        if u.dismissed || video::in_pip() {
+            return;
+        }
+        let remain = st.dur_ms - st.pos_ms;
+        let ended = st.state == State::Ended;
+        let near = st.dur_ms > 120_000 && remain <= UP_NEXT_MS && matches!(st.state, State::Playing | State::Paused);
+        if u.shown_at.is_none() && (near || ended) {
+            u.shown_at = Some(now);
+            u.still = still_due;
+            if auto && !still_due {
+                let wait = if ended { UP_NEXT_AT_END_S } else { (remain as f64 / 1000.0).clamp(5.0, UP_NEXT_MS as f64 / 1000.0) };
+                u.deadline = Some(now + wait);
+            }
+        }
+        let Some(shown_at) = u.shown_at else { return };
+        // A pause holds the countdown.
+        if st.state == State::Paused {
+            if let Some(d) = u.deadline.as_mut() {
+                *d += dt;
+            }
+        }
+        // Seeking back out of the last seconds puts the card away again.
+        if !near && !ended {
+            u.shown_at = None;
+            u.deadline = None;
+            return;
+        }
+        if u.deadline.is_some_and(|d| now >= d) {
+            self.play_next_episode(true, now);
+            return;
+        }
+        ctx.request_repaint();
+        let (next, focus, still, deadline) = (u.next, u.focus, u.still, u.deadline);
+        let t = self.t;
+        let Some(c) = self.lib.channels.get(next) else { return };
+        let (mark, ep_title) = crate::model::episode_label(&c.name);
+        let k = ((now - shown_at) / 0.25).clamp(0.0, 1.0) as f32;
+        let ease = 1.0 - (1.0 - k).powi(3);
+        let w = 460.0;
+        let h = 172.0;
+        let card = Rect::from_min_size(pos2(r.right() - crate::theme::SAFE_X - w + (1.0 - ease) * 30.0, r.bottom() - crate::theme::SAFE_Y - 210.0 - h), vec2(w, h));
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("up_next")));
+        let fade = |c: Color32| c.gamma_multiply(ease);
+        p.rect_filled(card.translate(vec2(0.0, 6.0)), CornerRadius::same(crate::theme::RADIUS_CARD), fade(alpha(Color32::BLACK, 110)));
+        p.rect_filled(card, CornerRadius::same(crate::theme::RADIUS_CARD), fade(alpha(crate::theme::mix(t.base, Color32::BLACK, 0.35), 240)));
+        p.rect_stroke(card, CornerRadius::same(crate::theme::RADIUS_CARD), Stroke::new(1.0, fade(t.line)), egui::StrokeKind::Inside);
+        let x = card.left() + 20.0;
+        let inner_w = w - 40.0;
+        let head = if still { "STILL WATCHING?" } else { "UP NEXT" };
+        p.text(pos2(x, card.top() + 16.0), Align2::LEFT_TOP, head, t.font_medium(12.5), fade(t.p.accent_light));
+        let ep = match (mark.season, mark.episode) {
+            (s, e) if s > 0 && e > 0 => format!("S{s} E{e}"),
+            (_, e) if e > 0 => format!("Episode {e}"),
+            _ => String::new(),
+        };
+        let line = match (ep.is_empty(), ep_title.trim().is_empty()) {
+            (false, false) => format!("{ep}  ·  {}", ep_title.trim()),
+            (false, true) => ep,
+            _ => crate::model::watch_title(c),
+        };
+        let g = widgets::fit(&p, &line, t.font_medium(19.0), fade(t.text), inner_w);
+        p.galley(pos2(x, card.top() + 38.0), g, fade(t.text));
+        let sub = match (still, deadline) {
+            (true, _) => "You've watched a few episodes in a row.".to_string(),
+            (false, Some(d)) => format!("Playing in {} s", (d - now).ceil().max(0.0) as i64),
+            (false, None) => crate::screens::show_name(&c.name),
+        };
+        let g = widgets::fit(&p, &sub, t.font(14.5), fade(t.dim), inner_w);
+        p.galley(pos2(x, card.top() + 68.0), g, fade(t.dim));
+        // Buttons.
+        let labels = if still { ["Continue watching", "Stop"] } else { ["Play now", "Cancel"] };
+        let mut bx = x;
+        let by = card.bottom() - 20.0 - 40.0;
+        for (i, label) in labels.iter().enumerate() {
+            let icon = if i == 0 { widgets::Icon::Play } else if still { widgets::Icon::Stop } else { widgets::Icon::Close };
+            let g = p.layout_no_wrap(label.to_string(), t.font_medium(15.0), Color32::WHITE);
+            let bw = g.size().x + 22.0 + 14.0 + 8.0;
+            let br = Rect::from_min_size(pos2(bx, by), vec2(bw, 40.0));
+            let on = focus == i;
+            let fill = if on { t.p.accent } else { alpha(Color32::WHITE, 22) };
+            p.rect_filled(br, CornerRadius::same(crate::theme::RADIUS_CONTROL), fade(fill));
+            let col = if on { Color32::WHITE } else { t.text };
+            widgets::icon(&p, pos2(br.left() + 11.0 + 7.0, br.center().y), 14.0, icon, fade(col));
+            p.galley(pos2(br.left() + 11.0 + 14.0 + 8.0, br.center().y - g.size().y / 2.0), g, fade(col));
+            if on {
+                widgets::focus_ring(&p, br, crate::theme::RADIUS_CONTROL as f32, &t);
+            }
+            bx = br.right() + 10.0;
+        }
+        // Countdown bar along the bottom edge.
+        if let Some(d) = deadline {
+            let total = (d - shown_at).max(0.1);
+            let f = (((now - shown_at) / total) as f32).clamp(0.0, 1.0);
+            let bar = Rect::from_min_size(pos2(card.left() + 14.0, card.bottom() - 6.0), vec2((w - 28.0) * f, 3.0));
+            p.rect_filled(bar, CornerRadius::same(2), fade(t.p.accent_light));
+        }
+    }
+
     /// Full-screen player: video, loading / error states and the info banner.
     pub fn player_screen(&mut self, ui: &mut egui::Ui) {
         let t = self.t;
@@ -498,6 +688,7 @@ impl App {
         if info_mode > 0 && st.state != State::Loading {
             self.poll_stream_info(now);
         }
+        self.up_next_frame(ui.ctx(), r, st, now);
         let Some(p) = self.playing.as_mut() else { return };
         if fail.is_none() && !link_wait && st.needs_surface() && video::AVAILABLE {
             ui.painter().add(video::callback(video::fit_mode(r, st.width, st.height, self.s.settings.picture_size)));

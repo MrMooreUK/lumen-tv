@@ -215,6 +215,11 @@ pub struct App {
     pub vod_row: Option<usize>,
     /// Next play starts at the beginning and drops the saved position.
     pub skip_resume: bool,
+    /// The "Up next" card for the episode playing (player_ui.rs).
+    pub(crate) up_next: Option<crate::player_ui::UpNext>,
+    /// Episodes played one after another by the countdown with no key pressed; at 3 the card
+    /// asks "Still watching?" instead of carrying on.
+    pub(crate) auto_run: u32,
     /// egui time of this frame, for resume bookkeeping.
     pub frame_time: f64,
     /// Last time a resume position was written.
@@ -367,6 +372,8 @@ impl App {
             vod_show: String::new(),
             vod_row: None,
             skip_resume: false,
+            up_next: None,
+            auto_run: 0,
             frame_time: 0.0,
             progress_tick: 0,
             settings_tab: 0,
@@ -2799,6 +2806,24 @@ mod playback_tests {
         assert!(find_text("★ 7.4").0.galley.text().contains("2021   ·   Drama"));
         assert!(find_text("They cross").0.galley.elided);
         assert_eq!(find_text("7.4").0.galley.text(), "7.4");
+    }
+
+    #[test]
+    fn next_episode_follows_season_order() {
+        let (mut app, _) = live_app();
+        let text = "#EXTM3U\n\
+            #EXTINF:-1 group-title=\"Series\",Night Shift S02 E01\nhttp://a/series/u/p/21.mp4\n\
+            #EXTINF:-1 group-title=\"Series\",Night Shift S01 E02\nhttp://a/series/u/p/12.mp4\n\
+            #EXTINF:-1 group-title=\"Series\",Night Shift S01 E01\nhttp://a/series/u/p/11.mp4\n\
+            #EXTINF:-1 group-title=\"Series\",Other Show S01 E01\nhttp://a/series/u/p/91.mp4\n";
+        app.lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        app.lib.finish();
+        let find = |app: &App, n: &str| app.lib.channels.iter().position(|c| c.name == n).unwrap();
+        let (e11, e12, e21) = (find(&app, "Night Shift S01 E01"), find(&app, "Night Shift S01 E02"), find(&app, "Night Shift S02 E01"));
+        assert_eq!(app.next_episode(e11), Some(e12));
+        assert_eq!(app.next_episode(e12), Some(e21));
+        assert_eq!(app.next_episode(e21), None, "the last episode has nothing after it");
+        assert_eq!(app.next_episode(find(&app, "Other Show S01 E01")), None);
     }
 
     #[test]

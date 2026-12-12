@@ -172,6 +172,8 @@ pub struct Settings {
     /// Switch the TV to the stream's refresh rate while watching (e.g. 50 Hz for 25 / 50 fps
     /// channels), so motion is even instead of juddering on a 60 Hz screen.
     pub match_frame_rate: bool,
+    /// When an episode ends, play the next one after a short countdown ("Up next").
+    pub autoplay_next: bool,
     /// How the picture fills the screen: index into `video::PICTURE_SIZES`.
     pub picture_size: usize,
 }
@@ -322,6 +324,7 @@ impl Default for Settings {
             audio_decoder: 0,
             audio_passthrough: true,
             match_frame_rate: false,
+            autoplay_next: true,
             picture_size: 0,
         }
     }

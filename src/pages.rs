@@ -826,6 +826,7 @@ impl App {
             let st = &self.s.settings;
             (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough, st.match_frame_rate)
         };
+        let mut autoplay_changed = false;
         egui::Grid::new("pl").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
             let st = &mut self.s.settings;
             ui.label("Player app");
@@ -862,12 +863,20 @@ impl App {
             ui.label("Match frame rate");
             widgets::switch(ui, &mut st.match_frame_rate, "", &t);
             ui.end_row();
+            ui.label("Auto-play next episode");
+            if widgets::switch(ui, &mut st.autoplay_next, "", &t).changed() {
+                autoplay_changed = true;
+            }
+            ui.end_row();
         });
         ui.label(RichText::new("Match frame rate switches the TV to the channel's own rate (often 50 Hz) while you watch, so motion is smooth instead of juddering. Some TVs go black for a second when it switches.").color(t.faint).size(13.0));
         let after = {
             let st = &self.s.settings;
             (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough, st.match_frame_rate)
         };
+        if autoplay_changed {
+            self.dirty = true;
+        }
         if before != after {
             self.dirty = true;
             if before.4 != after.4 {

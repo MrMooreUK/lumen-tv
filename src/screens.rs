@@ -1230,7 +1230,7 @@ impl App {
     }
 
     /// Seasons in order. Titles with no episode code sit in season 0, after the real seasons.
-    fn series_seasons(&self, eps: &[usize]) -> Vec<(u32, Vec<usize>)> {
+    pub(crate) fn series_seasons(&self, eps: &[usize]) -> Vec<(u32, Vec<usize>)> {
         use std::collections::BTreeMap;
         let mut map: BTreeMap<u32, Vec<(u32, String, usize)>> = BTreeMap::new();
         for &i in eps {
