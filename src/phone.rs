@@ -44,7 +44,8 @@ fn token() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-    format!("{:06x}", h.finish() & 0xff_ffff)
+    // 48 bits: short enough to type from the screen, too many to guess over the home network.
+    format!("{:012x}", h.finish() & 0xffff_ffff_ffff)
 }
 
 impl PhoneLink {
@@ -98,12 +99,14 @@ fn send_file(s: &mut TcpStream, path: &str, range: Option<(u64, Option<u64>)>) -
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata()?.len();
     let (start, end) = match range {
-        Some((a, b)) if a < size => (a, b.unwrap_or(size - 1).min(size - 1)),
+        // A backwards range (`bytes=100-50`) is ignored rather than underflowing the length.
+        Some((a, b)) if a < size && b.is_none_or(|b| b >= a) => (a, b.unwrap_or(size - 1).min(size - 1)),
         _ => (0, size.saturating_sub(1)),
     };
     let len = if size == 0 { 0 } else { end - start + 1 };
     let ctype = if is_mp4(path) { "video/mp4" } else { "video/mp2t" };
-    let head = if range.is_some() && size > 0 {
+    let partial = range.is_some_and(|(a, b)| a < size && b.is_none_or(|b| b >= a));
+    let head = if partial && size > 0 {
         format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{size}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")
     } else {
         format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")

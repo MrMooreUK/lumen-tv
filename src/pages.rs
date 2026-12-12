@@ -527,7 +527,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("TV guide:").color(t.faint).size(13.0));
                     let n = pl.epg_urls().len();
-                    ui.label(RichText::new(if n == 0 { "from playlist header (if any)".to_string() } else { format!("{} source(s)", n) }).color(t.faint).size(13.0));
+                    ui.label(RichText::new(if n == 0 { "from playlist header (if any)".to_string() } else { if n == 1 { "1 source".to_string() } else { format!("{n} sources") } }).color(t.faint).size(13.0));
                     ui.add_space(16.0);
                     ui.label(RichText::new("Catch-up type:").color(t.faint).size(13.0));
                     let cur = CATCHUP_TYPES.iter().position(|x| x.0 == pl.catchup).unwrap_or(0);

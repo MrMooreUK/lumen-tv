@@ -37,8 +37,9 @@ pub fn accent_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Resp
 pub fn accent_button_focus(ui: &mut egui::Ui, t: &theme::Ui, text: &str, focused: bool) -> egui::Response {
     let r = ui.add(
         egui::Button::new(RichText::new(text).color(t.p.accent_light))
-            .fill(alpha(t.p.accent, 38))
-            .stroke(Stroke::new(1.0, alpha(t.p.accent, 150)))
+            // Tinted fill only: an accent outline read as a second focus ring.
+            .fill(alpha(t.p.accent, 48))
+            .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
             .min_size(vec2(96.0, theme::CONTROL_H)),
     );
@@ -2187,8 +2188,8 @@ mod tests {
         let err = vec!["TV guide e.xml: timeout".to_string(), "Playlist \"Home\": http status: 404".to_string()];
         assert_eq!(empty_list_text(Cat::Favorites, None, &[], false).0, "No favorites yet");
         assert_eq!(empty_list_text(Cat::History, None, &[], false).0, "Nothing watched yet");
-        let (h, hint) = empty_list_text(Cat::All, Some("Loading 1 playlist(s)…"), &[], true);
-        assert_eq!((h.as_str(), hint.as_str()), ("Loading channels…", "Loading 1 playlist(s)…"));
+        let (h, hint) = empty_list_text(Cat::All, Some("Loading playlist…"), &[], true);
+        assert_eq!((h.as_str(), hint.as_str()), ("Loading channels…", "Loading playlist…"));
         let (h, hint) = empty_list_text(Cat::All, None, &err, true);
         assert_eq!(h, "The playlist could not be loaded");
         assert!(hint.starts_with("Playlist \"Home\": http status: 404\n"));

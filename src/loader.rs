@@ -154,7 +154,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let gen_ = job.generation;
 
         // Fetch every playlist in parallel.
-        let _ = tx.send(Msg::Status(gen_, format!("Loading {} playlist(s)…", lists.len())));
+        let _ = tx.send(Msg::Status(gen_, if lists.len() == 1 { "Loading playlist…".to_string() } else { format!("Loading {} playlists…", lists.len()) }));
         ctx.request_repaint();
         let handles: Vec<_> = lists
             .iter()
@@ -218,7 +218,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             let mut early = Library { channels: lib.channels.clone(), ..Default::default() };
             early.finish();
             let _ = tx.send(Msg::Channels(gen_, Box::new(early)));
-            let _ = tx.send(Msg::Status(gen_, format!("Updating TV guide from {} source(s)…", epg_urls.len())));
+            let _ = tx.send(Msg::Status(gen_, if epg_urls.len() == 1 { "Updating TV guide…".to_string() } else { format!("Updating TV guide from {} sources…", epg_urls.len()) }));
             ctx.request_repaint();
         }
         let keep_from = now - job.past_days.max(0) * 86400 - 3600 * 3;

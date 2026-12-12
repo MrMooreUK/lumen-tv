@@ -86,53 +86,101 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
     };
     let (stop, bytes, done, err) = (h.stop.clone(), h.bytes.clone(), h.done.clone(), h.error.clone());
     std::thread::spawn(move || {
-        let res = (|| -> Result<(), String> {
-            if let Some(p) = Path::new(&file).parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            let ua = if ua.is_empty() { "LumenTV/1.0".to_string() } else { ua };
-            let resp = crate::loader::http().get(&url).header("User-Agent", &ua).call().map_err(|e| e.to_string())?;
-            let base = { use ureq::ResponseExt; resp.get_uri().to_string() };
-            let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-            let mut r = resp.into_body().into_reader();
-            // Append, so a recording resumed after the app restarts keeps what it already has.
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| e.to_string())?;
-            bytes.store(f.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
-            let mut buf = vec![0u8; 1 << 16];
-            // HLS (most IPTV services): the address is a playlist of short video pieces, so
-            // follow it and join the pieces into one file.
-            let first = r.read(&mut buf).map_err(|e| e.to_string())?;
-            if ctype.contains("mpegurl") || buf[..first].starts_with(b"#EXTM3U") {
-                let mut text = buf[..first].to_vec();
-                (&mut r).take(crate::loader::HLS_MAX).read_to_end(&mut text).map_err(|e| e.to_string())?;
-                let text = String::from_utf8_lossy(&text).into_owned();
-                return record_hls(text, base, &mut f, stop_at, &ua, &stop, &bytes);
-            }
-            f.write_all(&buf[..first]).map_err(|e| e.to_string())?;
-            bytes.fetch_add(first as u64, Ordering::Relaxed);
-            if first == 0 {
-                return Err("The stream sent no data".into());
-            }
-            loop {
-                if stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at {
+        let ua = if ua.is_empty() { "LumenTV/1.0".to_string() } else { ua };
+        let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
+        // Live streams drop now and then. Reconnect and keep appending to the same file until the
+        // programme ends or the recording is stopped, instead of ending at the first hiccup.
+        let mut last_err: Option<String> = None;
+        while !stopped() {
+            match record_once(&url, &file, stop_at, &ua, &stop, &bytes) {
+                Ok(Ended::Finished) => {
+                    last_err = None;
                     break;
                 }
-                let n = r.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
+                Ok(Ended::Dropped) => {}
+                Err(e) if e == ENCRYPTED => {
+                    // Trying again cannot help.
+                    last_err = Some(e);
                     break;
                 }
-                f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                bytes.fetch_add(n as u64, Ordering::Relaxed);
+                Err(e) => last_err = Some(e),
             }
-            Ok(())
-        })();
-        if let Err(e) = res {
+            // Wait a moment before trying again (still answering the stop button).
+            let until = std::time::Instant::now() + RECONNECT_WAIT;
+            while std::time::Instant::now() < until && !stopped() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+        if let Some(e) = last_err {
             // Shown in the recordings list and kept in the saved state, so no logins in it.
             *err.lock().unwrap() = Some(crate::redact::redact_urls(&e));
         }
         done.store(true, Ordering::Relaxed);
     });
     h
+}
+
+const ENCRYPTED: &str = "This channel is encrypted and can't be recorded";
+
+/// Pause between attempts when a recorded stream drops.
+const RECONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Why one connection of a recording ended.
+enum Ended {
+    /// The programme ended, the user stopped it, or the stream said it was complete.
+    Finished,
+    /// The connection closed early: try again.
+    Dropped,
+}
+
+/// One connection's worth of recording, appended to `file`.
+fn record_once(url: &str, file: &str, stop_at: i64, ua: &str, stop: &AtomicBool, bytes: &AtomicU64) -> Result<Ended, String> {
+    let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
+    if let Some(p) = Path::new(file).parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    let resp = crate::loader::http().get(url).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
+    let base = {
+        use ureq::ResponseExt;
+        resp.get_uri().to_string()
+    };
+    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let mut r = resp.into_body().into_reader();
+    // Append, so a recording resumed after a drop or an app restart keeps what it already has.
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).map_err(|e| e.to_string())?;
+    bytes.store(f.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
+    let mut buf = vec![0u8; 1 << 16];
+    // HLS (most IPTV services): the address is a playlist of short video pieces, so
+    // follow it and join the pieces into one file.
+    let first = r.read(&mut buf).map_err(|e| e.to_string())?;
+    if ctype.contains("mpegurl") || buf[..first].starts_with(b"#EXTM3U") {
+        let mut text = buf[..first].to_vec();
+        (&mut r).take(crate::loader::HLS_MAX).read_to_end(&mut text).map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        record_hls(text, base, &mut f, stop_at, ua, stop, bytes)?;
+        // record_hls returns when stopped, at the end time, or at the end of a finished stream.
+        return Ok(Ended::Finished);
+    }
+    if first == 0 {
+        return Err("The stream sent no data".into());
+    }
+    f.write_all(&buf[..first]).map_err(|e| e.to_string())?;
+    bytes.fetch_add(first as u64, Ordering::Relaxed);
+    loop {
+        if stopped() {
+            return Ok(Ended::Finished);
+        }
+        let n = match r.read(&mut buf) {
+            Ok(n) => n,
+            // A read error mid-programme is a dropped connection, not the end of the recording.
+            Err(_) => return Ok(Ended::Dropped),
+        };
+        if n == 0 {
+            return Ok(Ended::Dropped);
+        }
+        f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        bytes.fetch_add(n as u64, Ordering::Relaxed);
+    }
 }
 
 /// Resolve a playlist entry against the playlist's own address.
@@ -182,7 +230,7 @@ fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at
         (text, base) = fetch_text(&join(&base, &v), ua)?;
     }
     if text.contains("#EXT-X-KEY:METHOD=AES") || text.contains("#EXT-X-KEY:METHOD=SAMPLE") {
-        return Err("This channel is encrypted and can't be recorded".into());
+        return Err(ENCRYPTED.into());
     }
     let mut prev: std::collections::HashSet<String> = Default::default();
     let mut wrote_map = false;
@@ -340,5 +388,39 @@ mod tests {
         assert_eq!(p[0].range, Some((100, 721)));
         assert_eq!(p[1].range, Some((50, 821)));
         assert_eq!(p[1].url, "http://h/v/main.mp4");
+    }
+
+    #[test]
+    fn recording_reconnects_after_the_stream_drops() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // First connection sends one chunk then hangs up mid-programme; the second sends another.
+        std::thread::spawn(move || {
+            for chunk in [b"FIRST-".as_slice(), b"SECOND".as_slice()] {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let _ = c.read(&mut req);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n");
+                let _ = c.write_all(chunk);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("lumen-rec-{}", std::process::id()));
+        let file = dir.join("rec.ts");
+        let _ = std::fs::remove_file(&file);
+        let stop_at = chrono::Utc::now().timestamp() + 30;
+        let h = super::record(format!("http://127.0.0.1:{port}/live/1.ts"), file.to_string_lossy().into_owned(), stop_at, String::new());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while h.bytes.load(std::sync::atomic::Ordering::Relaxed) < 12 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        h.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        while !h.done.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"FIRST-SECOND");
+        assert!(h.done.load(std::sync::atomic::Ordering::Relaxed), "a stopped recording finishes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
