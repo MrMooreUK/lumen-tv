@@ -262,6 +262,9 @@ pub struct App {
     pub ring: widgets::FocusRing,
     /// Screen-change fade: which screen is on show and since when.
     pub shown_screen: Option<Screen>,
+    /// Which view of the screen was last drawn (a show's page, a Settings or Library tab), so
+    /// moving between them gets the same fade-in as changing screens.
+    shown_view: u64,
     pub screen_since: f64,
     /// First frame of the launch splash.
     splash_at: Option<f64>,
@@ -396,6 +399,7 @@ impl App {
             series_job: None,
             ring: Default::default(),
             shown_screen: None,
+            shown_view: 0,
             screen_since: 0.0,
             splash_at: None,
             boot_loaded: false,
@@ -666,6 +670,16 @@ impl App {
         }
         if live {
             self.note_channel(i);
+        }
+    }
+
+    /// The part of the current screen being shown, beyond the screen itself.
+    fn view_key(&self) -> u64 {
+        match self.screen {
+            Screen::Shows => u64::from(self.vod_sel.is_some()),
+            Screen::Settings => self.settings_tab as u64,
+            Screen::Recordings => self.lib_tab as u64,
+            _ => 0,
         }
     }
 
@@ -2275,8 +2289,10 @@ impl eframe::App for App {
             widgets::gradient(ui.painter(), r, theme::mix(t.p.dark, t.base, 0.2), t.base, t.base, theme::mix(t.base, Color32::BLACK, 0.3));
             // Screen change: the new screen fades in and settles up into place (220 ms, ease-out).
             let now = ui.input(|i| i.time);
-            if self.shown_screen != Some(self.screen) {
+            let view = self.view_key();
+            if self.shown_screen != Some(self.screen) || self.shown_view != view {
                 self.shown_screen = Some(self.screen);
+                self.shown_view = view;
                 self.screen_since = now;
             }
             let k = ((now - self.screen_since) / 0.22).clamp(0.0, 1.0) as f32;

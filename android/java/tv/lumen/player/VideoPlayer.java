@@ -96,6 +96,9 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     static final long PACE_EVERY_MS = 2_000, PACE_AFTER_MS = 3_000;
     /** How long a stream with a picture format may go without showing a picture. */
     static final long NO_PICTURE_MS = 6_000;
+    // A live channel whose picture has not moved for this long is reconnected. A trickle of
+    // data (keep-alive or null packets) keeps the socket's read timeout from ever firing.
+    static final long STALL_RECONNECT_MS = 12_000;
     // Opening guess for a television on ethernet: high enough that the first picture is the top
     // rendition the screen can show. The meter then replaces it with the measured speed of the link.
     static final long INITIAL_BITRATE = 25_000_000L;
@@ -177,6 +180,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private volatile boolean offsetSet;
     private String url, userAgent;
     private long startMs, openedAt, lastPaceMs;
+    /** When the picture last moved (a new frame reached the screen), and the frame count then. */
+    private long lastProgressMs, lastFramesSeen, lastPosSeen;
     private boolean triedHls;
     private volatile int state = IDLE;
     private volatile int what, extra, width, height;
@@ -587,6 +592,9 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         state = LOADING;
         buffering = true;
         openedAt = SystemClock.elapsedRealtime();
+        lastProgressMs = openedAt;
+        lastFramesSeen = framesShown.get();
+        lastPosSeen = 0;
         lastPaceMs = 0;
         lastPtsUs = Long.MIN_VALUE;
         ptsGapCount = 0;
@@ -855,7 +863,10 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 update();
                 pace();
                 noPictureFallback();
-                main.postDelayed(this, 250);
+                stallWatchdog();
+                if (exo != null) {
+                    main.postDelayed(this, 250);
+                }
             }
         }
     };
@@ -1107,6 +1118,35 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         android.util.Log.i("LumenTV", "no picture yet: reopening with access unit detection");
         detectAccessUnits = true;
         start(lastAsHls);
+    }
+
+    /**
+     * A live channel that stops delivering pictures (the provider stalls but keeps the connection
+     * open) would otherwise sit on a frozen frame indefinitely: reconnect it instead.
+     */
+    private void stallWatchdog() {
+        ExoPlayer p = exo;
+        long now = SystemClock.elapsedRealtime();
+        long frames = framesShown.get();
+        // Progress is a new frame on screen or the playback clock moving on (the latter also
+        // covers a picture that is playing but not being drawn).
+        long position = p != null ? p.getCurrentPosition() : 0;
+        if (frames != lastFramesSeen || Math.abs(position - lastPosSeen) > 500) {
+            lastFramesSeen = frames;
+            lastPosSeen = position;
+            lastProgressMs = now;
+            return;
+        }
+        if (p == null || !firstFrameRendered || state == ERROR || !p.getPlayWhenReady() || p.getVideoFormat() == null) {
+            lastProgressMs = now;
+            return;
+        }
+        if (now - lastProgressMs < STALL_RECONNECT_MS) {
+            return;
+        }
+        lastProgressMs = now;
+        android.util.Log.i("LumenTV", "picture stalled for " + STALL_RECONNECT_MS + " ms: reconnecting");
+        retryLive();
     }
 
     /** Refill a thin raw-live cushion by drifting the speed, instead of stopping to buffer. */

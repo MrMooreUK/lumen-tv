@@ -208,7 +208,18 @@ impl App {
 
     /// Options menu (long press OK).
     pub fn menu_overlay(&mut self, ctx: &egui::Context, now: f64) {
-        let Some(m) = self.menu.as_ref() else { return };
+        let born_id = egui::Id::unique("menu_born");
+        let Some(m) = self.menu.as_ref() else {
+            ctx.data_mut(|d| d.remove::<f64>(born_id));
+            return;
+        };
+        // Opening: the menu rises a little into place as it fades in (180 ms, ease-out).
+        let born = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(born_id, || now));
+        let k = if self.shot.is_some() { 1.0 } else { ((now - born) / 0.18).clamp(0.0, 1.0) as f32 };
+        let rise = (1.0 - (1.0 - k).powi(3)) * -1.0 + 1.0;
+        if k < 1.0 {
+            ctx.request_repaint();
+        }
         let t = self.t;
         let ring = self.nav.show_focus();
         let title = m.title.clone();
@@ -219,7 +230,9 @@ impl App {
         // A long menu (Hold OK while watching has up to 17 items) scrolls inside the screen
         // instead of growing past it. The title, padding and frame take about 90 points.
         let max_list_h = (ctx.content_rect().height() - 2.0 * MENU_MARGIN - 90.0).max(120.0);
-        let resp = egui::Modal::new(egui::Id::unique("options")).show(ctx, |ui| {
+        let mut modal = egui::Modal::new(egui::Id::unique("options"));
+        modal.area = modal.area.anchor(Align2::CENTER_CENTER, vec2(0.0, rise * 18.0));
+        let resp = modal.show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(egui::RichText::new(&title).size(17.0).strong());
             ui.add_space(8.0);

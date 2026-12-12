@@ -1174,10 +1174,28 @@ impl App {
             self.play(c, now);
         }
         if has_sel {
-            card(&p, dr, &t);
             let sel = self.vod_sel.unwrap();
+            // A newly picked title's details fade in and settle from the right (180 ms).
+            let since_id = egui::Id::unique(("vod-detail-since", title));
+            let since = ui.ctx().data_mut(|d| {
+                let e = d.get_temp_mut_or_insert_with(since_id, || (sel, now));
+                if e.0 != sel {
+                    *e = (sel, now);
+                }
+                e.1
+            });
+            let k = if self.shot.is_some() { 1.0 } else { ((now - since) / 0.18).clamp(0.0, 1.0) as f32 };
+            let ease = 1.0 - (1.0 - k).powi(3);
+            if k < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            card(&p, dr, &t);
             let eps = items.iter().find(|(_, e)| e.contains(&sel)).map(|(_, e)| e.clone()).unwrap_or_else(|| vec![sel]);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(dr.shrink(16.0)), |ui| self.vod_detail(ui, sel, &eps, kind, now));
+            let inner = dr.shrink(16.0).translate(vec2((1.0 - ease) * 12.0, 0.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                ui.multiply_opacity(ease);
+                self.vod_detail(ui, sel, &eps, kind, now)
+            });
         }
     }
 
