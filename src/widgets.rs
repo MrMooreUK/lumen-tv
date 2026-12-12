@@ -181,6 +181,15 @@ pub fn rail_gutter(ui: &mut egui::Ui) {
     ui.set_max_width((ui.available_width() - RAIL_GUTTER).max(1.0));
 }
 
+/// Where toasts were drawn last frame (they are drawn after the screens).
+pub fn toast_spots(ctx: &egui::Context) -> Vec<Rect> {
+    ctx.data(|d| d.get_temp::<Vec<Rect>>(egui::Id::unique("toast-spots"))).unwrap_or_default()
+}
+
+pub fn set_toast_spots(ctx: &egui::Context, spots: Vec<Rect>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toast-spots"), spots));
+}
+
 pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &Ui, place: Option<&str>) {
     let view_h = view.height();
     if content_h <= view_h + 8.0 {
@@ -196,7 +205,13 @@ pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &U
     if let Some(place) = place {
         // In the header strip above the list, right-aligned, so it never covers the first row.
         let g = p.layout_no_wrap(place.to_string(), t.font(12.5), t.p.accent_light);
-        let r = Rect::from_min_size(pos2(view.right() - g.size().x - 16.0, view.top() - g.size().y - 6.0), g.size());
+        let mut r = Rect::from_min_size(pos2(view.right() - g.size().x - 16.0, view.top() - g.size().y - 6.0), g.size());
+        // A toast in the header strip would hide it: sit just left of the toast instead.
+        for toast in toast_spots(p.ctx()) {
+            if toast.intersects(r.expand(4.0)) {
+                r = r.translate(vec2(toast.left() - 12.0 - r.right(), 0.0));
+            }
+        }
         p.rect_filled(r.expand2(vec2(4.0, 2.0)), CornerRadius::same(4), alpha(t.base, 220));
         p.galley(r.min, g, t.p.accent_light);
     }

@@ -2086,6 +2086,7 @@ impl App {
         let mut act: Option<String> = None;
         let mut close: Option<usize> = None;
         let mut moving = false;
+        let mut spots: Vec<Rect> = Vec::new();
         for (k, toast) in self.toasts.iter().enumerate().rev().take(3) {
             // Up to three lines at 15 pt, so an error is read in full rather than cut off.
             let w = 420.0;
@@ -2100,6 +2101,7 @@ impl App {
             let ease = 1.0 - (1.0 - enter).powi(3);
             let x = if left_side { screen.left() + theme::SAFE_X - (1.0 - ease) * 40.0 } else { screen.right() - w - theme::SAFE_X + (1.0 - ease) * 40.0 };
             let r = Rect::from_min_size(egui::pos2(x, y), vec2(w, h));
+            spots.push(r);
             egui::Area::new(egui::Id::unique(("toast", k))).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
                 ui.multiply_opacity(ease.min(leave));
                 let p = ui.painter();
@@ -2126,6 +2128,7 @@ impl App {
             });
             y += h + 10.0;
         }
+        widgets::set_toast_spots(ctx, spots);
         if moving {
             ctx.request_repaint();
         } else if let Some(next) = self.toasts.iter().map(|x| x.until).fold(None, |a: Option<f64>, u| Some(a.map_or(u, |a| a.min(u)))) {
