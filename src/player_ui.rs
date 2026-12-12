@@ -400,11 +400,7 @@ impl App {
             return;
         }
         match b {
-            // Back turns stream info off first, then closes the player.
-            Btn::Back if self.s.settings.stream_info > 0 => {
-                self.s.settings.stream_info = 0;
-                self.dirty = true;
-            }
+            // Stream info stays on through Back and channel changes; only its menu entry turns it off.
             // A live channel from the Live TV list goes back to the list, still playing in the
             // preview, so a stray Back costs nothing.
             Btn::Back if live && panes <= 1 && self.screen == Screen::Tv => self.to_preview(),

@@ -116,7 +116,11 @@ impl SpeedTest {
         } else {
             Phase::Testing { elapsed: elapsed.min(TEST_S), mbps }
         };
-        ctx.request_repaint_after(Duration::from_millis(100));
+        if matches!(self.phase, Phase::Testing { .. }) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 }
 

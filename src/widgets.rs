@@ -20,6 +20,46 @@ pub enum Icon {
     History,
     List,
     Back,
+    StarOutline,
+    Stop,
+    Trash,
+    Restart,
+    Close,
+    Refresh,
+    Check,
+}
+
+/// Size of the icon drawn before a button's label, and the gap after it.
+pub const BUTTON_ICON: f32 = 14.0;
+pub const BUTTON_ICON_GAP: f32 = 6.0;
+
+/// The icon for a button, picked from its words so the same action looks the same everywhere.
+pub fn button_icon(label: &str) -> Option<Icon> {
+    let w = label.trim().to_ascii_lowercase();
+    let starts = |p: &str| w.starts_with(p);
+    Some(if starts("watch later") || w.contains("watch later") {
+        Icon::History
+    } else if starts("watch") || starts("play") || starts("resume") {
+        Icon::Play
+    } else if w == "favorited" {
+        Icon::Star
+    } else if starts("favorite") || starts("add to favorites") {
+        Icon::StarOutline
+    } else if (starts("stop") || starts("cancel")) && w.contains("record") || w == "stop" {
+        Icon::Stop
+    } else if starts("record") {
+        Icon::Record
+    } else if starts("delete") || starts("remove") {
+        Icon::Trash
+    } else if starts("from start") || starts("watch from start") {
+        Icon::Restart
+    } else if w == "cancel" {
+        Icon::Close
+    } else if starts("try again") || starts("check again") || starts("test connection") || starts("update all") || starts("refresh") {
+        Icon::Refresh
+    } else {
+        return None;
+    })
 }
 
 /// Four-corner gradient rectangle.
@@ -132,6 +172,15 @@ fn mix_hue(a: Color32, b: Color32) -> Color32 {
 
 /// Position rail for a list the remote scrolls. The stock bar only appears under a pointer,
 /// which a TV never has, so a long list looked endless.
+/// Width kept clear on the right of a scrolling list for its rail (`scroll_rail`), so rows,
+/// highlights and numbers never run underneath it.
+pub const RAIL_GUTTER: f32 = 14.0;
+
+/// Call first inside a scrolling list's contents: narrows them to leave the rail's gutter.
+pub fn rail_gutter(ui: &mut egui::Ui) {
+    ui.set_max_width((ui.available_width() - RAIL_GUTTER).max(1.0));
+}
+
 pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &Ui, place: Option<&str>) {
     let view_h = view.height();
     if content_h <= view_h + 8.0 {
@@ -259,6 +308,55 @@ pub fn icon(p: &Painter, c: Pos2, s: f32, which: Icon, col: Color32) {
                 let y = c.y - h * 0.6 + i as f32 * h * 0.6;
                 p.line_segment([pos2(c.x - h, y), pos2(c.x + h, y)], st);
             }
+        }
+        Icon::StarOutline => {
+            let mut pts = vec![];
+            for k in 0..10 {
+                let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+                let rr = if k % 2 == 0 { h } else { h * 0.45 };
+                pts.push(c + vec2(a.cos(), a.sin()) * rr);
+            }
+            p.add(Shape::closed_line(pts, st));
+        }
+        Icon::Stop => {
+            p.rect_filled(Rect::from_center_size(c, vec2(s * 0.62, s * 0.62)), CornerRadius::same(2), col);
+        }
+        Icon::Trash => {
+            let body = Rect::from_min_max(pos2(c.x - s * 0.3, c.y - s * 0.22), pos2(c.x + s * 0.3, c.y + s * 0.46));
+            p.rect_stroke(body, CornerRadius { nw: 0, ne: 0, sw: 2, se: 2 }, st, StrokeKind::Middle);
+            p.line_segment([pos2(c.x - s * 0.44, c.y - s * 0.3), pos2(c.x + s * 0.44, c.y - s * 0.3)], st);
+            p.line_segment([pos2(c.x - s * 0.13, c.y - s * 0.44), pos2(c.x + s * 0.13, c.y - s * 0.44)], st);
+            for dx in [-0.1f32, 0.1] {
+                p.line_segment([pos2(c.x + s * dx, c.y - s * 0.08), pos2(c.x + s * dx, c.y + s * 0.32)], st);
+            }
+        }
+        Icon::Restart => {
+            // Skip back to the start: a bar and a left-pointing triangle.
+            p.rect_filled(Rect::from_center_size(pos2(c.x - s * 0.34, c.y), vec2(s * 0.12, s * 0.66)), CornerRadius::same(1), col);
+            let tri = vec![pos2(c.x - s * 0.22, c.y), pos2(c.x + s * 0.36, c.y - s * 0.34), pos2(c.x + s * 0.36, c.y + s * 0.34)];
+            p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+        }
+        Icon::Close => {
+            let k = s * 0.32;
+            p.line_segment([c + vec2(-k, -k), c + vec2(k, k)], Stroke::new(2.0, col));
+            p.line_segment([c + vec2(-k, k), c + vec2(k, -k)], Stroke::new(2.0, col));
+        }
+        Icon::Refresh => {
+            // A circular arrow, open at the top right.
+            let r = s * 0.38;
+            let pts: Vec<Pos2> = (0..=20).map(|k| {
+                let a = (-50.0f32 + 290.0 * k as f32 / 20.0).to_radians();
+                c + vec2(a.cos(), a.sin()) * r
+            }).collect();
+            let end = *pts.last().unwrap();
+            p.add(Shape::line(pts, st));
+            let tri = vec![end + vec2(-s * 0.2, -s * 0.02), end + vec2(s * 0.12, -s * 0.16), end + vec2(s * 0.06, s * 0.2)];
+            p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+        }
+        Icon::Check => {
+            let st = Stroke::new(2.2, col);
+            p.line_segment([c + vec2(-s * 0.36, 0.0), c + vec2(-s * 0.1, s * 0.28)], st);
+            p.line_segment([c + vec2(-s * 0.1, s * 0.28), c + vec2(s * 0.4, -s * 0.3)], st);
         }
         Icon::Back => {
             p.line_segment([c + vec2(s * 0.15, -s * 0.35), c + vec2(-s * 0.2, 0.0)], Stroke::new(2.2, col));

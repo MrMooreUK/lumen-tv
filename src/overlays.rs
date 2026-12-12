@@ -96,7 +96,8 @@ impl App {
                     meter(&p, y, *mbps);
                     y += 52.0;
                     p.text(egui::pos2(left, y), Align2::LEFT_TOP, format!("{:.0} of {TEST_S:.0} seconds", elapsed.floor()), t.font(15.0), t.dim);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    // Every frame, so the meter glides instead of stepping.
+                    ctx.request_repaint();
                 }
                 Phase::Provider { mbps } => {
                     number(&p, y, *mbps);
@@ -223,17 +224,24 @@ impl App {
             ui.label(egui::RichText::new(&title).size(17.0).strong());
             ui.add_space(8.0);
             let out = egui::ScrollArea::vertical().id_salt("options-list").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(max_list_h).auto_shrink([false, true]).show(ui, |ui| {
+                widgets::rail_gutter(ui);
                 // Let focus rings draw past the list's sides; top and bottom stay clipped to it.
                 let c = ui.clip_rect();
                 ui.set_clip_rect(Rect::from_min_max(pos2(c.left() - 8.0, c.top()), pos2(c.right() + 8.0, c.bottom())));
                 ui.spacing_mut().item_spacing.y = 4.0;
-                // Leave a gutter for the scroll rail when the list is longer than the screen allows.
-                if items.len() as f32 * 44.0 > max_list_h {
-                    ui.set_max_width(ui.available_width() - 14.0);
-                }
+                // Action menus get an icon column (aligned for every row); choice lists stay plain.
+                let icons: Vec<Option<widgets::Icon>> = items.iter().map(|l| menu_icon(l)).collect();
+                let icon_col = icons.iter().filter(|i| i.is_some()).count() >= 2;
                 for (k, label) in items.iter().enumerate() {
                     let (resp, r) = widgets::row(ui, 40.0, k == idx && ring, &t);
-                    ui.painter().text(egui::pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, label, t.font(14.0), t.text);
+                    let mut x = r.left() + 14.0;
+                    if icon_col {
+                        if let Some(ic) = icons[k] {
+                            widgets::icon(ui.painter(), egui::pos2(x + 8.0, r.center().y), widgets::BUTTON_ICON, ic, t.dim);
+                        }
+                        x += 16.0 + 12.0;
+                    }
+                    ui.painter().text(egui::pos2(x, r.center().y), Align2::LEFT_CENTER, label, t.font(14.0), t.text);
                     if check == Some(k) {
                         // Tick for the current value (drawn: the TV font has no tick character).
                         let c = egui::pos2(r.right() - 22.0, r.center().y);
@@ -353,4 +361,35 @@ impl App {
             self.osk_press("Done");
         }
     }
+}
+
+/// Icon for an action in the Hold OK menu (`widgets::button_icon` covers the shared actions).
+fn menu_icon(label: &str) -> Option<widgets::Icon> {
+    use widgets::Icon;
+    let l = label.to_ascii_lowercase();
+    Some(if l.contains("favorite") {
+        if l.starts_with("remove") { Icon::Star } else { Icon::StarOutline }
+    } else if l.contains("watch later") {
+        Icon::History
+    } else if l.starts_with("mark as") {
+        Icon::Check
+    } else if l.contains("my list") || l.starts_with("add to list") || l.starts_with("remove from list") {
+        Icon::List
+    } else if l.starts_with("tv guide") {
+        Icon::Guide
+    } else if l.starts_with("block") || l.starts_with("unblock") {
+        Icon::Lock
+    } else if l.starts_with("hide") || l.starts_with("unhide") {
+        Icon::Close
+    } else if l.starts_with("sleep timer") {
+        Icon::History
+    } else if l.starts_with("remind") {
+        Icon::Bell
+    } else if l.starts_with("stream info") || l.starts_with("multi-view") || l.starts_with("picture") {
+        Icon::Tv
+    } else if l.starts_with("search") {
+        Icon::Search
+    } else {
+        return widgets::button_icon(label);
+    })
 }

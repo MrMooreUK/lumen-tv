@@ -211,7 +211,8 @@ impl Update {
                 ctx.request_repaint_after(Duration::from_millis(400));
             }
         } else if self.busy() {
-            ctx.request_repaint_after(Duration::from_millis(200));
+            // ~30 fps keeps the download bar moving smoothly.
+            ctx.request_repaint_after(Duration::from_millis(33));
         }
     }
 }

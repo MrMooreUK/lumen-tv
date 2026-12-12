@@ -1935,6 +1935,9 @@ impl App {
         // buttons being pressed; each slides in and fades out.
         let screen = ctx.content_rect();
         let mut y = screen.top() + theme::SAFE_Y;
+        // Over full-screen video the top right holds the clock and stream info, so toasts go
+        // top left there instead of covering them (unless the channel list has the left side).
+        let left_side = self.fullscreen() && self.playing.as_ref().is_some_and(|p| p.list.is_none());
         let mut act: Option<String> = None;
         let mut close: Option<usize> = None;
         let mut moving = false;
@@ -1950,7 +1953,8 @@ impl App {
             let leave = if shot { 1.0 } else { ((toast.until - now) / 0.25).clamp(0.0, 1.0) as f32 };
             moving |= enter < 1.0 || leave < 1.0;
             let ease = 1.0 - (1.0 - enter).powi(3);
-            let r = Rect::from_min_size(egui::pos2(screen.right() - w - theme::SAFE_X + (1.0 - ease) * 40.0, y), vec2(w, h));
+            let x = if left_side { screen.left() + theme::SAFE_X - (1.0 - ease) * 40.0 } else { screen.right() - w - theme::SAFE_X + (1.0 - ease) * 40.0 };
+            let r = Rect::from_min_size(egui::pos2(x, y), vec2(w, h));
             egui::Area::new(egui::Id::unique(("toast", k))).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
                 ui.multiply_opacity(ease.min(leave));
                 let p = ui.painter();
@@ -2318,8 +2322,13 @@ impl eframe::App for App {
         }
         }
 
-        // Keep the clock and progress bars moving without burning CPU.
-        ctx.request_repaint_after(std::time::Duration::from_millis(if self.loading.is_some() { 100 } else { 1000 }));
+        // While loading, the spinner animates: draw every frame so it turns smoothly (at 10 fps it
+        // visibly stepped). Otherwise keep the clock and progress bars moving without burning CPU.
+        if self.loading.is_some() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        }
 
         if let Some(sh) = self.shot.as_mut() {
             ctx.request_repaint();

@@ -92,6 +92,7 @@ impl App {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    widgets::rail_gutter(ui);
                     self.page_seed(ui);
                     match self.lib_tab {
                         0 => self.continue_list(ui, now),
@@ -405,6 +406,7 @@ impl App {
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(if compact { 16.0 } else { 24.0 }, 18.0))), |ui| {
             let out = egui::ScrollArea::vertical().id_salt(("set", self.settings_tab)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(ui, |ui| {
+                widgets::rail_gutter(ui);
                 ui.heading(SETTINGS_TABS[self.settings_tab]);
                 ui.add_space(10.0);
                 self.page_seed(ui);

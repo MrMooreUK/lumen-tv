@@ -21,6 +21,10 @@ pub const GUIDE_HALF_HOUR_W: f32 = 230.0; // estimated (guide grid code is encry
 /// index 1 sits on the left of the cluster and Right walks toward Later.
 pub const GUIDE_TIME: [(usize, &str); 4] = [(1, "‹ Earlier"), (2, "Now"), (3, "Later ›"), (4, "Next day ›")];
 
+/// Movies / TV Shows categories panel: open, and folded while browsing the posters.
+const CATS_W: f32 = 210.0;
+const CATS_SLIM_W: f32 = 44.0;
+
 pub fn card(p: &egui::Painter, r: Rect, t: &theme::Ui) {
     let rad = CornerRadius::same(theme::RADIUS_CARD);
     p.rect_filled(r, rad, alpha(t.card, 200));
@@ -35,30 +39,53 @@ pub fn accent_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Resp
 
 /// `accent_button` for screens whose focus is kept by the app (`focused`) rather than egui.
 pub fn accent_button_focus(ui: &mut egui::Ui, t: &theme::Ui, text: &str, focused: bool) -> egui::Response {
-    let r = ui.add(
-        egui::Button::new(RichText::new(text).color(t.p.accent_light))
-            // Tinted fill only: an accent outline read as a second focus ring.
-            .fill(alpha(t.p.accent, 48))
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-            .min_size(vec2(96.0, theme::CONTROL_H)),
-    );
-    if focused || r.has_focus() || r.hovered() {
-        let p = ui.painter();
-        p.rect_filled(r.rect, CornerRadius::same(theme::RADIUS_CONTROL), t.p.accent);
-        p.text(r.rect.center(), Align2::CENTER_CENTER, text, t.font_medium(15.0), Color32::WHITE);
-    }
-    r
+    // Tinted fill only at rest: an accent outline read as a second focus ring.
+    icon_button(ui, t, text, focused, alpha(t.p.accent, 48), Stroke::NONE, vec2(96.0, theme::CONTROL_H), t.p.accent_light, Some(t.p.accent))
 }
 
 pub fn soft_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(t.text))
-            .fill(alpha(Color32::WHITE, 16))
-            .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-            .stroke(Stroke::new(1.0, t.line))
-            .min_size(vec2(0.0, theme::CONTROL_H)),
-    )
+    icon_button(ui, t, text, false, alpha(Color32::WHITE, 16), Stroke::new(1.0, t.line), vec2(0.0, theme::CONTROL_H), t.text, None)
+}
+
+/// A button with the label's icon (`widgets::button_icon`) before the text. With `lit_fill`, it
+/// fills with that colour and turns white while focused or under the pointer.
+#[allow(clippy::too_many_arguments)]
+fn icon_button(ui: &mut egui::Ui, t: &theme::Ui, text: &str, focused: bool, fill: Color32, stroke: Stroke, min: egui::Vec2, col: Color32, lit_fill: Option<Color32>) -> egui::Response {
+    let font = if lit_fill.is_some() { t.font_medium(15.0) } else { t.font(15.0) };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, col);
+    let icon = widgets::button_icon(text);
+    let (icon_id, text_id) = (egui::IdSalt::new("btn-icon"), egui::IdSalt::new("btn-text"));
+    let text_atom = egui::Atom::custom(text_id, galley.size());
+    let button = match icon {
+        Some(_) => egui::Button::new((egui::Atom::custom(icon_id, vec2(widgets::BUTTON_ICON, widgets::BUTTON_ICON)), text_atom)),
+        None => egui::Button::new(text_atom),
+    };
+    // Slightly tighter sides than a plain button, so the icon doesn't push a row of three onto two lines.
+    // Set on this ui and put back (a child scope would stop a wrapping row from moving the
+    // button to the next line).
+    let pad = ui.spacing().button_padding.x;
+    if icon.is_some() {
+        ui.spacing_mut().button_padding.x = 10.0;
+    }
+    // egui reserves a minimum width without stretching the frame to it, which left a gap after
+    // short buttons; with an icon the button is wide enough anyway.
+    let min = if icon.is_some() { vec2(0.0, min.y) } else { min };
+    let out = button.fill(fill).stroke(stroke).corner_radius(CornerRadius::same(theme::RADIUS_CONTROL)).min_size(min).gap(widgets::BUTTON_ICON_GAP).atom_ui(ui);
+    ui.spacing_mut().button_padding.x = pad;
+    let r = out.response.clone();
+    let lit = lit_fill.is_some() && (focused || r.has_focus() || r.hovered());
+    let col = if lit { Color32::WHITE } else { col };
+    let p = ui.painter();
+    if let (true, Some(f)) = (lit, lit_fill) {
+        p.rect_filled(r.rect, CornerRadius::same(theme::RADIUS_CONTROL), f);
+    }
+    if let (Some(ic), Some(ir)) = (icon, out.rect(icon_id)) {
+        widgets::icon(p, ir.center(), widgets::BUTTON_ICON, ic, col);
+    }
+    if let Some(tr) = out.rect(text_id) {
+        p.galley_with_override_text_color(tr.min, galley, col);
+    }
+    r
 }
 
 pub fn section_label(ui: &mut egui::Ui, t: &theme::Ui, text: &str) {
@@ -169,6 +196,7 @@ impl App {
                 section_label(ui, &t, "Groups");
             });
             let out = egui::ScrollArea::vertical().id_salt("groups").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(ui, |ui| {
+                widgets::rail_gutter(ui);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (cat, name, n, ic) in &cats {
                     let sel = self.cat == *cat;
@@ -228,6 +256,7 @@ impl App {
                 sa = sa.vertical_scroll_offset(o);
             }
             let out = sa.show_rows(ui, row_h, list.len(), |ui, range| {
+                widgets::rail_gutter(ui);
                 for idx in range.clone() {
                     let ci = list[idx];
                     let selected = self.sel == Some(ci);
@@ -514,6 +543,7 @@ impl App {
         self.nav.counts[1] = next.len();
         let uz = self.nav.zone == Zone::UpNext;
         let out = egui::ScrollArea::vertical().id_salt("next").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+            widgets::rail_gutter(ui);
             for (k, pg) in next.iter().enumerate() {
                 let (resp, r) = widgets::row(ui, 40.0, false, &t);
                 if ring && uz && self.nav.idx == k {
@@ -696,6 +726,7 @@ impl App {
                 }
             }
             let out = sa.show_rows(ui, t.look.channel_row_h, list.len(), |ui, range| {
+                widgets::rail_gutter(ui);
                 for idx in range.clone() {
                     let ci = list[idx];
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), t.look.channel_row_h), Sense::hover());
@@ -960,7 +991,14 @@ impl App {
         // TV-sized screen: categories only while choosing one; details replace them.
         let compact = body.width() < 1000.0 && ring;
         let show_cats = !compact || !has_sel;
-        let gw = if show_cats { 210.0 } else { 0.0 };
+        // Browsing the posters with the remote folds the categories into a slim strip (the
+        // current category, sideways) for more room; Left back into it opens it again.
+        let fold_to = show_cats && ring && !items.is_empty() && matches!(z, Zone::VodGrid | Zone::VodResume);
+        let fold = if self.shot.is_some() { if fold_to { 1.0 } else { 0.0 } } else { ui.ctx().animate_bool_with_time(egui::Id::unique(("vodcats-fold", title)), fold_to, 0.22) };
+        let ease = |k: f32| k * k * (3.0 - 2.0 * k);
+        let gw = if show_cats { CATS_W + (CATS_SLIM_W - CATS_W) * ease(fold) } else { 0.0 };
+        // Columns follow where the panel is going, so the grid doesn't reflow while it moves.
+        let gw_to = if !show_cats { 0.0 } else if fold_to { CATS_SLIM_W } else { CATS_W };
         let gr = Rect::from_min_size(body.min, vec2(gw, body.height()));
         let dw = if has_sel { (body.width() * 0.3).clamp(if compact { 290.0 } else { 300.0 }, 400.0) } else { 0.0 };
         let dr = Rect::from_min_max(pos2(body.right() - dw, body.top()), body.max);
@@ -969,10 +1007,25 @@ impl App {
         if show_cats {
             card(&p, gr, &t);
         }
-        if show_cats {
+        if show_cats && fold > 0.0 {
+            // The folded strip: list icon and the current category name, reading upwards.
+            let o = ((fold - 0.5) * 2.0).clamp(0.0, 1.0);
+            if o > 0.0 {
+                let sp = p.with_clip_rect(gr.shrink(2.0));
+                let col = alpha(t.dim, (o * 255.0) as u8);
+                widgets::icon(&sp, pos2(gr.center().x, gr.top() + 30.0), 16.0, Icon::List, col);
+                let name = self.vod_cat.and_then(|i| groups.get(i)).map_or(all_name.to_string(), |g| g.0.clone());
+                let g = widgets::fit(&sp, &name, t.font(14.0), col, (gr.height() - 90.0).max(20.0));
+                let at = pos2(gr.center().x - g.size().y / 2.0, gr.top() + 58.0 + g.size().x);
+                sp.add(egui::epaint::TextShape::new(at, g, col).with_angle(-std::f32::consts::FRAC_PI_2));
+            }
+        }
+        if show_cats && fold < 0.5 {
         ui.scope_builder(egui::UiBuilder::new().max_rect(gr.shrink(10.0)), |ui| {
+            ui.multiply_opacity(1.0 - fold * 2.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             let out = egui::ScrollArea::vertical().id_salt(("vodcats", title)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(ui, |ui| {
+                widgets::rail_gutter(ui);
                 let mut entries = vec![(None, all_name.to_string(), 0usize)];
                 entries.extend(groups.iter().enumerate().map(|(i, (n, c))| (Some(i), n.clone(), *c)));
                 for (gi, name, n) in entries {
@@ -1010,12 +1063,17 @@ impl App {
         let pw = if compact { 128.0 } else { 150.0 };
         let ph = pw * 1.5;
         let gap = if compact { 16.0 } else { 18.0 };
-        let cols = (((lr.width() + gap) / (pw + gap)).floor() as usize).max(1);
+        // Leave the scroll rail's gutter clear (widgets::rail_gutter). Sized for where the
+        // categories panel is heading, not where it is mid-fold.
+        let grid_w = lr.width() + (gw - gw_to);
+        let cols = (((grid_w - widgets::RAIL_GUTTER + gap) / (pw + gap)).floor() as usize).max(1);
         let rows = items.len().div_ceil(cols);
         let mut clicked: Option<usize> = None;
         let mut play: Option<usize> = None;
         let mut menu_for: Option<usize> = None;
         self.nav.counts[2] = items.len();
+        // Folding the categories changes the column count: bring the focused poster back into view.
+        let reflow = self.nav.vod_cols != cols;
         self.nav.vod_cols = cols;
         let focus = self.nav.vod_focus.min(items.len().saturating_sub(1));
         let gz = z == Zone::VodGrid;
@@ -1029,7 +1087,7 @@ impl App {
         if let Some(key) = resume_key {
             self.play_resume(&key, now);
         }
-        let follow = std::mem::take(&mut self.nav.list_scroll) && gz;
+        let follow = (std::mem::take(&mut self.nav.list_scroll) || reflow) && gz;
         ui.scope_builder(egui::UiBuilder::new().max_rect(lr), |ui| {
             if items.is_empty() {
                 empty_state(
@@ -1049,6 +1107,7 @@ impl App {
                 }
             }
             let out = sa.show_rows(ui, ph + 44.0, rows, |ui, range| {
+                widgets::rail_gutter(ui);
                 for row in range.clone() {
                     let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), ph + 44.0), Sense::hover());
                     for col in 0..cols {
@@ -1438,6 +1497,7 @@ impl App {
             }
             let place = here.then(|| format!("{} of {}", idx - buttons + 1, season_eps.len()));
             let out = sa.show_rows(ui, row_h, season_eps.len(), |ui, range| {
+                widgets::rail_gutter(ui);
                 for k in range.clone() {
                     let e = season_eps[k];
                     let (resp, r) = widgets::row(ui, row_h, false, &t);
@@ -1577,6 +1637,7 @@ impl App {
             section_label(ui, &t, "Episodes");
             let mut play: Option<usize> = fire.filter(|k| *k >= nbtn).and_then(|k| eps.get(k - nbtn).copied());
             let out = egui::ScrollArea::vertical().id_salt(("eps", ci)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(ui.available_height()).auto_shrink([false, false]).show(ui, |ui| {
+                widgets::rail_gutter(ui);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for (k, &e) in eps.iter().enumerate() {
                     let (resp, r) = widgets::row(ui, 36.0, false, &t);
@@ -1762,6 +1823,7 @@ impl App {
                 }
             }
             let out = sa.show_rows(ui, 56.0, titles.len(), |ui, range| {
+                widgets::rail_gutter(ui);
                 for k in range.clone() {
                     let hit = &titles[k];
                     let (resp, r) = widgets::row(ui, 56.0, false, &t);
@@ -1811,6 +1873,7 @@ impl App {
                 }
             }
             let out = sa.show_rows(ui, 52.0, chans.len(), |ui, range| {
+                widgets::rail_gutter(ui);
                 for k in range.clone() {
                     let ci = chans[k];
                     let (resp, r) = widgets::row(ui, 52.0, false, &t);
@@ -1854,6 +1917,7 @@ impl App {
                 }
             }
             let out = sa.show_rows(ui, 52.0, progs.len(), |ui, range| {
+                widgets::rail_gutter(ui);
                 for k in range.clone() {
                     let (ci, pk) = progs[k];
                     let pg = &self.lib.schedule(ci)[pk];
@@ -2068,7 +2132,8 @@ fn action_widths(p: &egui::Painter, t: &theme::Ui, labels: &[String], max_w: f32
         .iter()
         .map(|label| {
             let g = p.layout_no_wrap(label.clone(), t.font(14.0), Color32::WHITE);
-            (g.size().x + ACTION_PAD * 2.0).clamp(min_w, cap)
+            let icon = if widgets::button_icon(label).is_some() { widgets::BUTTON_ICON + widgets::BUTTON_ICON_GAP } else { 0.0 };
+            (g.size().x + icon + ACTION_PAD * 2.0).clamp(min_w, cap)
         })
         .collect()
 }
@@ -2117,8 +2182,14 @@ fn action_row(ui: &mut egui::Ui, t: &theme::Ui, area: Rect, labels: &[(String, b
                 p.rect_filled(r, CornerRadius::same(theme::RADIUS_CONTROL), alpha(Color32::WHITE, 16));
                 p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(1.0, t.line), StrokeKind::Inside);
             }
-            let g = widgets::fit(p, label, t.font(14.0), Color32::WHITE, (w - ACTION_PAD * 2.0).max(1.0));
-            p.galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            let icon = widgets::button_icon(label);
+            let icon_w = if icon.is_some() { widgets::BUTTON_ICON + widgets::BUTTON_ICON_GAP } else { 0.0 };
+            let g = widgets::fit(p, label, t.font(14.0), Color32::WHITE, (w - ACTION_PAD * 2.0 - icon_w).max(1.0));
+            let left = r.center().x - (g.size().x + icon_w) / 2.0;
+            if let Some(ic) = icon {
+                widgets::icon(p, pos2(left + widgets::BUTTON_ICON / 2.0, r.center().y), widgets::BUTTON_ICON, ic, Color32::WHITE);
+            }
+            p.galley(pos2(left + icon_w, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
             if focus == Some(i) {
                 widgets::focus_ring(p, r, theme::RADIUS_CONTROL as f32, t);
             }
