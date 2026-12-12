@@ -493,7 +493,7 @@ impl App {
                     }).color(t.faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Remote order: Enabled first, then Delete (which asks for a second OK).
-                        if ui.checkbox(&mut pl.enabled, "Enabled").changed() {
+                        if widgets::switch(ui, &mut pl.enabled, "Enabled", &t).changed() {
                             reload = true;
                         }
                         ui.add_space(8.0);
@@ -712,7 +712,7 @@ impl App {
             pick_i64(ui, "Update interval", &mut st.epg_interval_h, &EPG_INTERVALS, |h| if h == 0 { "Manually".into() } else { format!("{} h", h) });
             ui.end_row();
             ui.label("Dim past programs");
-            ui.checkbox(&mut st.dim_past, "");
+            widgets::switch(ui, &mut st.dim_past, "", &t);
             ui.end_row();
         });
         if before != (st.epg_offset_min, st.past_days, st.epg_interval_h, st.dim_past) {
@@ -792,19 +792,19 @@ impl App {
             }
             ui.end_row();
             ui.label("Show channel numbers");
-            ui.checkbox(&mut st.show_numbers, "");
+            widgets::switch(ui, &mut st.show_numbers, "", &t);
             ui.end_row();
             ui.label("Show clock");
-            ui.checkbox(&mut st.show_clock, "");
+            widgets::switch(ui, &mut st.show_clock, "", &t);
             ui.end_row();
             ui.label("Show program progress");
-            ui.checkbox(&mut st.show_progress, "");
+            widgets::switch(ui, &mut st.show_progress, "", &t);
             ui.end_row();
             ui.label("Show \"All channels\" category");
-            ui.checkbox(&mut st.show_all_cat, "");
+            widgets::switch(ui, &mut st.show_all_cat, "", &t);
             ui.end_row();
             ui.label("Show \"Favorites\" category");
-            ui.checkbox(&mut st.show_favorites_cat, "");
+            widgets::switch(ui, &mut st.show_favorites_cat, "", &t);
             ui.end_row();
         });
         let after = (st.font_size, st.show_numbers, st.show_clock, st.show_progress, st.show_all_cat, st.show_favorites_cat, st.sort);
@@ -854,13 +854,13 @@ impl App {
             }
             ui.end_row();
             ui.label("Audio passthrough");
-            ui.checkbox(&mut st.audio_passthrough, "");
+            widgets::switch(ui, &mut st.audio_passthrough, "", &t);
             ui.end_row();
             ui.label("Default sound sync");
             pick_i64(ui, "Default sound sync", &mut st.audio_offset_ms, &AUDIO_OFFSETS, offset_name);
             ui.end_row();
             ui.label("Match frame rate");
-            ui.checkbox(&mut st.match_frame_rate, "");
+            widgets::switch(ui, &mut st.match_frame_rate, "", &t);
             ui.end_row();
         });
         ui.label(RichText::new("Match frame rate switches the TV to the channel's own rate (often 50 Hz) while you watch, so motion is smooth instead of juddering. Some TVs go black for a second when it switches.").color(t.faint).size(13.0));
@@ -1171,7 +1171,7 @@ impl App {
         ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.text));
         ui.label(RichText::new("Downloads the latest version from this project's GitHub releases.").color(t.faint).size(13.0));
         ui.add_space(6.0);
-        if ui.checkbox(&mut self.s.settings.check_updates_on_start, "Check when Lumen TV starts (once a day)").changed() {
+        if widgets::switch(ui, &mut self.s.settings.check_updates_on_start, "Check when Lumen TV starts (once a day)", &t).changed() {
             self.dirty = true;
         }
         ui.add_space(8.0);

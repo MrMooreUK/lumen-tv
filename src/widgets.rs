@@ -202,6 +202,35 @@ pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &U
     }
 }
 
+/// An on/off switch (replaces egui's checkbox, whose box vanished in this theme). The knob
+/// slides across as it changes; OK on the remote or a click flips it. `label` may be empty.
+pub fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str, t: &Ui) -> egui::Response {
+    let track = vec2(46.0, 26.0);
+    let g = (!label.is_empty()).then(|| ui.painter().layout_no_wrap(label.to_string(), t.font(15.0), t.text));
+    let w = track.x + g.as_ref().map_or(0.0, |g| 12.0 + g.size().x);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, crate::theme::CONTROL_H.min(36.0)), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
+    let tr = Rect::from_min_size(pos2(rect.left(), rect.center().y - track.y / 2.0), track);
+    let p = ui.painter();
+    p.rect_filled(tr, CornerRadius::same(13), crate::theme::mix(alpha(Color32::WHITE, 38), t.p.accent, k));
+    if k < 0.5 {
+        p.rect_stroke(tr, CornerRadius::same(13), Stroke::new(1.0, t.line), StrokeKind::Inside);
+    }
+    let knob = pos2(tr.left() + 13.0 + k * (track.x - 26.0), tr.center().y);
+    p.circle_filled(knob + vec2(0.0, 1.0), 10.0, alpha(Color32::BLACK, 60));
+    p.circle_filled(knob, 10.0, Color32::WHITE);
+    if let Some(g) = g {
+        p.galley(pos2(tr.right() + 12.0, rect.center().y - g.size().y / 2.0), g, t.text);
+    }
+    let checked = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, label));
+    resp
+}
+
 pub fn progress(p: &Painter, r: Rect, frac: f32, ui: &Ui) {
     let r2 = CornerRadius::same((r.height() / 2.0) as u8);
     p.rect_filled(r, r2, alpha(Color32::WHITE, 30));
