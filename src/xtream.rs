@@ -12,6 +12,9 @@ pub struct Creds {
     pub base: String,
     pub user: String,
     pub pass: String,
+    /// The server the streams come from, tried when `base` doesn't answer as an Xtream server
+    /// (some providers hand out a playlist address whose API is a blank web server).
+    pub fallback: Option<Box<Creds>>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,16 +70,29 @@ pub struct LoadOut {
 
 /// Login for an Xtream playlist, or for an M3U link that is really an Xtream server.
 pub fn creds(pl: &PlaylistSource, sample_url: &str) -> Option<Creds> {
+    let mut c = playlist_creds(pl, sample_url)?;
+    if let Some(stream) = creds_from_stream_url(sample_url) {
+        if api_base(&stream.base) != api_base(&c.base) {
+            c.fallback = Some(Box::new(stream));
+        }
+    }
+    Some(c)
+}
+
+fn playlist_creds(pl: &PlaylistSource, sample_url: &str) -> Option<Creds> {
     match pl.kind {
         SourceKind::Xtream => {
             let base = api_base(&pl.location);
             if base.is_empty() || pl.username.is_empty() {
                 None
             } else {
-                Some(Creds { base, user: pl.username.clone(), pass: pl.password.clone() })
+                Some(Creds { base, user: pl.username.clone(), pass: pl.password.clone(), fallback: None })
             }
         }
-        SourceKind::M3u => creds_from_url(&pl.location).or_else(|| creds_from_stream_url(sample_url)),
+        // A short link to the playlist: the server it redirected to has the API.
+        SourceKind::M3u => creds_from_url(&pl.location)
+            .or_else(|| crate::loader::resolved_location(pl.id).and_then(|u| creds_from_url(&u)))
+            .or_else(|| creds_from_stream_url(sample_url)),
         SourceKind::Stalker => None,
     }
 }
@@ -479,7 +495,7 @@ fn creds_from_url(url: &str) -> Option<Creds> {
             pass = Some(v);
         }
     }
-    Some(Creds { base, user: user?, pass: pass.unwrap_or_default() })
+    Some(Creds { base, user: user?, pass: pass.unwrap_or_default(), fallback: None })
 }
 
 fn creds_from_stream_url(url: &str) -> Option<Creds> {
@@ -493,10 +509,20 @@ fn creds_from_stream_url(url: &str) -> Option<Creds> {
     if !base.starts_with("http") {
         return None;
     }
-    Some(Creds { base, user: dec(parts[i + 1]), pass: dec(parts[i + 2]) })
+    Some(Creds { base, user: dec(parts[i + 1]), pass: dec(parts[i + 2]), fallback: None })
 }
 
 fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], follow_redirects: bool) -> Result<Value, String> {
+    match get_api_at(creds, ua, action, extra, follow_redirects) {
+        Err(e) => match &creds.fallback {
+            Some(alt) => get_api_at(alt, ua, action, extra, follow_redirects).map_err(|_| e),
+            None => Err(e),
+        },
+        ok => ok,
+    }
+}
+
+fn get_api_at(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], follow_redirects: bool) -> Result<Value, String> {
     let base = api_base(&creds.base);
     let mut url = format!("{base}/player_api.php?username={}&password={}&action={action}", enc(&creds.user), enc(&creds.pass));
     for (k, v) in extra {
@@ -716,6 +742,12 @@ mod tests {
         };
         let c = creds(&m3u, "").unwrap();
         assert_eq!((c.base.as_str(), c.user.as_str(), c.pass.as_str()), ("http://h:8080", "u", "p&x"));
+        assert!(c.fallback.is_none());
+        // Streams served from another host: that host is the fallback for API calls.
+        let c = creds(&m3u, "http://cdn.example:80/movie/u/p%26x/9.mp4").unwrap();
+        assert_eq!(c.base, "http://h:8080");
+        assert_eq!(c.fallback.as_ref().map(|f| f.base.as_str()), Some("http://cdn.example:80"));
+        assert!(creds(&m3u, "http://h:8080/movie/u/p/9.mp4").unwrap().fallback.is_none(), "same host: no fallback");
         assert_eq!(stream_id("http://h:8080/series/u/p/55.mkv"), Some("55".into()));
         let from_ep = creds_from_stream_url("http://h:8080/series/u/p/55.mkv").unwrap();
         assert_eq!(from_ep.base, "http://h:8080");

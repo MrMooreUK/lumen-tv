@@ -55,6 +55,37 @@ fn open(loc: &str, ua: &str) -> Result<Box<dyn Read + Send>, String> {
     open_with(&http(), loc, ua)
 }
 
+/// Where each playlist's address finally led after redirects (a short link to the provider's
+/// get.php, say). The Xtream API lives on that server, not on the short link's.
+static RESOLVED: std::sync::Mutex<Option<HashMap<u64, String>>> = std::sync::Mutex::new(None);
+
+/// The address playlist `id` was last downloaded from, after redirects, when it differs.
+pub fn resolved_location(id: u64) -> Option<String> {
+    RESOLVED.lock().unwrap().as_ref().and_then(|m| m.get(&id).cloned())
+}
+
+/// Open a playlist and remember where its redirects ended.
+fn open_playlist(id: u64, loc: &str, ua: &str) -> Result<Box<dyn Read + Send>, String> {
+    let loc = loc.trim();
+    if !(loc.starts_with("http://") || loc.starts_with("https://")) {
+        return open(loc, ua);
+    }
+    let agent_ua = if ua.is_empty() { "LumenTV/1.0" } else { ua };
+    let resp = http().get(loc).header("User-Agent", agent_ua).call().map_err(|e| e.to_string())?;
+    let end = {
+        use ureq::ResponseExt;
+        resp.get_uri().to_string()
+    };
+    let mut m = RESOLVED.lock().unwrap();
+    let m = m.get_or_insert_with(HashMap::new);
+    if end != loc {
+        m.insert(id, end);
+    } else {
+        m.remove(&id);
+    }
+    Ok(Box::new(resp.into_body().into_reader()))
+}
+
 fn open_with(agent: &ureq::Agent, loc: &str, ua: &str) -> Result<Box<dyn Read + Send>, String> {
     let loc = loc.trim();
     if loc.starts_with("http://") || loc.starts_with("https://") {
@@ -168,7 +199,7 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         Ok((p.id, Fetch::Live(crate::stalker::load(&p, &ua)?)))
                     } else {
                         let mut s = String::new();
-                        maybe_gz(open(&p.playlist_url(), &ua)?, PLAYLIST_MAX).0.read_to_string(&mut s).map_err(|e| e.to_string())?;
+                        maybe_gz(open_playlist(p.id, &p.playlist_url(), &ua)?, PLAYLIST_MAX).0.read_to_string(&mut s).map_err(|e| e.to_string())?;
                         Ok((p.id, Fetch::Text(s)))
                     }
                 })
