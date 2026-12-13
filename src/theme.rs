@@ -43,7 +43,7 @@ pub const THEMES: [Palette; 18] = [
     p("Aurora", 0x282642, 0x101123, 0x5d5ca5, 0x438aff, 0xa1d9ff),
 ];
 
-pub const DEFAULT_THEME: usize = 2;
+pub const DEFAULT_THEME: usize = AURORA;
 
 /// Columns, swatch width, swatch height, and gap for the settings colour grid.
 /// `n` is the number of themes. The width cap matches the on-screen swatches.
@@ -206,7 +206,8 @@ pub const CONTROL_H: f32 = 36.0;
 
 impl Ui {
     pub fn new(theme: usize, font: usize) -> Self {
-        let p = THEMES.get(theme).copied().unwrap_or(THEMES[DEFAULT_THEME]);
+        let theme = if theme < THEMES.len() { theme } else { DEFAULT_THEME };
+        let p = THEMES[theme];
         let black = Color32::from_rgb(6, 8, 11);
         let base = mix(p.dark, black, 0.55);
         let mut ui = Ui {
@@ -321,12 +322,12 @@ pub fn hue_color(h: f32, s: f32, v: f32) -> Color32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{step_theme, theme_at, theme_cell, theme_grid, DEFAULT_THEME, THEMES};
+    use super::{step_theme, theme_at, theme_cell, theme_grid, THEMES};
 
     #[test]
     fn arrows_walk_every_colour_and_stop_at_the_ends() {
         let n = THEMES.len();
-        let mut cur = DEFAULT_THEME;
+        let mut cur = 0;
         let mut seen = vec![cur];
         while let Some(next) = step_theme(cur, n, 1) {
             assert_eq!(next, cur + 1);
@@ -359,6 +360,16 @@ mod tests {
         }
         let between = eframe::egui::pos2(sw + gap / 2.0, sh / 2.0);
         assert_eq!(theme_at(between, n, origin, cols, sw, sh, gap), None);
+    }
+
+    #[test]
+    fn fresh_and_older_settings_default_to_aurora_unless_a_theme_is_saved() {
+        use crate::store::Settings;
+        assert!(super::Ui::new(Settings::default().theme, 1).aurora);
+        assert!(super::Ui::new(serde_json::from_str::<Settings>("{}").unwrap().theme, 1).aurora);
+        assert!(super::Ui::new(usize::MAX, 1).aurora);
+        let saved = serde_json::from_str::<Settings>(r#"{"theme":2}"#).unwrap();
+        assert_eq!(super::Ui::new(saved.theme, 1).p.name, "Blue");
     }
 
     #[test]

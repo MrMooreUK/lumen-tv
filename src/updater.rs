@@ -429,9 +429,9 @@ mod tests {
 
     #[test]
     fn version_comes_from_the_manifest() {
-        assert_eq!(version_name(), "2.3.1");
-        assert_eq!(version_code(), 17);
-        assert!(is_newer(version_name(), "2.3"));
+        assert_eq!(version_name(), "2.3.2");
+        assert_eq!(version_code(), 18);
+        assert!(is_newer(version_name(), "2.3.1"));
     }
 
     #[test]

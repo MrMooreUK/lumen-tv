@@ -2167,10 +2167,10 @@ mod tests {
             render(&mut app, None);
         }
         assert_eq!(app.s.settings.theme, theme::DEFAULT_THEME);
-        for i in theme::DEFAULT_THEME + 1..=theme::AURORA {
-            render(&mut app, Some(Key::ArrowRight));
-            assert_eq!(app.s.settings.theme, i);
-        }
+        assert!(app.t.aurora);
+        render(&mut app, Some(Key::ArrowLeft));
+        assert_eq!(app.t.p.name, "Yellow");
+        render(&mut app, Some(Key::ArrowRight));
         render(&mut app, None);
         assert!(app.t.aurora && app.dirty);
         assert_eq!(ctx.memory(|m| m.focused()), app.nav.theme_focus);

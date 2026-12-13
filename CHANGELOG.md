@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.2
+
+- Aurora is now the default theme on new installs. Existing installations keep their saved theme.
+
 ## 2.3.1
 
 - A new Lumen TV logo, wordmark, launcher icon and TV banner.
