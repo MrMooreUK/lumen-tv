@@ -2069,6 +2069,10 @@ impl App {
             return;
         }
         let Some(id) = ctx.memory(|m| m.focused()) else { return };
+        // The palette paints its own ring on the current swatch, not the outer grid.
+        if self.nav.theme_focus == Some(id) {
+            return;
+        }
         let Some(r) = ctx.read_response(id) else { return };
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("page_ring")));
         if r.interact_rect.height() > 2.0 {
@@ -2138,6 +2142,43 @@ mod tests {
             events,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn appearance_selects_saves_and_leaves_aurora_by_remote() {
+        use crate::{app::Screen, nav::Zone, store::Saved, theme};
+        use eframe::App as _;
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, Some("unused.png".into()));
+        app.screen = Screen::Settings;
+        app.settings_tab = 2;
+        app.nav.zone = Zone::Page;
+        app.nav.seed_page = true;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 0.0;
+        let mut render = |app: &mut App, key: Option<Key>| {
+            time += 0.05;
+            let mut raw = input(key.map(press).into_iter().collect(), time);
+            let focused = ctx.memory(|m| m.focused());
+            app.nav.capture(&mut raw, Capture::BackOnly, false, focused.is_none(), focused);
+            ctx.run_ui(raw, |ui| app.ui(ui, &mut frame)).drop_without_applying_deltas();
+        };
+        for _ in 0..4 {
+            render(&mut app, None);
+        }
+        assert_eq!(app.s.settings.theme, theme::DEFAULT_THEME);
+        for i in theme::DEFAULT_THEME + 1..=theme::AURORA {
+            render(&mut app, Some(Key::ArrowRight));
+            assert_eq!(app.s.settings.theme, i);
+        }
+        render(&mut app, None);
+        assert!(app.t.aurora && app.dirty);
+        assert_eq!(ctx.memory(|m| m.focused()), app.nav.theme_focus);
+        let saved: Saved = serde_json::from_slice(&serde_json::to_vec(&app.s).unwrap()).unwrap();
+        assert!(theme::Ui::new(saved.settings.theme, saved.settings.font_size).aurora);
+        render(&mut app, Some(Key::ArrowLeft));
+        assert!(!app.t.aurora);
+        assert_eq!(app.t.p.name, "Yellow");
     }
 
     #[test]

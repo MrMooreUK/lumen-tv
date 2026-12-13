@@ -250,7 +250,7 @@ impl App {
                     let mut x = r.left() + 14.0;
                     if icon_col {
                         if let Some(ic) = icons[k] {
-                            widgets::icon(ui.painter(), egui::pos2(x + 8.0, r.center().y), widgets::BUTTON_ICON, ic, t.dim);
+                            t.icon(ui.painter(), egui::pos2(x + 8.0, r.center().y), widgets::BUTTON_ICON, ic, t.dim);
                         }
                         x += 16.0 + 12.0;
                     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3
+
+- Try Aurora in Settings → Appearance → Theme. Press Right to reach the last swatch. Your current theme stays selected until you change it.
+- Aurora adds translucent panels, new icons, a floating sidebar and smoother remote focus transitions. Channels and films without artwork get colourful placeholders.
+- The theme picker fits all 18 choices on a TV screen. Aurora keeps guide actions separate from programme descriptions.
+- Films and shows can use Wikidata ratings when your provider has none. Turn this off in Settings → Player → Ratings from Wikidata.
+- Notifications no longer cover your position in long lists, and guide text wraps at word boundaries.
+
 ## 2.2.2
 
 ### Watching

@@ -179,7 +179,7 @@ impl App {
         let painter = ui.painter().clone();
         let w = (r.width() * 0.42).clamp(380.0, 560.0);
         let shade = Rect::from_min_max(r.min, pos2((r.left() + w + 160.0).min(r.right()), r.bottom()));
-        let dark = alpha(Color32::BLACK, 235);
+        let dark = alpha(if t.aurora { t.base } else { Color32::BLACK }, 235);
         let clear = alpha(Color32::BLACK, 0);
         painter.rect_filled(Rect::from_min_max(r.min, pos2(r.left() + w, r.bottom())), CornerRadius::ZERO, dark);
         widgets::gradient(&painter, Rect::from_min_max(pos2(r.left() + w, r.top()), shade.max), dark, clear, dark, clear);
@@ -209,7 +209,7 @@ impl App {
                 x += 44.0;
             }
             let lr = Rect::from_min_size(pos2(x, row.center().y - 17.0), vec2(52.0, 34.0));
-            widgets::logo(&painter, lr, self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 13.0, 6);
+            t.logo(&painter, lr, self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 13.0, 6);
             x = lr.right() + 12.0;
             let tw = row.right() - x - 30.0;
             let name = widgets::fit(&painter, &c.name, t.font(15.0), t.text, tw);
@@ -615,7 +615,7 @@ impl App {
             let fill = if on { t.p.accent } else { alpha(Color32::WHITE, 22) };
             p.rect_filled(br, CornerRadius::same(crate::theme::RADIUS_CONTROL), fade(fill));
             let col = if on { Color32::WHITE } else { t.text };
-            widgets::icon(&p, pos2(br.left() + 11.0 + 7.0, br.center().y), 14.0, icon, fade(col));
+            t.icon(&p, pos2(br.left() + 11.0 + 7.0, br.center().y), 14.0, icon, fade(col));
             p.galley(pos2(br.left() + 11.0 + 14.0 + 8.0, br.center().y - g.size().y / 2.0), g, fade(col));
             if on {
                 widgets::focus_ring(&p, br, crate::theme::RADIUS_CONTROL as f32, &t);
@@ -776,12 +776,19 @@ impl App {
         let right = r.right() - crate::theme::SAFE_X;
         // Hints sit above the title-safe edge (crate::theme::SAFE_Y); the banner moves up to make room.
         let top = r.bottom() - h - 10.0;
-        painter.text(pos2(right, r.top() + crate::theme::SAFE_Y), Align2::RIGHT_TOP, hm(self.now), t.font(26.0), t.text);
+        if t.aurora {
+            let banner = Rect::from_min_max(pos2(left - 18.0, top - 16.0), pos2(right + 18.0, r.bottom() - 16.0));
+            painter.rect_filled(banner, 22, alpha(t.base, 190));
+            crate::aurora::glass(&painter, banner, 22);
+        }
+        if !t.aurora || self.s.settings.show_clock {
+            painter.text(pos2(right, r.top() + crate::theme::SAFE_Y), Align2::RIGHT_TOP, hm(self.now), t.font(26.0), t.text);
+        }
         match channel {
             Some(ci) => {
                 let c = &self.lib.channels[ci];
                 let lr = Rect::from_min_size(pos2(left, top + 4.0), vec2(88.0, 60.0));
-                widgets::logo(&painter, lr, self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 22.0, 10);
+                t.logo(&painter, lr, self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 22.0, 10);
                 let x = lr.right() + 18.0;
                 let g = widgets::fit(&painter, &format!("{}  {}", c.number, c.name), t.font(26.0), t.text, right - x);
                 painter.galley(pos2(x, top - 2.0), g, t.text);
@@ -858,7 +865,7 @@ impl App {
             if let Some((_, _, hue, _, initials, pic)) = infos.get(i).and_then(|x| x.as_ref()) {
                 if !show_video {
                     let poster = Rect::from_center_size(cell.center(), vec2(cell.height() * 0.42, cell.height() * 0.62).min(cell.size() * 0.7));
-                    widgets::poster(&painter, poster, pic.clone(), *hue, initials, 22.0, 10);
+                    t.poster(&painter, poster, pic.clone(), *hue, initials, 22.0, 10);
                 }
             }
             if show_video {

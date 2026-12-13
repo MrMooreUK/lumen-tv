@@ -139,7 +139,7 @@ impl App {
                 None => (0.58, None, crate::model::initials(&item.title), "Recording"),
             };
             let pr = Rect::from_min_size(r.min + vec2(10.0, 8.0), vec2(42.0, 62.0));
-            widgets::poster(p, pr, self.art.get(logo.as_deref()), hue, &label, 13.0, 8);
+            t.poster(p, pr, self.art.get(logo.as_deref()), hue, &label, 13.0, 8);
             let g = widgets::fit(p, &item.title, t.font(16.0), t.text, r.width() - 320.0);
             p.galley(r.min + vec2(64.0, 12.0), g, t.text);
             let sub = format!("{kind}  ·  {}", remain_pages(item.pos_ms, item.dur_ms));
@@ -189,7 +189,7 @@ impl App {
                 RecState::Scheduled => t.p.accent_light,
                 _ => t.faint,
             };
-            widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 18.0, Icon::Record, col);
+            t.icon(p, pos2(r.left() + 22.0, r.center().y), 18.0, Icon::Record, col);
             let g = widgets::fit(p, &rec.title, t.font(15.0), t.text, r.width() - 420.0);
             p.galley(r.min + vec2(48.0, 12.0), g, t.text);
             let sub = format!("{}  ·  {} {} – {}", rec.channel_name, day_label(rec.start, self.now), hm(rec.start), hm(rec.stop));
@@ -265,7 +265,7 @@ impl App {
         for (k, rem) in list {
             let (_, r) = widgets::row(ui, 58.0, false, &t);
             let p = ui.painter();
-            widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Bell, t.p.accent_light);
+            t.icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Bell, t.p.accent_light);
             p.text(r.min + vec2(48.0, 10.0), Align2::LEFT_TOP, &rem.title, t.font(15.0), t.text);
             p.text(r.min + vec2(48.0, 33.0), Align2::LEFT_TOP, format!("{}  ·  {} {}", rem.channel_name, day_label(rem.start, self.now), hm(rem.start)), t.font(12.0), t.dim);
             let br = Rect::from_min_max(pos2(r.right() - 240.0, r.top() + 10.0), pos2(r.right() - 8.0, r.bottom() - 10.0));
@@ -303,7 +303,7 @@ impl App {
             let c = &self.lib.channels[ci];
             let (resp, r) = widgets::row(ui, 64.0, false, &t);
             let p = ui.painter();
-            widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
+            t.poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
             let g = widgets::fit(p, &c.name, t.font(15.0), t.text, r.width() - 320.0);
             p.galley(r.min + vec2(58.0, 14.0), g, t.text);
             p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
@@ -343,7 +343,7 @@ impl App {
             let c = &self.lib.channels[ci];
             let (resp, r) = widgets::row(ui, 64.0, false, &t);
             let p = ui.painter();
-            widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
+            t.poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
             let g = widgets::fit(p, &c.name, t.font(15.0), t.text, r.width() - 320.0);
             p.galley(r.min + vec2(58.0, 14.0), g, t.text);
             p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
@@ -377,20 +377,34 @@ impl App {
         let area = ui.max_rect();
         let body = self.header(ui, area, "Settings", "");
         let compact = body.width() < 1000.0;
-        let nav = Rect::from_min_size(body.min, vec2(if compact { 200.0 } else { 240.0 }, body.height()));
+        let nav = Rect::from_min_size(body.min, vec2(if t.aurora { 232.0 } else if compact { 200.0 } else { 240.0 }, body.height()));
         let content = Rect::from_min_max(pos2(nav.right() + 16.0, body.top()), body.max);
         let p = ui.painter().clone();
         card(&p, nav, &t);
         card(&p, content, &t);
         let ring = self.nav.zone == Zone::Tabs && self.nav.show_focus();
         self.nav.tabs_rect = nav;
-        let row_h = if body.height() < 480.0 { 36.0 } else { 40.0 };
+        let row_h = if t.aurora { 47.0 } else if body.height() < 480.0 { 36.0 } else { 40.0 };
         ui.scope_builder(egui::UiBuilder::new().max_rect(nav.shrink(10.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, n) in SETTINGS_TABS.iter().enumerate() {
                 let (resp, r) = widgets::row_mark(ui, row_h, widgets::Mark::of(self.settings_tab == i, self.nav.zone == Zone::Tabs), &t);
-                let g = widgets::fit(ui.painter(), n, t.font(13.5), t.text, r.width() - 20.0);
-                ui.painter().galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, t.text);
+                let mut left = r.left() + 14.0;
+                if t.aurora {
+                    let (icon, rgb) = [
+                        (Icon::Settings, [119, 129, 152]), (Icon::List, [24, 131, 255]),
+                        (Icon::Tv, [142, 81, 235]), (Icon::Guide, [12, 171, 149]),
+                        (Icon::Play, [247, 83, 82]), (Icon::Bell, [240, 139, 24]),
+                        (Icon::Lock, [66, 107, 226]),
+                    ][i];
+                    let plate = Rect::from_center_size(pos2(left + 10.0, r.center().y), vec2(26.0, 26.0));
+                    let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    ui.painter().rect_filled(plate, 7, color);
+                    t.icon(ui.painter(), plate.center(), 16.0, icon, Color32::WHITE);
+                    left += 34.0;
+                }
+                let g = widgets::fit(ui.painter(), n, t.font(13.5), t.text, r.right() - left - 6.0);
+                ui.painter().galley(pos2(left, r.center().y - g.size().y / 2.0), g, t.text);
                 if ring && self.settings_tab == i {
                     widgets::focus_ring(ui.painter(), r, 8.0, &t);
                 }
@@ -732,7 +746,7 @@ impl App {
 
     fn set_appearance(&mut self, ui: &mut egui::Ui) {
         let t = self.t;
-        section_label(ui, &t, "Color  ·  Left / Right to change");
+        section_label(ui, &t, "Theme  ·  Left / Right to change");
         // One remote stop for the whole palette: Left / Right step through the colours,
         // Up / Down move on to the next setting. The input hook eats Left / Right while this
         // widget is focused (egui would otherwise move focus on the first press).
@@ -742,7 +756,7 @@ impl App {
         let size = vec2(cols as f32 * (sw + gap) - gap, rows as f32 * (sh + gap) - gap);
         let (grid, resp) = ui.allocate_exact_size(size, Sense::click());
         self.nav.theme_focus = Some(resp.id);
-        let cur = self.s.settings.theme.min(n - 1);
+        let cur = if self.s.settings.theme < n { self.s.settings.theme } else { theme::DEFAULT_THEME };
         let nudge = std::mem::take(&mut self.nav.theme_nudge);
         let mut pick = theme::step_theme(cur, n, nudge);
         if resp.has_focus() {
@@ -759,11 +773,23 @@ impl App {
         let p = ui.painter();
         for (i, th) in THEMES.iter().enumerate() {
             let r = theme::theme_cell(i, grid.min, cols, sw, sh, gap);
-            widgets::gradient_rounded(p, r, theme::RADIUS_CONTROL as f32, th.light, th.bg, th.bg, th.dark);
-            p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);
-            p.text(r.left_bottom() + vec2(10.0, -9.0), Align2::LEFT_BOTTOM, th.name, t.font(12.0), Color32::WHITE);
+            if i == theme::AURORA {
+                widgets::gradient_rounded(p, r, 10.0, Color32::from_rgb(50, 151, 211), th.light, th.dark, th.bg);
+                crate::aurora::brand(p, Rect::from_center_size(r.right_top() + vec2(-17.0, 17.0), vec2(20.0, 20.0)));
+            } else {
+                widgets::gradient_rounded(p, r, theme::RADIUS_CONTROL as f32, th.light, th.bg, th.bg, th.dark);
+                p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);
+            }
+            p.text(r.left_bottom() + vec2(10.0, -9.0), Align2::LEFT_BOTTOM, th.name, egui::FontId::proportional((13.0 * t.scale).min(14.0)), Color32::WHITE);
             if i == shown {
-                p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
+                if resp.has_focus() && self.nav.zone == Zone::Page {
+                    widgets::focus_ring(p, r, 10.0, &t);
+                } else {
+                    p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+                }
+                let check = r.left_top() + vec2(15.0, 15.0);
+                p.circle_filled(check, 9.0, Color32::WHITE);
+                t.icon(p, check, 12.0, Icon::Check, th.dark);
             }
         }
         if let Some(i) = pick {
@@ -776,15 +802,15 @@ impl App {
         ui.add_space(14.0);
         let st = &mut self.s.settings;
         let before = (st.font_size, st.show_numbers, st.show_clock, st.show_progress, st.show_all_cat, st.show_favorites_cat, st.sort);
-        egui::Grid::new("app").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+        // Keep the size choices independent of the longest switch label in the grid.
+        ui.horizontal_wrapped(|ui| {
             ui.label("Font size");
-            ui.horizontal(|ui| {
-                for (i, n) in theme::FONT_NAMES.iter().enumerate() {
-                    ui.selectable_value(&mut st.font_size, i, *n);
-                }
-            });
-            ui.end_row();
-            ui.label("Channels sorting");
+            for (i, n) in theme::FONT_NAMES.iter().enumerate() {
+                ui.selectable_value(&mut st.font_size, i, *n);
+            }
+        });
+        egui::Grid::new("app").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("Channel order");
             st.sort = st.sort.min(SORTS.len() - 1);
             if let Some(i) = choice(ui, "sort", "Channels sorting", st.sort, &SORTS) {
                 st.sort = i;

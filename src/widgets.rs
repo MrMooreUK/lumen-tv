@@ -195,13 +195,15 @@ pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &U
     if content_h <= view_h + 8.0 {
         return;
     }
-    let track = Rect::from_min_max(pos2(view.right() - 8.0, view.top() + 4.0), pos2(view.right() - 3.0, view.bottom() - 4.0));
-    p.rect_filled(track, CornerRadius::same(2), alpha(Color32::WHITE, 40));
+    let track = Rect::from_min_max(pos2(view.right() - if t.aurora { 6.0 } else { 8.0 }, view.top() + 4.0), pos2(view.right() - 3.0, view.bottom() - 4.0));
+    if !t.aurora {
+        p.rect_filled(track, CornerRadius::same(2), alpha(Color32::WHITE, 40));
+    }
     let span = (content_h - view_h).max(1.0);
-    let thumb_h = (track.height() * (view_h / content_h)).clamp(24.0, track.height());
+    let thumb_h = (track.height() * (view_h / content_h)).max(24.0).min(track.height());
     let travel = (track.height() - thumb_h).max(0.0);
     let y = track.top() + (offset_y.clamp(0.0, span) / span) * travel;
-    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), thumb_h)), CornerRadius::same(2), t.p.accent_light);
+    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), thumb_h)), CornerRadius::same(2), if t.aurora { alpha(Color32::WHITE, 125) } else { t.p.accent_light });
     if let Some(place) = place {
         // In the header strip above the list, right-aligned, so it never covers the first row.
         let g = p.layout_no_wrap(place.to_string(), t.font(12.5), t.p.accent_light);
@@ -212,7 +214,9 @@ pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &U
                 r = r.translate(vec2(toast.left() - 12.0 - r.right(), 0.0));
             }
         }
-        p.rect_filled(r.expand2(vec2(4.0, 2.0)), CornerRadius::same(4), alpha(t.base, 220));
+        if !t.aurora {
+            p.rect_filled(r.expand2(vec2(4.0, 2.0)), CornerRadius::same(4), alpha(t.base, 220));
+        }
         p.galley(r.min, g, t.p.accent_light);
     }
 }
@@ -231,7 +235,7 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str, t: &Ui) -> egui::Re
     let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
     let tr = Rect::from_min_size(pos2(rect.left(), rect.center().y - track.y / 2.0), track);
     let p = ui.painter();
-    p.rect_filled(tr, CornerRadius::same(13), crate::theme::mix(alpha(Color32::WHITE, 38), t.p.accent, k));
+    p.rect_filled(tr, CornerRadius::same(13), crate::theme::mix(alpha(Color32::WHITE, 38), if t.aurora { Color32::from_rgb(48, 209, 88) } else { t.p.accent }, k));
     if k < 0.5 {
         p.rect_stroke(tr, CornerRadius::same(13), Stroke::new(1.0, t.line), StrokeKind::Inside);
     }
@@ -445,10 +449,10 @@ impl FocusRing {
             self.cur = None;
             return;
         };
-        let k = 1.0 - (-dt * 26.0).exp();
+        let k = 1.0 - (-dt * if t.aurora { 32.0 } else { 26.0 }).exp();
         let (rect, radius) = match self.cur {
             // Far jumps (another screen or panel) appear in place instead of flying across.
-            Some((c, cr)) if (c.center() - tg.rect.center()).length() < 700.0 && dt > 0.0 => {
+            Some((c, cr)) if (c.center() - tg.rect.center()).length() < (if t.aurora { 245.0 } else { 700.0 }) && dt > 0.0 => {
                 let lerp = |a: f32, b: f32| a + (b - a) * k;
                 let r = Rect::from_min_max(egui::pos2(lerp(c.min.x, tg.rect.min.x), lerp(c.min.y, tg.rect.min.y)), egui::pos2(lerp(c.max.x, tg.rect.max.x), lerp(c.max.y, tg.rect.max.y)));
                 (r, lerp(cr, tg.radius))
@@ -466,6 +470,13 @@ impl FocusRing {
             self.clip = Some(tg.clip);
         }
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, ring_id())).with_clip_rect(clip.expand(6.0));
+        if t.aurora {
+            let r = rect.expand(2.0);
+            let rad = (radius + 2.0) as u8;
+            p.rect_stroke(r, rad, Stroke::new(4.0, alpha(t.p.accent_light, 44)), StrokeKind::Outside);
+            p.rect_stroke(r, rad, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+            return;
+        }
         let r = rect.expand(3.0);
         p.rect_stroke(r, CornerRadius::same((radius + 3.0).min(255.0) as u8), Stroke::new(2.5, t.p.accent_light), egui::StrokeKind::Outside);
     }
@@ -502,6 +513,14 @@ pub fn row_mark(ui: &mut egui::Ui, h: f32, mark: Mark, t: &Ui) -> (egui::Respons
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::CLICK);
     let p = ui.painter();
     let rad = CornerRadius::same(crate::theme::RADIUS_ROW);
+    if t.aurora {
+        let k = ui.ctx().animate_bool_with_time(resp.id.with("highlight"), mark == Mark::Focused, 0.14);
+        let rest = if mark == Mark::Selected { t.sel } else if resp.hovered() { t.hover } else { Color32::TRANSPARENT };
+        if rest != Color32::TRANSPARENT || k > 0.0 {
+            p.rect_filled(r, rad, crate::theme::mix(rest, t.sel_strong, k));
+        }
+        return (resp, r);
+    }
     let bar = Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, (h - 16.0).max(8.0)));
     match mark {
         Mark::Focused => {
@@ -522,6 +541,10 @@ pub fn row_mark(ui: &mut egui::Ui, h: f32, mark: Mark, t: &Ui) -> (egui::Respons
 
 /// Shared panel for a toast, a playback error, and the sound-sync card.
 pub fn status_card(p: &Painter, r: Rect, t: &Ui) {
+    if t.aurora {
+        p.rect_filled(r, 18, alpha(t.base, 241));
+        return crate::aurora::glass(p, r, 18);
+    }
     let rad = CornerRadius::same(crate::theme::RADIUS_CARD);
     p.rect_filled(r, rad, alpha(t.panel, 235));
     p.rect_stroke(r, rad, Stroke::new(1.0, t.line), StrokeKind::Inside);
@@ -603,4 +626,37 @@ pub fn move_arrows(p: &Painter, c: Pos2, col: Color32) {
     let tri = |tip: Pos2, dy: f32| vec![tip, pos2(tip.x - 5.0, tip.y + dy), pos2(tip.x + 5.0, tip.y + dy)];
     p.add(egui::Shape::convex_polygon(tri(pos2(c.x, c.y - 9.0), 6.0), col, Stroke::NONE));
     p.add(egui::Shape::convex_polygon(tri(pos2(c.x, c.y + 9.0), -6.0), col, Stroke::NONE));
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn aurora_focus_tracks_rows_at_different_frame_rates_and_snaps_across_panels() {
+        let t = Ui::new(crate::theme::AURORA, 1);
+        for hz in [30, 60, 120] {
+            let ctx = egui::Context::default();
+            let mut ring = FocusRing::default();
+            let mut step = |frame: i32, x: f32, y: f32| {
+                let input = egui::RawInput { time: Some(frame as f64 / hz as f64), ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    focus_ring(ui.painter(), Rect::from_min_size(pos2(x, y), vec2(180.0, 60.0)), 10.0, &t);
+                    ring.paint(&ctx, &t);
+                }).drop_without_applying_deltas();
+                ring.cur.unwrap().0.min
+            };
+            let mut prev = step(0, 42.0, 80.0);
+            for frame in 1..=hz / 5 {
+                let next = step(frame, 42.0, 143.0);
+                assert!(next.y >= prev.y && next.y <= 143.0);
+                if frame == 1 {
+                    assert!(next.y > 80.0 && next.y < 143.0);
+                }
+                prev = next;
+            }
+            assert_eq!(prev.y, 143.0);
+            assert_eq!(step(hz / 5 + 1, 500.0, 300.0), pos2(500.0, 300.0));
+        }
+    }
 }

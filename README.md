@@ -4,6 +4,8 @@ IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes 
 
 Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Video plays in the app's own full-screen player. It runs Media3 ExoPlayer on the TV's hardware decoders, with channel zapping, an info banner, and pause and seek. Just Player, MX Player, or VLC can be chosen instead in Settings → Player. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
 
+To try Aurora, open **Settings → Appearance → Theme** and press Right until you reach the last swatch. The choice is saved automatically. Press Left to return to a previous theme. Blue remains the default.
+
 `cargo run` opens a 960×540 preview window of the same screens for build checks. Video plays on the TV.
 
 ## Build the TV app

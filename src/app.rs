@@ -2135,6 +2135,9 @@ impl App {
     // ---------- frame ----------
 
     fn rail(&mut self, ui: &mut egui::Ui) {
+        if self.t.aurora {
+            return self.aurora_rail(ui);
+        }
         let t = self.t;
         let full = ui.max_rect();
         let p = ui.painter().clone();
@@ -2405,7 +2408,7 @@ impl App {
         let breathe = 1.0 + (local * 1.7).sin() * 0.018 * ease;
         let bg = Color32::from_rgb(8, 15, 26);
         let top = Color32::from_rgb(23, 48, 74);
-        let accent = Color32::from_rgb(33, 150, 243);
+        let accent = if self.t.aurora { self.t.p.accent } else { Color32::from_rgb(33, 150, 243) };
         let glow = Color32::from_rgb(144, 202, 249);
         p.rect_filled(win, CornerRadius::ZERO, shade(bg, 1.0));
         widgets::gradient(&p, win, shade(top, 1.0), shade(theme::mix(top, bg, 0.45), 1.0), shade(theme::mix(top, bg, 0.55), 1.0), shade(bg, 1.0));
@@ -2424,8 +2427,14 @@ impl App {
             p.circle_filled(q, 3.4, shade(glow, ease * w));
         }
         let mark = Rect::from_center_size(center, vec2(s, s));
-        widgets::gradient_rounded(&p, mark, s * 0.28, shade(glow, ease), shade(accent, ease), shade(accent, ease), shade(theme::mix(accent, Color32::BLACK, 0.3), ease));
-        widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, shade(Color32::WHITE, ease));
+        if self.t.aurora {
+            let mut mark_painter = p.clone();
+            mark_painter.multiply_opacity(opacity * ease);
+            crate::aurora::brand(&mark_painter, mark);
+        } else {
+            widgets::gradient_rounded(&p, mark, s * 0.28, shade(glow, ease), shade(accent, ease), shade(accent, ease), shade(theme::mix(accent, Color32::BLACK, 0.3), ease));
+            widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, shade(Color32::WHITE, ease));
+        }
         let title_a = ((local - 0.18) / 0.4).clamp(0.0, 1.0);
         p.text(pos2(center.x, center.y + s * 0.78), Align2::CENTER_CENTER, "Lumen TV", self.t.font(32.0), shade(Color32::WHITE, title_a));
         let status = self.loading.as_deref().filter(|_| self.s.playlists.iter().any(|pl| pl.enabled));
@@ -2518,15 +2527,20 @@ impl eframe::App for App {
             self.nav.fire = None;
         } else {
         self.preview_tick(&ctx, now);
+        if t.aurora {
+            crate::aurora::backdrop(ui.painter(), ui.max_rect());
+        }
         egui::Panel::left("rail")
-            .exact_size(84.0)
+            .exact_size(if t.aurora { 94.0 } else { 84.0 })
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(t.panel))
+            .frame(egui::Frame::NONE.fill(if t.aurora { Color32::TRANSPARENT } else { t.panel }))
             .show(ui, |ui| self.rail(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let r = ui.max_rect();
-            widgets::gradient(ui.painter(), r, theme::mix(t.p.dark, t.base, 0.2), t.base, t.base, theme::mix(t.base, Color32::BLACK, 0.3));
+            if !t.aurora {
+                widgets::gradient(ui.painter(), r, theme::mix(t.p.dark, t.base, 0.2), t.base, t.base, theme::mix(t.base, Color32::BLACK, 0.3));
+            }
             // Screen change: the new screen fades in and settles up into place (220 ms, ease-out).
             let now = ui.input(|i| i.time);
             let view = self.view_key();
@@ -2541,9 +2555,10 @@ impl eframe::App for App {
                 ui.ctx().request_repaint();
             }
             let ease = if self.shot.is_some() || !matches!(phase, Splash::Off) { 1.0 } else { ease };
-            let inner = r.shrink2(vec2(24.0, 18.0)).translate(vec2(0.0, (1.0 - ease) * 14.0));
+            let rise = if t.aurora { 8.0 } else { 14.0 };
+            let inner = r.shrink2(vec2(24.0, 18.0)).translate(vec2(0.0, (1.0 - ease) * rise));
             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                ui.multiply_opacity(ease);
+                ui.multiply_opacity(if t.aurora { 0.32 + 0.68 * ease } else { ease });
                 match self.screen {
                     Screen::Tv => self.tv(ui),
                     Screen::Guide => self.guide(ui),

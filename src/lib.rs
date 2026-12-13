@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod art;
+mod aurora;
 pub mod loader;
 pub mod m3u;
 pub mod model;

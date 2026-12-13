@@ -20,7 +20,9 @@ const fn p(name: &'static str, bg: u32, dark: u32, light: u32, accent: u32, acce
     Palette { name, bg: rgb(bg), dark: rgb(dark), light: rgb(light), accent: rgb(accent), accent_light: rgb(accent_light) }
 }
 
-pub const THEMES: [Palette; 17] = [
+// Saved settings store palette indices. Append new entries to keep older selections stable.
+pub const AURORA: usize = 17;
+pub const THEMES: [Palette; 18] = [
     p("Amber", 0x58491d, 0x3a3113, 0x756226, 0xffc107, 0xffe082),
     p("Black", 0x000000, 0x000000, 0x161616, 0x9e9e9e, 0xe0e0e0),
     p("Blue", 0x1f415c, 0x142b3d, 0x29577b, 0x2196f3, 0x90caf9),
@@ -38,6 +40,7 @@ pub const THEMES: [Palette; 17] = [
     p("Red", 0x6b2523, 0x471817, 0x8f312f, 0xf44336, 0xef9a9a),
     p("Teal", 0x12403a, 0x0c2b27, 0x185550, 0x009688, 0x80cbc4),
     p("Yellow", 0x5c5520, 0x3d3915, 0x7a722a, 0xffeb3b, 0xfff59d),
+    p("Aurora", 0x282642, 0x101123, 0x5d5ca5, 0x438aff, 0xa1d9ff),
 ];
 
 pub const DEFAULT_THEME: usize = 2;
@@ -47,7 +50,8 @@ pub const DEFAULT_THEME: usize = 2;
 pub fn theme_grid(n: usize, avail: f32) -> (usize, f32, f32, f32) {
     let gap = 8.0;
     let n = n.max(1);
-    let fit = ((avail + gap) / (108.0 + gap)).floor() as usize;
+    // Six across at 960 points keeps all eighteen options visible above the font controls.
+    let fit = ((avail + gap) / (80.0 + gap)).floor() as usize;
     let cols = fit.clamp(3.min(n), n);
     let sw = ((avail + gap) / cols as f32 - gap).min(130.0);
     (cols, sw, 56.0, gap)
@@ -116,6 +120,7 @@ pub fn font_scale(level: usize) -> f32 {
 #[derive(Clone, Copy)]
 pub struct Ui {
     pub p: Palette,
+    pub aurora: bool,
     pub base: Color32,
     pub panel: Color32,
     pub card: Color32,
@@ -201,11 +206,12 @@ pub const CONTROL_H: f32 = 36.0;
 
 impl Ui {
     pub fn new(theme: usize, font: usize) -> Self {
-        let p = THEMES[theme.min(THEMES.len() - 1)];
+        let p = THEMES.get(theme).copied().unwrap_or(THEMES[DEFAULT_THEME]);
         let black = Color32::from_rgb(6, 8, 11);
         let base = mix(p.dark, black, 0.55);
-        Ui {
+        let mut ui = Ui {
             p,
+            aurora: theme == AURORA,
             base,
             panel: mix(p.dark, black, 0.25),
             card: mix(p.bg, black, 0.35),
@@ -220,14 +226,27 @@ impl Ui {
             scale: font_scale(font),
             level: font.min(3),
             look: GUIDE_LOOK[font.min(3)],
+        };
+        if ui.aurora {
+            ui.base = rgb(0x0b0d19);
+            ui.panel = rgb(0x202237);
+            ui.card = rgb(0x23263c);
+            ui.hover = alpha(Color32::WHITE, 22);
+            ui.sel = alpha(Color32::WHITE, 24);
+            ui.sel_strong = alpha(rgb(0x98b8ff), 68);
+            ui.text = rgb(0xf8f9ff);
+            ui.dim = rgb(0xced2e5);
+            ui.faint = rgb(0xb2b9d2);
+            ui.line = alpha(Color32::WHITE, 30);
         }
+        ui
     }
 
     /// Text at a step of the type scale (`TYPE_SCALE`): the size asked for snaps to the nearest
     /// step, sizes from `MEDIUM_FROM` up use Roboto Medium, the rest Roboto Regular.
     pub fn font(&self, size: f32) -> FontId {
         let s = snap(size);
-        let family = if s >= MEDIUM_FROM { medium() } else { FontFamily::Proportional };
+        let family = if self.aurora && s >= 20.0 { bold() } else if s >= MEDIUM_FROM { medium() } else { FontFamily::Proportional };
         FontId::new(s * self.scale, family)
     }
 
@@ -240,7 +259,7 @@ impl Ui {
         let s = self.scale;
         ctx.global_style_mut(|st| {
             st.text_styles = [
-                (TextStyle::Heading, FontId::new(26.0 * s, medium())),
+                (TextStyle::Heading, FontId::new(26.0 * s, if self.aurora { bold() } else { medium() })),
                 (TextStyle::Body, FontId::new(15.0 * s, FontFamily::Proportional)),
                 (TextStyle::Monospace, FontId::new(13.0 * s, FontFamily::Monospace)),
                 (TextStyle::Button, FontId::new(15.0 * s, medium())),
@@ -263,7 +282,7 @@ impl Ui {
             v.window_corner_radius = CornerRadius::same(RADIUS_CARD);
             v.window_stroke = Stroke::new(1.0, self.line);
             v.popup_shadow.color = alpha(Color32::BLACK, 120);
-            let r = CornerRadius::same(RADIUS_CONTROL);
+            let r = CornerRadius::same(if self.aurora { 16 } else { RADIUS_CONTROL });
             for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
                 w.corner_radius = r;
             }
@@ -314,7 +333,8 @@ mod tests {
             cur = next;
             seen.push(cur);
         }
-        assert_eq!(THEMES[cur].name, "Yellow");
+        assert_eq!(THEMES[cur].name, "Aurora");
+        assert_eq!(THEMES[16].name, "Yellow");
         assert!(step_theme(cur, n, 1).is_none());
         while let Some(next) = step_theme(cur, n, -1) {
             cur = next;
