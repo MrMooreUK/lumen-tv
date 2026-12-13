@@ -413,9 +413,14 @@ impl App {
                     self.nav.zone = Zone::Tabs;
                 }
             }
-            if ui.available_height() > 90.0 {
-                ui.add_space(16.0);
-                ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.faint).size(13.0));
+            if ui.available_height() > 50.0 {
+                let y = nav.bottom() - 34.0;
+                let left = nav.left() + 20.0;
+                let right = nav.right() - 20.0;
+                let p = ui.painter();
+                p.line_segment([pos2(left, y - 23.0), pos2(right, y - 23.0)], Stroke::new(1.0, t.line));
+                crate::brand::wordmark(p, pos2(left + 52.0, y), 104.0);
+                p.text(pos2(right, y), Align2::RIGHT_CENTER, crate::updater::version_name(), egui::FontId::proportional(13.0), t.dim);
             }
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(if compact { 16.0 } else { 24.0 }, 18.0))), |ui| {
@@ -441,12 +446,17 @@ impl App {
     }
 
     /// "Add from your phone": QR code for the phone link (phone.rs), started the first time it shows.
-    pub fn phone_card(&mut self, ui: &mut egui::Ui) {
-        let t = self.t;
+    pub(crate) fn phone_link_ready(&mut self, ctx: &egui::Context) -> bool {
         if self.phone.is_none() && !self.phone_failed {
-            self.phone = crate::phone::PhoneLink::start(ui.ctx());
+            self.phone = crate::phone::PhoneLink::start(ctx);
             self.phone_failed = self.phone.is_none();
         }
+        self.phone.as_ref().is_some_and(|link| link.url.is_some())
+    }
+
+    pub fn phone_card(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        self.phone_link_ready(ui.ctx());
         egui::Frame::NONE.fill(alpha(t.p.accent, 26)).stroke(Stroke::new(1.0, alpha(t.p.accent_light, 60))).corner_radius(CornerRadius::same(14)).inner_margin(14.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some((link, url)) = self.phone.as_ref().and_then(|l| Some((l, l.url.clone()?))) else {
@@ -474,9 +484,9 @@ impl App {
                     ui.add_space(6.0);
                     ui.label(RichText::new("Add from your phone").size(17.0).strong());
                     ui.add_space(2.0);
-                    ui.label(RichText::new("Scan with your phone's camera, type the playlist details there and tap “Add to TV”. No remote typing needed.").color(t.dim));
+                    ui.label(RichText::new("Scan the code with your phone, enter your playlist details and tap “Add to TV”.").color(t.dim));
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("Or open {url} on a phone or computer on the same Wi-Fi.")).color(t.faint).size(13.0));
+                    ui.label(RichText::new(format!("Or open {url} on a device on the same Wi-Fi.")).color(t.faint).size(13.0));
                 });
             });
         });
@@ -775,7 +785,7 @@ impl App {
             let r = theme::theme_cell(i, grid.min, cols, sw, sh, gap);
             if i == theme::AURORA {
                 widgets::gradient_rounded(p, r, 10.0, Color32::from_rgb(50, 151, 211), th.light, th.dark, th.bg);
-                crate::aurora::brand(p, Rect::from_center_size(r.right_top() + vec2(-17.0, 17.0), vec2(20.0, 20.0)));
+                crate::brand::mark(p, Rect::from_center_size(r.right_top() + vec2(-17.0, 17.0), vec2(20.0, 20.0)));
             } else {
                 widgets::gradient_rounded(p, r, theme::RADIUS_CONTROL as f32, th.light, th.bg, th.bg, th.dark);
                 p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);

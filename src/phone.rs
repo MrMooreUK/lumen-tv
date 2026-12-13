@@ -3,6 +3,7 @@
 //! Only reachable on the local network, and only with the random code that is in the QR link.
 
 use crate::app::App;
+use crate::brand::SVG;
 use crate::store::{CatchupType, PlaylistSource, SourceKind};
 use eframe::egui;
 use std::io::{Read, Write};
@@ -232,43 +233,35 @@ fn decode(v: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-const STYLE: &str = "*{box-sizing:border-box}body{margin:0;font:17px -apple-system,system-ui,sans-serif;background:#080f1a;color:#ecf0f4;padding:28px 20px}\
-main{max-width:480px;margin:0 auto;background:#142433;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:24px 20px}\
-h1{font-size:26px;font-weight:650;margin:0 0 6px}p{color:#a8b2be;margin:0 0 18px;line-height:1.4}\
-label{display:block;font-size:13px;color:#a8b2be;margin:14px 0 6px}\
-input[type=text],input[type=password],input[type=url]{width:100%;padding:12px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:#0c1824;color:#fff;font-size:17px}\
-.seg{display:flex;gap:8px}.seg label{flex:1;margin:0;text-align:center;padding:12px 8px;border-radius:10px;background:#0c1824;border:1px solid rgba(255,255,255,.14);color:#ecf0f4}\
-.seg input{display:none}.seg input:checked+span{color:#fff;font-weight:650}.seg label:has(input:checked){background:#2196f3;border-color:#2196f3}\
-button{margin-top:22px;width:100%;padding:14px;border:0;border-radius:10px;background:#2196f3;color:#fff;font-size:17px;font-weight:650}\
-a{color:#90caf9}.x{display:none}.err{color:#ef9a9a}";
+const STYLE: &str = include_str!("../assets/brand/phone.css");
 
 fn page(err: Option<&str>) -> String {
     format!(
-        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Add playlist</title><style>{STYLE}</style></head><body><main>\
-<h1>Add a playlist</h1><p>It appears on your TV as soon as you tap Add.</p>{}\
+        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Add a playlist · Lumen TV</title><style>{STYLE}</style></head><body><main>{SVG}<section>\
+<h1>Add a playlist</h1><p>Enter your provider’s details to send a playlist to your TV.</p>{}\
 <form method=post><div class=seg><label><input type=radio name=kind value=m3u checked onchange=t()><span>M3U link</span></label>\
 <label><input type=radio name=kind value=xtream onchange=t()><span>Xtream</span></label>\
 <label><input type=radio name=kind value=stalker onchange=t()><span>Stalker</span></label></div>\
-<label>Name (optional)</label><input type=text name=name placeholder='My provider' autocomplete=off>\
-<label id=ll>Playlist link</label><input type=url name=loc placeholder='https://…/playlist.m3u' autocapitalize=off autocorrect=off required>\
-<div class=x id=userbox><label id=ul>Username</label><input type=text name=user autocapitalize=off autocorrect=off autocomplete=off></div>\
-<div class=x id=passbox><label>Password</label><input type=password name=pass></div>\
-<label>TV guide (EPG) link — optional</label><input type=url name=epg placeholder='https://…/guide.xml.gz' autocapitalize=off autocorrect=off>\
+<label for=name>Name (optional)</label><input type=text id=name name=name placeholder='My provider' autocomplete=off>\
+<label for=loc id=ll>Playlist link</label><input type=url id=loc name=loc placeholder='https://…/playlist.m3u' autocapitalize=off autocorrect=off required>\
+<div class=x id=userbox><label for=user id=ul>Username</label><input type=text id=user name=user autocapitalize=off autocorrect=off autocomplete=off></div>\
+<div class=x id=passbox><label for=pass>Password</label><input type=password id=pass name=pass></div>\
+<label for=epg>TV guide (EPG) link — optional</label><input type=url id=epg name=epg placeholder='https://…/guide.xml.gz' autocapitalize=off autocorrect=off>\
 <button>Add to TV</button></form>\
 <script>function t(){{var k=document.querySelector('input[name=kind]:checked').value;var xt=k==='xtream',st=k==='stalker';\
 document.getElementById('userbox').style.display=(xt||st)?'block':'none';document.getElementById('passbox').style.display=xt?'block':'none';\
 document.getElementById('ul').textContent=st?'MAC address':'Username';\
 document.getElementById('ll').textContent=st?'Portal address':(xt?'Server address':'Playlist link');\
 document.querySelector('input[name=loc]').placeholder=st?'http://server/stalker_portal/c/':(xt?'http://server:port':'https://…/playlist.m3u')}}</script>\
-</main></body></html>",
-        err.map(|e| format!("<p class=err>{e}</p>")).unwrap_or_default()
+</section></main></body></html>",
+        err.map(|e| format!("<p class=err role=alert>{e}</p>")).unwrap_or_default()
     )
 }
 
 fn done_page() -> String {
     format!(
-        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Added</title><style>{STYLE}</style></head><body><main>\
-<h1>Sent to your TV</h1><p>The playlist is loading on the TV now. You can close this page.</p><a href=''>Add another</a></main></body></html>"
+        "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><title>Playlist sent · Lumen TV</title><style>{STYLE}</style></head><body><main>{SVG}<section>\
+<h1>Sent to your TV</h1><p>The playlist is loading on the TV now. You can close this page.</p><a href=''>Add another</a></section></main></body></html>"
     )
 }
 
@@ -310,5 +303,14 @@ mod tests {
         assert_eq!(super::decode("http%3A%2F%2Fa.b%2Fx.m3u%3Fu%3D1"), "http://a.b/x.m3u?u=1");
         assert_eq!(super::decode("My+list"), "My list");
         assert_eq!(super::decode("100%"), "100%");
+    }
+
+    #[test]
+    fn setup_and_confirmation_share_the_offline_brand() {
+        for body in [super::page(None), super::page(Some("Try again")), super::done_page()] {
+            assert!(body.contains(crate::brand::SVG));
+            assert!(body.contains(super::STYLE));
+            assert!(!body.contains("<script src="));
+        }
     }
 }

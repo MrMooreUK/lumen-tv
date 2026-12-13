@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 100" role="img" aria-label="Lumen TV">
+  <defs>
+    <linearGradient id="stem" x1="0" y1="0" x2=".12" y2="1">
+      <stop stop-color="#bbfff5"/><stop offset=".3" stop-color="#54f6ee"/>
+      <stop offset=".72" stop-color="#38c9ff"/><stop offset="1" stop-color="#2568ed"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1=".8" x2="1" y2=".2">
+      <stop stop-color="#32ddff"/><stop offset=".4" stop-color="#5588ff"/>
+      <stop offset=".8" stop-color="#805bff"/><stop offset="1" stop-color="#522ac0"/>
+    </linearGradient>
+    <linearGradient id="tip" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#fde0ff"/><stop offset=".35" stop-color="#e195ff"/>
+      <stop offset="1" stop-color="#9262ff"/>
+    </linearGradient>
+  </defs>
+  <!-- The vertical and lower folds form an L. The short, detached tip closes the play symbol. -->
+  <g id="mark">
+    <path fill="url(#stem)" d="M12 18a11 11 0 0 1 22 0v47l-2 24Q12 98 12 78Z"/>
+    <path fill="url(#beam)" d="M12 78q0-8 11-14.2L70 37q18 0 18 13 0 7-8 11.6L33 88.5Q12 100.5 12 78Z"/>
+    <path fill="url(#tip)" d="M43 21a11 11 0 0 1 16.5-9.53L80 23.2Q88 28 88 37v13q0-7-8-11.6Q75 35.6 70 37l-8.3 4.7-13.2-11.2A11 11 0 0 1 43 21Z"/>
+  </g>
+  <g id="wordmark" fill="#fff">
+    <path d="M111 19h13v51h29v11h-42Z"/>
+    <path d="M158 35h12v27q0 10 9 10 10 0 10-12V35h12v46h-11v-6q-5 7-15 7-17 0-17-19Z"/>
+    <path d="M210 35h11v6q4-7 14-7 10 0 14 8 5-8 16-8 16 0 16 18v29h-12V54q0-10-8-10-9 0-9 11v26h-12V54q0-10-8-10-10 0-10 11v26h-12Z"/>
+    <path fill-rule="evenodd" d="M332 61h-32q1 12 12 12 7 0 10-6l10 3q-5 12-21 12-23 0-23-24 0-10 6-17 6-7 17-7 22 0 21 27ZM300 53h20q-1-10-10-10-8 0-10 10Z"/>
+    <path d="M339 35h11v6q5-7 15-7 17 0 17 19v28h-12V55q0-11-9-11-10 0-10 12v25h-12Z"/>
+  </g>
+  <g id="badge" fill="white">
+    <path fill-rule="evenodd" d="M409 26h46q12 0 12 12v30q0 12-12 12h-46q-12 0-12-12V38q0-12 12-12Zm-3 13v6h9v22h7V45h9v-6Zm26 0 10 28h8l10-28h-7l-7 21-7-21Z"/>
+  </g>
+</svg>

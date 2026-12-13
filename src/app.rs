@@ -7,7 +7,7 @@ use crate::player::{self, RecHandle};
 use crate::store::{self, RecState, Recording, Reminder, Saved};
 use crate::theme::{self, alpha};
 use crate::widgets::{self, Icon};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, Rect, Sense};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -2145,8 +2145,7 @@ impl App {
         p.line_segment([full.right_top(), full.right_bottom()], egui::Stroke::new(1.0, t.line));
         // Brand mark.
         let logo = Rect::from_center_size(egui::pos2(full.center().x, full.top() + 36.0), vec2(38.0, 38.0));
-        widgets::gradient_rounded(&p, logo, 11.0, t.p.accent_light, t.p.accent, t.p.accent, theme::mix(t.p.accent, Color32::BLACK, 0.35));
-        widgets::icon(&p, logo.center() + vec2(2.0, 0.0), 16.0, Icon::Play, Color32::WHITE);
+        crate::brand::mark(&p, logo);
         // Fit all seven items (and the clock, when there is room) on short TV screens.
         let clock_h = if self.s.settings.show_clock && full.height() >= 640.0 { 60.0 + theme::SAFE_Y - 12.0 } else { 0.0 };
         let step = ((full.height() - 76.0 - clock_h) / NAV.len() as f32).clamp(50.0, 64.0);
@@ -2291,27 +2290,12 @@ impl App {
 impl App {
     fn paint_store_art(&mut self, ui: &mut egui::Ui, kind: &str) {
         let win = ui.ctx().content_rect();
-        let p = ui.painter().clone();
-        let banner = kind == "banner";
-        // Banner art lives in the centred 16:9 area that make-art crops to.
-        let full = if banner { Rect::from_center_size(win.center(), vec2(win.width(), win.width() * 9.0 / 16.0)) } else { win };
-        p.rect_filled(win, CornerRadius::ZERO, Color32::from_rgb(8, 15, 26));
-        let top = Color32::from_rgb(23, 48, 74);
-        let bottom = Color32::from_rgb(8, 15, 26);
-        widgets::gradient(&p, full, top, theme::mix(top, bottom, 0.5), theme::mix(top, bottom, 0.5), bottom);
-        let h = full.height();
-        let s = if banner { h * 0.40 } else { full.height() * 0.56 };
-        let mark = if banner {
-            Rect::from_min_size(egui::pos2(full.left() + h * 0.16, full.center().y - s / 2.0), vec2(s, s))
+        let p = ui.painter();
+        p.rect_filled(win, 0, Color32::from_rgb(10, 13, 34));
+        if kind == "banner" {
+            crate::brand::wordmark(p, win.center(), win.width() * 0.84);
         } else {
-            Rect::from_center_size(full.center(), vec2(s, s))
-        };
-        let a = Color32::from_rgb(144, 202, 249);
-        let b = Color32::from_rgb(33, 150, 243);
-        widgets::gradient_rounded(&p, mark, s * 0.28, a, b, b, theme::mix(b, Color32::BLACK, 0.3));
-        widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, Color32::WHITE);
-        if banner {
-            p.text(egui::pos2(mark.right() + h * 0.10, full.center().y), Align2::LEFT_CENTER, "Lumen TV", egui::FontId::proportional(h * 0.19), Color32::WHITE);
+            crate::brand::mark(p, Rect::from_center_size(win.center(), egui::Vec2::splat(win.height() * 0.78)));
         }
         self.loading = None;
     }
@@ -2401,57 +2385,10 @@ impl App {
         let local = (now - started).max(0.0) as f32;
         let win = ui.ctx().content_rect();
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("lumen_splash"));
-        let p = ui.ctx().layer_painter(layer).with_clip_rect(win);
-        let shade = |c: Color32, o: f32| c.gamma_multiply((opacity * o).clamp(0.0, 1.0));
-        let intro = (local / 0.7).clamp(0.0, 1.0);
-        let ease = 1.0 - (1.0 - intro).powi(3);
-        let breathe = 1.0 + (local * 1.7).sin() * 0.018 * ease;
-        let bg = Color32::from_rgb(8, 15, 26);
-        let top = Color32::from_rgb(23, 48, 74);
-        let accent = if self.t.aurora { self.t.p.accent } else { Color32::from_rgb(33, 150, 243) };
-        let glow = Color32::from_rgb(144, 202, 249);
-        p.rect_filled(win, CornerRadius::ZERO, shade(bg, 1.0));
-        widgets::gradient(&p, win, shade(top, 1.0), shade(theme::mix(top, bg, 0.45), 1.0), shade(theme::mix(top, bg, 0.55), 1.0), shade(bg, 1.0));
-        let drift = vec2((local * 0.35).cos(), (local * 0.27).sin()) * 28.0;
-        for (i, rad) in [0.62_f32, 0.46, 0.32, 0.18].iter().enumerate() {
-            p.circle_filled(win.center() + drift, win.height() * rad, shade(Color32::from_rgb(28, 96, 160), 0.04 + i as f32 * 0.035));
-        }
-        let s = (win.height() * 0.22).clamp(92.0, 148.0) * (0.84 + 0.16 * ease) * breathe;
-        let center = win.center() - vec2(0.0, win.height() * 0.06) + vec2(0.0, (1.0 - ease) * 16.0);
-        p.circle_filled(center, s * 0.92, shade(accent, 0.16 * ease));
-        p.circle_stroke(center, s * 0.78, egui::Stroke::new(1.4, shade(glow, 0.45 * ease)));
-        for k in 0..3 {
-            let a = local * 1.45 + k as f32 * std::f32::consts::TAU / 3.0;
-            let q = center + vec2(a.cos(), a.sin()) * s * 0.78;
-            let w = 0.45 + 0.55 * ((a * 0.5).sin() * 0.5 + 0.5);
-            p.circle_filled(q, 3.4, shade(glow, ease * w));
-        }
-        let mark = Rect::from_center_size(center, vec2(s, s));
-        if self.t.aurora {
-            let mut mark_painter = p.clone();
-            mark_painter.multiply_opacity(opacity * ease);
-            crate::aurora::brand(&mark_painter, mark);
-        } else {
-            widgets::gradient_rounded(&p, mark, s * 0.28, shade(glow, ease), shade(accent, ease), shade(accent, ease), shade(theme::mix(accent, Color32::BLACK, 0.3), ease));
-            widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, shade(Color32::WHITE, ease));
-        }
-        let title_a = ((local - 0.18) / 0.4).clamp(0.0, 1.0);
-        p.text(pos2(center.x, center.y + s * 0.78), Align2::CENTER_CENTER, "Lumen TV", self.t.font(32.0), shade(Color32::WHITE, title_a));
+        let mut painter = ui.ctx().layer_painter(layer).with_clip_rect(win);
+        painter.multiply_opacity(opacity);
         let status = self.loading.as_deref().filter(|_| self.s.playlists.iter().any(|pl| pl.enabled));
-        let status_a = ((local - 0.32) / 0.35).clamp(0.0, 1.0);
-        if let Some(status) = status {
-            let g = widgets::fit(&p, status, self.t.font(15.0), shade(Color32::from_rgb(186, 210, 230), status_a), (win.width() - 80.0).max(120.0));
-            let y = center.y + s * 0.78 + 36.0;
-            p.galley(pos2(center.x - g.size().x / 2.0, y), g, shade(Color32::from_rgb(186, 210, 230), status_a));
-            let track = Rect::from_center_size(pos2(center.x, y + 28.0), vec2(220.0, 3.0));
-            p.rect_filled(track, CornerRadius::same(2), shade(Color32::WHITE, 0.16 * status_a));
-            let travel = track.width() + 72.0;
-            let x = (local * 160.0) % travel - 72.0;
-            let seg = Rect::from_min_size(pos2(track.left() + x, track.top()), vec2(72.0, track.height())).intersect(track);
-            if seg.is_positive() {
-                p.rect_filled(seg, CornerRadius::same(2), shade(glow, status_a));
-            }
-        }
+        crate::brand::splash(&painter, win, local, status, &self.t);
     }
 }
 
@@ -2494,8 +2431,7 @@ fn splash_phase(now: f64, started: f64, loaded: bool, leave: Option<f64>) -> (Sp
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Build helper: `LUMEN_ART=banner|icon` paints the Google TV banner / launcher icon artwork
-        // full-window for --screenshot (android/make-art.sh shrinks it to 320×180 / 96×96).
+        // Full-window brand previews. The packaged artwork is generated by assets/brand/render.cjs.
         if let Ok(kind) = std::env::var("LUMEN_ART") {
             self.paint_store_art(ui, &kind);
         } else {

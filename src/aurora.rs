@@ -7,10 +7,6 @@ use eframe::egui::{
 
 const WHITE: Color = Color::WHITE;
 pub const INK: Color = Color::from_rgb(18, 22, 42);
-const BLUE: Color = Color::from_rgb(66, 113, 250);
-const VIOLET: Color = Color::from_rgb(144, 87, 244);
-const ICE: Color = Color::from_rgb(111, 227, 250);
-
 /// A small vertex grid keeps the broad pools of light continuous behind all the panels.
 /// No offscreen buffers, blur passes, or idle animation on the TV.
 pub fn backdrop(p: &Painter, r: Rect) {
@@ -65,18 +61,6 @@ pub fn glass(p: &Painter, r: Rect, radius: u8) {
         Stroke::new(0.8, alpha(WHITE, 38)),
         StrokeKind::Inside,
     );
-}
-
-pub fn brand(p: &Painter, r: Rect) {
-    let s = r.width();
-    gradient_rounded(p, r, s * 0.3, ICE, BLUE, BLUE, VIOLET);
-    p.rect_stroke(
-        r,
-        (s * 0.3) as u8,
-        Stroke::new(1., alpha(WHITE, 92)),
-        StrokeKind::Inside,
-    );
-    play(p, r.center() + vec2(s * 0.03, 0.), s * 0.62, WHITE);
 }
 
 // Soft folds of colour for empty artwork. Each ribbon fades out inside the rounded
@@ -370,9 +354,9 @@ impl crate::app::App {
         let rail = frame.shrink2(vec2(8., 18.)).translate(vec2(6., 0.));
         glass(&p, rail, 28);
         let center = rail.center().x;
-        brand(
+        crate::brand::mark(
             &p,
-            Rect::from_center_size(pos2(center, rail.top() + 31.), vec2(36., 36.)),
+            Rect::from_center_size(pos2(center, rail.top() + 31.), vec2(42., 42.)),
         );
         let top = rail.top() + 64.;
         let step = ((rail.bottom() - top - 7.) / NAV.len() as f32).min(80.);

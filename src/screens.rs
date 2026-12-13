@@ -396,19 +396,21 @@ impl App {
         let t = self.t;
         let area = ui.max_rect();
         let w = area.width().min(760.0);
-        let card_r = Rect::from_center_size(area.center(), vec2(w, 400.0f32.min(area.height() - 20.0)));
+        let height = if self.phone_link_ready(ui.ctx()) { 400.0 } else { 300.0 };
+        let h = (height + (t.scale - 1.0).max(0.0) * 130.0).min(area.height() - 20.0);
+        let card_r = Rect::from_center_size(area.center(), vec2(w, h));
         card(ui.painter(), card_r, &t);
         let ring = self.nav.show_focus() && matches!(self.nav.zone, Zone::Groups | Zone::Channels);
         ui.scope_builder(egui::UiBuilder::new().max_rect(card_r.shrink2(vec2(32.0, 26.0))), |ui| {
-            ui.label(RichText::new("Welcome to Lumen TV").size(28.0).color(t.text));
-            ui.add_space(2.0);
-            ui.label(RichText::new("Add the playlist from your TV provider to get started. No channels are included.").color(t.dim));
+            let (brand, _) = ui.allocate_exact_size(vec2(194.0, 40.0), Sense::hover());
+            crate::brand::wordmark(ui.painter(), brand.center(), brand.width());
+            ui.label(RichText::new("Add your provider’s playlist to get started. Lumen TV doesn’t include channels.").color(t.dim));
             ui.add_space(16.0);
             self.phone_card(ui);
             ui.add_space(16.0);
             let r = accent_button(ui, &t, "Add with the remote instead");
             if ring {
-                widgets::focus_ring(ui.painter(), r.rect, 6.0, &t);
+                widgets::focus_ring(ui.painter(), r.rect, if t.aurora { 18.0 } else { 10.0 }, &t);
             }
             if r.clicked() {
                 self.open_add_playlist();

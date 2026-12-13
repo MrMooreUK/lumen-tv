@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1
+
+- A new Lumen TV logo, wordmark, launcher icon and TV banner.
+- An animated startup screen and refreshed branding in navigation, Settings and first-time setup.
+- A redesigned phone page for adding playlists.
+
 ## 2.3
 
 - Try Aurora in Settings → Appearance → Theme. Press Right to reach the last swatch. Your current theme stays selected until you change it.
