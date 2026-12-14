@@ -20,7 +20,7 @@ chmod 600 android/keystore.pass
 android/build-apk.sh
 ```
 
-The keystore is created at `~/.android/lumen-tv.keystore` the first time and then reused. An update installs over the existing app only when it is signed with that same key, and only when `android:versionCode` in `android/AndroidManifest.xml` is higher.
+The signing key must already be at `~/.android/lumen-tv.keystore`; `build-apk.sh` stops with an error if it is missing instead of making a new one. Keep an offline backup: losing it means no TV can update. An update installs over the existing app only when it is signed with that same key, and only when `android:versionCode` in `android/AndroidManifest.xml` is higher.
 
 ## Check playback on Android TV
 
@@ -41,17 +41,17 @@ The app checks GitHub once in the background each time it starts. When a newer r
 
 A release has to be a public GitHub release of this repo:
 
-- Tag higher than the current `android:versionName`, for example `v1.2` when the app is `1.1`.
-- `android:versionCode` higher than the installed app.
-- Assets named `LumenTV.apk` and `LumenTV.apk.sha256` (the SHA-256 hex of that APK).
+- Tag `v<versionName>`, for example `v1.2`. The tag is only shown; it does not decide what counts as newer.
+- A line `versionCode: N` in the release body, where N is `android:versionCode` of the APK. The TV offers the release only when N is higher than its own versionCode, and refuses a release without that line.
+- Assets named exactly `LumenTV.apk` and `LumenTV.apk.sha256` (the SHA-256 hex of that APK). No other asset is used.
 
 ```sh
-sh android/build-apk.sh
-sh android/publish.sh   # runs the tests, pushes main, writes the checksum, creates release v<versionName>
+git checkout main && git pull
+sh android/publish.sh "$(git rev-parse HEAD)"   # tests, builds from HEAD, checks the APK, pushes main, creates release v<versionName>
 ```
 
-`publish.sh` refuses to run with uncommitted changes or failing tests. The release notes are the `## <versionName>` section of `CHANGELOG.md`.
+`publish.sh` refuses to run unless HEAD on main is the commit you name and the working tree is clean, and refuses if the tests fail or the tag exists. It builds `dist/LumenTV.apk` itself from that HEAD, checks the APK's package, versionCode and signing certificate, and adds `versionCode: N` and `Commit: <SHA>` lines after the `## <versionName>` section of `CHANGELOG.md` in the release notes. The TV hides those two lines from What's new.
 
-The app accepts the file only from `https://github.com/MrMooreUK/lumen-tv/releases/download/…` and checks the checksum before installing.
+The app accepts the file only from `https://github.com/MrMooreUK/lumen-tv/releases/download/…`, follows redirects only to `objects.githubusercontent.com` or `release-assets.githubusercontent.com` over HTTPS, and checks the checksum. Before handing the APK to Android's installer it checks the package is `tv.lumen.player`, the versionCode is higher than the installed one and equal to the release's `versionCode` line, and the APK is signed only by the Lumen TV certificate (SHA-256 `F3:28:17:C4:…:E2:EB`, in `src/updater.rs`). Any mismatch deletes the file.
 
 The copy already on a TV does not grow an update button by itself. Install 1.1 once. Later versions can be installed from the app.
