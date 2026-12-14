@@ -90,6 +90,18 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
             Err(_) => break,
         };
         match ev {
+            Event::Start(ref e) | Event::Empty(ref e) if field != Field::None && !matches!(e.name().as_ref(), "title" | "desc" | "category" | "display-name" | "programme" | "channel" | "tv") => {
+                // Markup inside a text field (<br/>, <p>, <i>): a word break, never glue
+                // ("Episode 5<br/>Michael" read as "Episode 5Michael") or a reset.
+                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push(' ');
+                }
+            }
+            Event::End(ref e) if field != Field::None && !matches!(e.name().as_ref(), "title" | "desc" | "category" | "display-name" | "programme" | "channel" | "tv") => {
+                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push(' ');
+                }
+            }
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let is_empty = matches!(ev, Event::Empty(_));
                 match e.name().as_ref() {
@@ -165,7 +177,7 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
                             Field::Desc => {
                                 if let Some((_, p)) = cur.as_mut() {
                                     if p.desc.is_empty() {
-                                        p.desc = v;
+                                        p.desc = v.split_whitespace().collect::<Vec<_>>().join(" ");
                                     }
                                 }
                             }
@@ -215,6 +227,13 @@ mod tests {
         assert_eq!(p.start, super::parse_time("20261128090000 +0000").unwrap());
         assert_eq!(g.names["a.uk"], vec!["A HD"]);
         assert_eq!(g.icons["a.uk"], "http://i/a.png");
+    }
+
+    #[test]
+    fn markup_inside_a_description_separates_words() {
+        let x = r#"<tv><programme start="20261128100000 +0000" stop="20261128110000 +0000" channel="b"><title>The Wheel</title><desc>S7 E5 — Episode 5<br/>Michael hosts<br>his <i>hit</i> show</desc></programme></tv>"#;
+        let g = super::parse(x.as_bytes(), 0, i64::MAX, 0);
+        assert_eq!(g.programs["b"][0].desc, "S7 E5 — Episode 5 Michael hosts his hit show");
     }
 
     #[test]

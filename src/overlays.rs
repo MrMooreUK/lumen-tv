@@ -5,7 +5,10 @@ use crate::app::App;
 use crate::store;
 use crate::theme;
 use crate::widgets;
-use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, Sense};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense};
+
+/// Space kept clear above and below a pop-up menu.
+const MENU_MARGIN: f32 = 24.0;
 
 impl App {
     pub fn open_speed_test(&mut self) {
@@ -93,7 +96,8 @@ impl App {
                     meter(&p, y, *mbps);
                     y += 52.0;
                     p.text(egui::pos2(left, y), Align2::LEFT_TOP, format!("{:.0} of {TEST_S:.0} seconds", elapsed.floor()), t.font(15.0), t.dim);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    // Every frame, so the meter glides instead of stepping.
+                    ctx.request_repaint();
                 }
                 Phase::Provider { mbps } => {
                     number(&p, y, *mbps);
@@ -204,7 +208,18 @@ impl App {
 
     /// Options menu (long press OK).
     pub fn menu_overlay(&mut self, ctx: &egui::Context, now: f64) {
-        let Some(m) = self.menu.as_ref() else { return };
+        let born_id = egui::Id::unique("menu_born");
+        let Some(m) = self.menu.as_ref() else {
+            ctx.data_mut(|d| d.remove::<f64>(born_id));
+            return;
+        };
+        // Opening: the menu rises a little into place as it fades in (180 ms, ease-out).
+        let born = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(born_id, || now));
+        let k = if self.shot.is_some() { 1.0 } else { ((now - born) / 0.18).clamp(0.0, 1.0) as f32 };
+        let rise = (1.0 - (1.0 - k).powi(3)) * -1.0 + 1.0;
+        if k < 1.0 {
+            ctx.request_repaint();
+        }
         let t = self.t;
         let ring = self.nav.show_focus();
         let title = m.title.clone();
@@ -212,28 +227,55 @@ impl App {
         let idx = m.idx;
         let check = m.check;
         let mut pick = None;
-        let resp = egui::Modal::new(egui::Id::unique("options")).show(ctx, |ui| {
+        // A long menu (Hold OK while watching has up to 17 items) scrolls inside the screen
+        // instead of growing past it. The title, padding and frame take about 90 points.
+        let max_list_h = (ctx.content_rect().height() - 2.0 * MENU_MARGIN - 90.0).max(120.0);
+        let mut modal = egui::Modal::new(egui::Id::unique("options"));
+        modal.area = modal.area.anchor(Align2::CENTER_CENTER, vec2(0.0, rise * 18.0));
+        let resp = modal.show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(egui::RichText::new(&title).size(17.0).strong());
             ui.add_space(8.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for (k, label) in items.iter().enumerate() {
-                let (resp, r) = widgets::row(ui, 40.0, k == idx && ring, &t);
-                ui.painter().text(egui::pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, label, t.font(14.0), t.text);
-                if check == Some(k) {
-                    // Tick for the current value (drawn: the TV font has no tick character).
-                    let c = egui::pos2(r.right() - 22.0, r.center().y);
-                    let st = egui::Stroke::new(2.2, t.p.accent_light);
-                    ui.painter().line_segment([c + egui::vec2(-6.0, 0.0), c + egui::vec2(-2.0, 4.5)], st);
-                    ui.painter().line_segment([c + egui::vec2(-2.0, 4.5), c + egui::vec2(6.0, -5.0)], st);
+            let out = egui::ScrollArea::vertical().id_salt("options-list").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(max_list_h).auto_shrink([false, true]).show(ui, |ui| {
+                widgets::rail_gutter(ui);
+                // Let focus rings draw past the list's sides; top and bottom stay clipped to it.
+                let c = ui.clip_rect();
+                ui.set_clip_rect(Rect::from_min_max(pos2(c.left() - 8.0, c.top()), pos2(c.right() + 8.0, c.bottom())));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                // Action menus get an icon column (aligned for every row); choice lists stay plain.
+                let icons: Vec<Option<widgets::Icon>> = items.iter().map(|l| menu_icon(l)).collect();
+                let icon_col = icons.iter().filter(|i| i.is_some()).count() >= 2;
+                for (k, label) in items.iter().enumerate() {
+                    let (resp, r) = widgets::row(ui, 40.0, k == idx && ring, &t);
+                    let mut x = r.left() + 14.0;
+                    if icon_col {
+                        if let Some(ic) = icons[k] {
+                            t.icon(ui.painter(), egui::pos2(x + 8.0, r.center().y), widgets::BUTTON_ICON, ic, t.dim);
+                        }
+                        x += 16.0 + 12.0;
+                    }
+                    ui.painter().text(egui::pos2(x, r.center().y), Align2::LEFT_CENTER, label, t.font(14.0), t.text);
+                    if check == Some(k) {
+                        // Tick for the current value (drawn: the TV font has no tick character).
+                        let c = egui::pos2(r.right() - 22.0, r.center().y);
+                        let st = egui::Stroke::new(2.2, t.p.accent_light);
+                        ui.painter().line_segment([c + egui::vec2(-6.0, 0.0), c + egui::vec2(-2.0, 4.5)], st);
+                        ui.painter().line_segment([c + egui::vec2(-2.0, 4.5), c + egui::vec2(6.0, -5.0)], st);
+                    }
+                    if k == idx {
+                        // Keep the focused item on screen (scrolls only when it is not fully shown;
+                        // the margin keeps its focus ring clear of the edge).
+                        ui.scroll_to_rect(r.expand(6.0), None);
+                        if ring {
+                            widgets::focus_ring(ui.painter(), r, 8.0, &t);
+                        }
+                    }
+                    if resp.clicked() {
+                        pick = Some(k);
+                    }
                 }
-                if k == idx && ring {
-                    widgets::focus_ring(ui.painter(), r, 8.0, &t);
-                }
-                if resp.clicked() {
-                    pick = Some(k);
-                }
-            }
+            });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         });
         if let Some(k) = pick {
             if let Some(m) = self.menu.take() {
@@ -332,4 +374,35 @@ impl App {
             self.osk_press("Done");
         }
     }
+}
+
+/// Icon for an action in the Hold OK menu (`widgets::button_icon` covers the shared actions).
+fn menu_icon(label: &str) -> Option<widgets::Icon> {
+    use widgets::Icon;
+    let l = label.to_ascii_lowercase();
+    Some(if l.contains("favorite") {
+        if l.starts_with("remove") { Icon::Star } else { Icon::StarOutline }
+    } else if l.contains("watch later") {
+        Icon::History
+    } else if l.starts_with("mark as") {
+        Icon::Check
+    } else if l.contains("my list") || l.starts_with("add to list") || l.starts_with("remove from list") {
+        Icon::List
+    } else if l.starts_with("tv guide") {
+        Icon::Guide
+    } else if l.starts_with("block") || l.starts_with("unblock") {
+        Icon::Lock
+    } else if l.starts_with("hide") || l.starts_with("unhide") {
+        Icon::Close
+    } else if l.starts_with("sleep timer") {
+        Icon::History
+    } else if l.starts_with("remind") {
+        Icon::Bell
+    } else if l.starts_with("stream info") || l.starts_with("multi-view") || l.starts_with("picture") {
+        Icon::Tv
+    } else if l.starts_with("search") {
+        Icon::Search
+    } else {
+        return widgets::button_icon(label);
+    })
 }

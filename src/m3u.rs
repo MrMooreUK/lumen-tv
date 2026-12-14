@@ -76,6 +76,9 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
     let mut ua: Option<String> = None;
     let mut n = start_number;
     let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // A byte-order mark (saved by some Windows editors) is not whitespace to trim(), and would
+    // hide the #EXTM3U header and its TV guide address.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -336,5 +339,13 @@ mod tests {
         // Two lines whose links only differ in the token keep apart.
         let p = super::parse("#EXTM3U\n#EXTINF:-1,A\nhttp://h/x?token=1\n#EXTINF:-1,B\nhttp://h/x?token=2\n", 1, 0);
         assert_ne!(p.channels[0].key, p.channels[1].key);
+    }
+
+    #[test]
+    fn header_after_a_byte_order_mark_is_read() {
+        let p = super::parse("\u{feff}#EXTM3U url-tvg=\"http://g/e.xml\"\r\n#EXTINF:-1,One\r\nhttp://s/1.ts\r\n", 1, 1);
+        assert_eq!(p.epg_urls, vec!["http://g/e.xml".to_string()]);
+        assert_eq!(p.channels.len(), 1);
+        assert_eq!(p.channels[0].name, "One");
     }
 }

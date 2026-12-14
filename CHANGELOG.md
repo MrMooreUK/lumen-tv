@@ -5,11 +5,67 @@
 ### Fixed
 
 - An HLS playlist used for a recording now fails clearly if it is over 10 MB, instead of being silently cut short.
-- Recordings stop at 8 GB so a long high-bitrate stream cannot fill the TV's storage. The partial file can still be played, and the recordings list says why it stopped.
+- Recordings stop at 8 GB so a long high-bitrate stream cannot fill the TV's storage. Reaching that size ends the recording instead of reconnecting. The partial file is closed and can still be played, and the recordings list says why it stopped.
 - Logins in a TV-refused error shown on the update screen are hidden, same as in the log.
 - Logins in `/Live/...` (any case), `/live/USER/PASS` with nothing after, and `#password=` fragments are hidden in error text.
+- Also hidden: logins with percent-encoded separators (`live%2FUSER%2FPASS`, `password%3D...`), `#/password=` fragments, `access_token=`, and `/live/USER` with no password after it.
 - A failed built-in player open is written to the log once, not on every status poll.
 
+## 2.3.2
+
+- Aurora is now the default theme on new installs. Existing installations keep their saved theme.
+
+## 2.3.1
+
+- A new Lumen TV logo, wordmark, launcher icon and TV banner.
+- An animated startup screen and refreshed branding in navigation, Settings and first-time setup.
+- A redesigned phone page for adding playlists.
+
+## 2.3
+
+- Try Aurora in Settings → Appearance → Theme. Press Right to reach the last swatch. Your current theme stays selected until you change it.
+- Aurora adds translucent panels, new icons, a floating sidebar and smoother remote focus transitions. Channels and films without artwork get colourful placeholders.
+- The theme picker fits all 18 choices on a TV screen. Aurora keeps guide actions separate from programme descriptions.
+- Films and shows can use Wikidata ratings when your provider has none. Turn this off in Settings → Player → Ratings from Wikidata.
+- Notifications no longer cover your position in long lists, and guide text wraps at word boundaries.
+
+## 2.2.2
+
+### Watching
+
+- Up next: near the end of an episode a card shows the next one with a countdown. Play now starts it straight away; Cancel keeps watching. After three episodes in a row without touching the remote it asks "Still watching?" instead. Turn the countdown off in Settings → Player → Auto-play next episode.
+- Live channels whose stream stalls reconnect on their own after 12 seconds without a new picture.
+- Fixed dropped frames on some Sky channels.
+- Stream info stays on through channel changes until you turn it off from the menu.
+- Recordings reconnect when the stream drops instead of stopping.
+
+### Films and shows
+
+- Ratings on posters and in film details, from your provider where it supplies them (no extra accounts or paid services).
+- The categories list folds away while you browse posters, giving the posters more room.
+
+### Look and feel
+
+- Icons on buttons (Watch, Record, Favorite, Delete and more) and in menus.
+- Scroll bars on long lists, and list items no longer run underneath them.
+- On/off switches instead of checkboxes in Settings.
+- Menus open with a short rise, screens fade between each other, and spinners and progress bars animate smoothly.
+- Menus always stay on screen.
+
+### Fixes
+
+- Playlists starting with a byte-order mark load correctly.
+- Playlists added as short links can now reach the provider's film and series details.
+- Adding a playlist from your phone is more secure and handles malformed requests.
+
+## 2.2.1
+
+- Live TV previews start on the first press of OK and keep playing while you browse. Going full screen reuses the stream.
+- The Android renderer acquires the latest decoded picture on each render. Stream info reports the rate at which the renderer acquires those pictures.
+- Stream info shows decoding and rendering rates side by side, with distinct messages for buffering, decoder drops and a stalled picture.
+- Playlist refreshes preserve the playing channel and any pending parental PIN prompt.
+- New recordings use distinct files when their titles and start times match.
+- Downloaded updates no longer stay on the TV. The APK is deleted once it is handed to the installer, and any update file left from an earlier version or an interrupted download is removed when the app starts.
 
 ## 2.2
 

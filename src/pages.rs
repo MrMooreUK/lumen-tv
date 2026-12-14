@@ -92,6 +92,7 @@ impl App {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    widgets::rail_gutter(ui);
                     self.page_seed(ui);
                     match self.lib_tab {
                         0 => self.continue_list(ui, now),
@@ -138,7 +139,7 @@ impl App {
                 None => (0.58, None, crate::model::initials(&item.title), "Recording"),
             };
             let pr = Rect::from_min_size(r.min + vec2(10.0, 8.0), vec2(42.0, 62.0));
-            widgets::poster(p, pr, self.art.get(logo.as_deref()), hue, &label, 13.0, 8);
+            t.poster(p, pr, self.art.get(logo.as_deref()), hue, &label, 13.0, 8);
             let g = widgets::fit(p, &item.title, t.font(16.0), t.text, r.width() - 320.0);
             p.galley(r.min + vec2(64.0, 12.0), g, t.text);
             let sub = format!("{kind}  ·  {}", remain_pages(item.pos_ms, item.dur_ms));
@@ -193,7 +194,7 @@ impl App {
                 RecState::Scheduled => t.p.accent_light,
                 _ => t.faint,
             };
-            widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 18.0, Icon::Record, col);
+            t.icon(p, pos2(r.left() + 22.0, r.center().y), 18.0, Icon::Record, col);
             let g = widgets::fit(p, &rec.title, t.font(15.0), t.text, r.width() - 420.0);
             p.galley(r.min + vec2(48.0, 12.0), g, t.text);
             let sub = format!("{}  ·  {} {} – {}", rec.channel_name, day_label(rec.start, self.now), hm(rec.start), hm(rec.stop));
@@ -269,7 +270,7 @@ impl App {
         for (k, rem) in list {
             let (_, r) = widgets::row(ui, 58.0, false, &t);
             let p = ui.painter();
-            widgets::icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Bell, t.p.accent_light);
+            t.icon(p, pos2(r.left() + 22.0, r.center().y), 16.0, Icon::Bell, t.p.accent_light);
             p.text(r.min + vec2(48.0, 10.0), Align2::LEFT_TOP, &rem.title, t.font(15.0), t.text);
             p.text(r.min + vec2(48.0, 33.0), Align2::LEFT_TOP, format!("{}  ·  {} {}", rem.channel_name, day_label(rem.start, self.now), hm(rem.start)), t.font(12.0), t.dim);
             let br = Rect::from_min_max(pos2(r.right() - 240.0, r.top() + 10.0), pos2(r.right() - 8.0, r.bottom() - 10.0));
@@ -307,7 +308,7 @@ impl App {
             let c = &self.lib.channels[ci];
             let (resp, r) = widgets::row(ui, 64.0, false, &t);
             let p = ui.painter();
-            widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
+            t.poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
             let g = widgets::fit(p, &c.name, t.font(15.0), t.text, r.width() - 320.0);
             p.galley(r.min + vec2(58.0, 14.0), g, t.text);
             p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
@@ -347,7 +348,7 @@ impl App {
             let c = &self.lib.channels[ci];
             let (resp, r) = widgets::row(ui, 64.0, false, &t);
             let p = ui.painter();
-            widgets::poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
+            t.poster(p, Rect::from_min_size(r.min + vec2(8.0, 6.0), vec2(35.0, 52.0)), self.art.get(c.logo.as_deref()), c.hue, &crate::model::initials(&c.name), 12.0, 6);
             let g = widgets::fit(p, &c.name, t.font(15.0), t.text, r.width() - 320.0);
             p.galley(r.min + vec2(58.0, 14.0), g, t.text);
             p.text(r.min + vec2(58.0, 36.0), Align2::LEFT_TOP, format!("{} · {}", if c.kind == crate::model::Kind::Movie { "Movie" } else { "TV show" }, c.group), t.font(12.0), t.dim);
@@ -381,20 +382,34 @@ impl App {
         let area = ui.max_rect();
         let body = self.header(ui, area, "Settings", "");
         let compact = body.width() < 1000.0;
-        let nav = Rect::from_min_size(body.min, vec2(if compact { 200.0 } else { 240.0 }, body.height()));
+        let nav = Rect::from_min_size(body.min, vec2(if t.aurora { 232.0 } else if compact { 200.0 } else { 240.0 }, body.height()));
         let content = Rect::from_min_max(pos2(nav.right() + 16.0, body.top()), body.max);
         let p = ui.painter().clone();
         card(&p, nav, &t);
         card(&p, content, &t);
         let ring = self.nav.zone == Zone::Tabs && self.nav.show_focus();
         self.nav.tabs_rect = nav;
-        let row_h = if body.height() < 480.0 { 36.0 } else { 40.0 };
+        let row_h = if t.aurora { 47.0 } else if body.height() < 480.0 { 36.0 } else { 40.0 };
         ui.scope_builder(egui::UiBuilder::new().max_rect(nav.shrink(10.0)), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (i, n) in SETTINGS_TABS.iter().enumerate() {
                 let (resp, r) = widgets::row_mark(ui, row_h, widgets::Mark::of(self.settings_tab == i, self.nav.zone == Zone::Tabs), &t);
-                let g = widgets::fit(ui.painter(), n, t.font(13.5), t.text, r.width() - 20.0);
-                ui.painter().galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, t.text);
+                let mut left = r.left() + 14.0;
+                if t.aurora {
+                    let (icon, rgb) = [
+                        (Icon::Settings, [119, 129, 152]), (Icon::List, [24, 131, 255]),
+                        (Icon::Tv, [142, 81, 235]), (Icon::Guide, [12, 171, 149]),
+                        (Icon::Play, [247, 83, 82]), (Icon::Bell, [240, 139, 24]),
+                        (Icon::Lock, [66, 107, 226]),
+                    ][i];
+                    let plate = Rect::from_center_size(pos2(left + 10.0, r.center().y), vec2(26.0, 26.0));
+                    let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    ui.painter().rect_filled(plate, 7, color);
+                    t.icon(ui.painter(), plate.center(), 16.0, icon, Color32::WHITE);
+                    left += 34.0;
+                }
+                let g = widgets::fit(ui.painter(), n, t.font(13.5), t.text, r.right() - left - 6.0);
+                ui.painter().galley(pos2(left, r.center().y - g.size().y / 2.0), g, t.text);
                 if ring && self.settings_tab == i {
                     widgets::focus_ring(ui.painter(), r, 8.0, &t);
                 }
@@ -403,13 +418,19 @@ impl App {
                     self.nav.zone = Zone::Tabs;
                 }
             }
-            if ui.available_height() > 90.0 {
-                ui.add_space(16.0);
-                ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.faint).size(13.0));
+            if ui.available_height() > 50.0 {
+                let y = nav.bottom() - 34.0;
+                let left = nav.left() + 20.0;
+                let right = nav.right() - 20.0;
+                let p = ui.painter();
+                p.line_segment([pos2(left, y - 23.0), pos2(right, y - 23.0)], Stroke::new(1.0, t.line));
+                crate::brand::wordmark(p, pos2(left + 52.0, y), 104.0);
+                p.text(pos2(right, y), Align2::RIGHT_CENTER, crate::updater::version_name(), egui::FontId::proportional(13.0), t.dim);
             }
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(if compact { 16.0 } else { 24.0 }, 18.0))), |ui| {
-            egui::ScrollArea::vertical().id_salt(("set", self.settings_tab)).auto_shrink([false, false]).show(ui, |ui| {
+            let out = egui::ScrollArea::vertical().id_salt(("set", self.settings_tab)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).auto_shrink([false, false]).show(ui, |ui| {
+                widgets::rail_gutter(ui);
                 ui.heading(SETTINGS_TABS[self.settings_tab]);
                 ui.add_space(10.0);
                 self.page_seed(ui);
@@ -425,16 +446,22 @@ impl App {
                 }
                 self.page_follow(ui);
             });
+            widgets::scroll_rail(ui.painter(), out.inner_rect, out.content_size.y, out.state.clamped_offset().y, &t, None);
         });
     }
 
     /// "Add from your phone": QR code for the phone link (phone.rs), started the first time it shows.
-    pub fn phone_card(&mut self, ui: &mut egui::Ui) {
-        let t = self.t;
+    pub(crate) fn phone_link_ready(&mut self, ctx: &egui::Context) -> bool {
         if self.phone.is_none() && !self.phone_failed {
-            self.phone = crate::phone::PhoneLink::start(ui.ctx());
+            self.phone = crate::phone::PhoneLink::start(ctx);
             self.phone_failed = self.phone.is_none();
         }
+        self.phone.as_ref().is_some_and(|link| link.url.is_some())
+    }
+
+    pub fn phone_card(&mut self, ui: &mut egui::Ui) {
+        let t = self.t;
+        self.phone_link_ready(ui.ctx());
         egui::Frame::NONE.fill(alpha(t.p.accent, 26)).stroke(Stroke::new(1.0, alpha(t.p.accent_light, 60))).corner_radius(CornerRadius::same(14)).inner_margin(14.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let Some((link, url)) = self.phone.as_ref().and_then(|l| Some((l, l.url.clone()?))) else {
@@ -462,9 +489,9 @@ impl App {
                     ui.add_space(6.0);
                     ui.label(RichText::new("Add from your phone").size(17.0).strong());
                     ui.add_space(2.0);
-                    ui.label(RichText::new("Scan with your phone's camera, type the playlist details there and tap “Add to TV”. No remote typing needed.").color(t.dim));
+                    ui.label(RichText::new("Scan the code with your phone, enter your playlist details and tap “Add to TV”.").color(t.dim));
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("Or open {url} on a phone or computer on the same Wi-Fi.")).color(t.faint).size(13.0));
+                    ui.label(RichText::new(format!("Or open {url} on a device on the same Wi-Fi.")).color(t.faint).size(13.0));
                 });
             });
         });
@@ -495,19 +522,18 @@ impl App {
                     }).color(t.faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // Remote order: Enabled first, then Delete (which asks for a second OK).
-                        if ui.checkbox(&mut pl.enabled, "Enabled").changed() {
+                        if widgets::switch(ui, &mut pl.enabled, "Enabled", &t).changed() {
                             reload = true;
                         }
                         ui.add_space(8.0);
                         let arm_id = egui::Id::unique(("confirm_playlist_delete", pl.id));
                         let armed_at = ui.ctx().data(|d| d.get_temp::<f64>(arm_id)).unwrap_or(-100.0);
                         let armed = now - armed_at < 5.0;
-                        let b = if armed {
-                            egui::Button::new(RichText::new("Press OK again to delete").color(Color32::WHITE)).fill(Color32::from_rgb(160, 40, 38))
+                        let r = if armed {
+                            ui.add(egui::Button::new(RichText::new("Press OK again to delete").color(Color32::WHITE)).fill(Color32::from_rgb(160, 40, 38)))
                         } else {
-                            egui::Button::new("Delete")
+                            crate::screens::soft_button(ui, &t, "Delete")
                         };
-                        let r = ui.add(b);
                         if r.clicked() {
                             if armed {
                                 del = Some(pl.id);
@@ -531,7 +557,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("TV guide:").color(t.faint).size(13.0));
                     let n = pl.epg_urls().len();
-                    ui.label(RichText::new(if n == 0 { "from playlist header (if any)".to_string() } else { format!("{} source(s)", n) }).color(t.faint).size(13.0));
+                    ui.label(RichText::new(if n == 0 { "from playlist header (if any)".to_string() } else { if n == 1 { "1 source".to_string() } else { format!("{n} sources") } }).color(t.faint).size(13.0));
                     ui.add_space(16.0);
                     ui.label(RichText::new("Catch-up type:").color(t.faint).size(13.0));
                     let cur = CATCHUP_TYPES.iter().position(|x| x.0 == pl.catchup).unwrap_or(0);
@@ -714,7 +740,7 @@ impl App {
             pick_i64(ui, "Update interval", &mut st.epg_interval_h, &EPG_INTERVALS, |h| if h == 0 { "Manually".into() } else { format!("{} h", h) });
             ui.end_row();
             ui.label("Dim past programs");
-            ui.checkbox(&mut st.dim_past, "");
+            widgets::switch(ui, &mut st.dim_past, "", &t);
             ui.end_row();
         });
         if before != (st.epg_offset_min, st.past_days, st.epg_interval_h, st.dim_past) {
@@ -735,7 +761,7 @@ impl App {
 
     fn set_appearance(&mut self, ui: &mut egui::Ui) {
         let t = self.t;
-        section_label(ui, &t, "Color  ·  Left / Right to change");
+        section_label(ui, &t, "Theme  ·  Left / Right to change");
         // One remote stop for the whole palette: Left / Right step through the colours,
         // Up / Down move on to the next setting. The input hook eats Left / Right while this
         // widget is focused (egui would otherwise move focus on the first press).
@@ -745,7 +771,7 @@ impl App {
         let size = vec2(cols as f32 * (sw + gap) - gap, rows as f32 * (sh + gap) - gap);
         let (grid, resp) = ui.allocate_exact_size(size, Sense::click());
         self.nav.theme_focus = Some(resp.id);
-        let cur = self.s.settings.theme.min(n - 1);
+        let cur = if self.s.settings.theme < n { self.s.settings.theme } else { theme::DEFAULT_THEME };
         let nudge = std::mem::take(&mut self.nav.theme_nudge);
         let mut pick = theme::step_theme(cur, n, nudge);
         if resp.has_focus() {
@@ -762,11 +788,23 @@ impl App {
         let p = ui.painter();
         for (i, th) in THEMES.iter().enumerate() {
             let r = theme::theme_cell(i, grid.min, cols, sw, sh, gap);
-            widgets::gradient_rounded(p, r, theme::RADIUS_CONTROL as f32, th.light, th.bg, th.bg, th.dark);
-            p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);
-            p.text(r.left_bottom() + vec2(10.0, -9.0), Align2::LEFT_BOTTOM, th.name, t.font(12.0), Color32::WHITE);
+            if i == theme::AURORA {
+                widgets::gradient_rounded(p, r, 10.0, Color32::from_rgb(50, 151, 211), th.light, th.dark, th.bg);
+                crate::brand::mark(p, Rect::from_center_size(r.right_top() + vec2(-17.0, 17.0), vec2(20.0, 20.0)));
+            } else {
+                widgets::gradient_rounded(p, r, theme::RADIUS_CONTROL as f32, th.light, th.bg, th.bg, th.dark);
+                p.circle_filled(r.right_top() + vec2(-16.0, 16.0), 7.0, th.accent);
+            }
+            p.text(r.left_bottom() + vec2(10.0, -9.0), Align2::LEFT_BOTTOM, th.name, egui::FontId::proportional((13.0 * t.scale).min(14.0)), Color32::WHITE);
             if i == shown {
-                p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(3.0, Color32::WHITE), StrokeKind::Outside);
+                if resp.has_focus() && self.nav.zone == Zone::Page {
+                    widgets::focus_ring(p, r, 10.0, &t);
+                } else {
+                    p.rect_stroke(r, CornerRadius::same(theme::RADIUS_CONTROL), Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
+                }
+                let check = r.left_top() + vec2(15.0, 15.0);
+                p.circle_filled(check, 9.0, Color32::WHITE);
+                t.icon(p, check, 12.0, Icon::Check, th.dark);
             }
         }
         if let Some(i) = pick {
@@ -779,34 +817,34 @@ impl App {
         ui.add_space(14.0);
         let st = &mut self.s.settings;
         let before = (st.font_size, st.show_numbers, st.show_clock, st.show_progress, st.show_all_cat, st.show_favorites_cat, st.sort);
-        egui::Grid::new("app").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+        // Keep the size choices independent of the longest switch label in the grid.
+        ui.horizontal_wrapped(|ui| {
             ui.label("Font size");
-            ui.horizontal(|ui| {
-                for (i, n) in theme::FONT_NAMES.iter().enumerate() {
-                    ui.selectable_value(&mut st.font_size, i, *n);
-                }
-            });
-            ui.end_row();
-            ui.label("Channels sorting");
+            for (i, n) in theme::FONT_NAMES.iter().enumerate() {
+                ui.selectable_value(&mut st.font_size, i, *n);
+            }
+        });
+        egui::Grid::new("app").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("Channel order");
             st.sort = st.sort.min(SORTS.len() - 1);
             if let Some(i) = choice(ui, "sort", "Channels sorting", st.sort, &SORTS) {
                 st.sort = i;
             }
             ui.end_row();
             ui.label("Show channel numbers");
-            ui.checkbox(&mut st.show_numbers, "");
+            widgets::switch(ui, &mut st.show_numbers, "", &t);
             ui.end_row();
             ui.label("Show clock");
-            ui.checkbox(&mut st.show_clock, "");
+            widgets::switch(ui, &mut st.show_clock, "", &t);
             ui.end_row();
             ui.label("Show program progress");
-            ui.checkbox(&mut st.show_progress, "");
+            widgets::switch(ui, &mut st.show_progress, "", &t);
             ui.end_row();
             ui.label("Show \"All channels\" category");
-            ui.checkbox(&mut st.show_all_cat, "");
+            widgets::switch(ui, &mut st.show_all_cat, "", &t);
             ui.end_row();
             ui.label("Show \"Favorites\" category");
-            ui.checkbox(&mut st.show_favorites_cat, "");
+            widgets::switch(ui, &mut st.show_favorites_cat, "", &t);
             ui.end_row();
         });
         let after = (st.font_size, st.show_numbers, st.show_clock, st.show_progress, st.show_all_cat, st.show_favorites_cat, st.sort);
@@ -828,6 +866,7 @@ impl App {
             let st = &self.s.settings;
             (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough, st.match_frame_rate)
         };
+        let mut autoplay_changed = false;
         egui::Grid::new("pl").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
             let st = &mut self.s.settings;
             ui.label("Player app");
@@ -856,20 +895,34 @@ impl App {
             }
             ui.end_row();
             ui.label("Audio passthrough");
-            ui.checkbox(&mut st.audio_passthrough, "");
+            widgets::switch(ui, &mut st.audio_passthrough, "", &t);
             ui.end_row();
             ui.label("Default sound sync");
             pick_i64(ui, "Default sound sync", &mut st.audio_offset_ms, &AUDIO_OFFSETS, offset_name);
             ui.end_row();
             ui.label("Match frame rate");
-            ui.checkbox(&mut st.match_frame_rate, "");
+            widgets::switch(ui, &mut st.match_frame_rate, "", &t);
+            ui.end_row();
+            ui.label("Auto-play next episode");
+            if widgets::switch(ui, &mut st.autoplay_next, "", &t).changed() {
+                autoplay_changed = true;
+            }
+            ui.end_row();
+            ui.label("Ratings from Wikidata");
+            if widgets::switch(ui, &mut st.wikidata_ratings, "", &t).changed() {
+                autoplay_changed = true;
+            }
             ui.end_row();
         });
+        ui.label(RichText::new("Ratings from Wikidata looks up film and show titles your provider has no rating for on wikidata.org (free, no account).").color(t.faint).size(13.0));
         ui.label(RichText::new("Match frame rate switches the TV to the channel's own rate (often 50 Hz) while you watch, so motion is smooth instead of juddering. Some TVs go black for a second when it switches.").color(t.faint).size(13.0));
         let after = {
             let st = &self.s.settings;
             (st.player, st.user_agent.clone(), st.panel_timeout_s, st.up_down, st.sleep_min, st.audio_offset_ms, st.audio_decoder, st.audio_passthrough, st.match_frame_rate)
         };
+        if autoplay_changed {
+            self.dirty = true;
+        }
         if before != after {
             self.dirty = true;
             if before.4 != after.4 {
@@ -1173,7 +1226,7 @@ impl App {
         ui.label(RichText::new(format!("Lumen TV {}", crate::updater::version_name())).color(t.text));
         ui.label(RichText::new("Downloads the latest version from this project's GitHub releases.").color(t.faint).size(13.0));
         ui.add_space(6.0);
-        if ui.checkbox(&mut self.s.settings.check_updates_on_start, "Check when Lumen TV starts (once a day)").changed() {
+        if widgets::switch(ui, &mut self.s.settings.check_updates_on_start, "Check when Lumen TV starts (once a day)", &t).changed() {
             self.dirty = true;
         }
         ui.add_space(8.0);

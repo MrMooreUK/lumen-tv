@@ -20,6 +20,46 @@ pub enum Icon {
     History,
     List,
     Back,
+    StarOutline,
+    Stop,
+    Trash,
+    Restart,
+    Close,
+    Refresh,
+    Check,
+}
+
+/// Size of the icon drawn before a button's label, and the gap after it.
+pub const BUTTON_ICON: f32 = 14.0;
+pub const BUTTON_ICON_GAP: f32 = 6.0;
+
+/// The icon for a button, picked from its words so the same action looks the same everywhere.
+pub fn button_icon(label: &str) -> Option<Icon> {
+    let w = label.trim().to_ascii_lowercase();
+    let starts = |p: &str| w.starts_with(p);
+    Some(if starts("watch later") || w.contains("watch later") {
+        Icon::History
+    } else if starts("watch") || starts("play") || starts("resume") {
+        Icon::Play
+    } else if w == "favorited" {
+        Icon::Star
+    } else if starts("favorite") || starts("add to favorites") {
+        Icon::StarOutline
+    } else if (starts("stop") || starts("cancel")) && w.contains("record") || w == "stop" {
+        Icon::Stop
+    } else if starts("record") {
+        Icon::Record
+    } else if starts("delete") || starts("remove") {
+        Icon::Trash
+    } else if starts("from start") || starts("watch from start") {
+        Icon::Restart
+    } else if w == "cancel" {
+        Icon::Close
+    } else if starts("try again") || starts("check again") || starts("check for updates") || starts("test connection") || starts("update all") || starts("refresh") {
+        Icon::Refresh
+    } else {
+        return None;
+    })
 }
 
 /// Four-corner gradient rectangle.
@@ -132,25 +172,82 @@ fn mix_hue(a: Color32, b: Color32) -> Color32 {
 
 /// Position rail for a list the remote scrolls. The stock bar only appears under a pointer,
 /// which a TV never has, so a long list looked endless.
+/// Width kept clear on the right of a scrolling list for its rail (`scroll_rail`), so rows,
+/// highlights and numbers never run underneath it.
+pub const RAIL_GUTTER: f32 = 14.0;
+
+/// Call first inside a scrolling list's contents: narrows them to leave the rail's gutter.
+pub fn rail_gutter(ui: &mut egui::Ui) {
+    ui.set_max_width((ui.available_width() - RAIL_GUTTER).max(1.0));
+}
+
+/// Where toasts were drawn last frame (they are drawn after the screens).
+pub fn toast_spots(ctx: &egui::Context) -> Vec<Rect> {
+    ctx.data(|d| d.get_temp::<Vec<Rect>>(egui::Id::unique("toast-spots"))).unwrap_or_default()
+}
+
+pub fn set_toast_spots(ctx: &egui::Context, spots: Vec<Rect>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toast-spots"), spots));
+}
+
 pub fn scroll_rail(p: &Painter, view: Rect, content_h: f32, offset_y: f32, t: &Ui, place: Option<&str>) {
     let view_h = view.height();
     if content_h <= view_h + 8.0 {
         return;
     }
-    let track = Rect::from_min_max(pos2(view.right() - 8.0, view.top() + 4.0), pos2(view.right() - 3.0, view.bottom() - 4.0));
-    p.rect_filled(track, CornerRadius::same(2), alpha(Color32::WHITE, 40));
+    let track = Rect::from_min_max(pos2(view.right() - if t.aurora { 6.0 } else { 8.0 }, view.top() + 4.0), pos2(view.right() - 3.0, view.bottom() - 4.0));
+    if !t.aurora {
+        p.rect_filled(track, CornerRadius::same(2), alpha(Color32::WHITE, 40));
+    }
     let span = (content_h - view_h).max(1.0);
-    let thumb_h = (track.height() * (view_h / content_h)).clamp(24.0, track.height());
+    let thumb_h = (track.height() * (view_h / content_h)).max(24.0).min(track.height());
     let travel = (track.height() - thumb_h).max(0.0);
     let y = track.top() + (offset_y.clamp(0.0, span) / span) * travel;
-    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), thumb_h)), CornerRadius::same(2), t.p.accent_light);
+    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), thumb_h)), CornerRadius::same(2), if t.aurora { alpha(Color32::WHITE, 125) } else { t.p.accent_light });
     if let Some(place) = place {
         // In the header strip above the list, right-aligned, so it never covers the first row.
         let g = p.layout_no_wrap(place.to_string(), t.font(12.5), t.p.accent_light);
-        let r = Rect::from_min_size(pos2(view.right() - g.size().x - 16.0, view.top() - g.size().y - 6.0), g.size());
-        p.rect_filled(r.expand2(vec2(4.0, 2.0)), CornerRadius::same(4), alpha(t.base, 220));
+        let mut r = Rect::from_min_size(pos2(view.right() - g.size().x - 16.0, view.top() - g.size().y - 6.0), g.size());
+        // A toast in the header strip would hide it: sit just left of the toast instead.
+        for toast in toast_spots(p.ctx()) {
+            if toast.intersects(r.expand(4.0)) {
+                r = r.translate(vec2(toast.left() - 12.0 - r.right(), 0.0));
+            }
+        }
+        if !t.aurora {
+            p.rect_filled(r.expand2(vec2(4.0, 2.0)), CornerRadius::same(4), alpha(t.base, 220));
+        }
         p.galley(r.min, g, t.p.accent_light);
     }
+}
+
+/// An on/off switch (replaces egui's checkbox, whose box vanished in this theme). The knob
+/// slides across as it changes; OK on the remote or a click flips it. `label` may be empty.
+pub fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str, t: &Ui) -> egui::Response {
+    let track = vec2(46.0, 26.0);
+    let g = (!label.is_empty()).then(|| ui.painter().layout_no_wrap(label.to_string(), t.font(15.0), t.text));
+    let w = track.x + g.as_ref().map_or(0.0, |g| 12.0 + g.size().x);
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, crate::theme::CONTROL_H.min(36.0)), egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
+    let tr = Rect::from_min_size(pos2(rect.left(), rect.center().y - track.y / 2.0), track);
+    let p = ui.painter();
+    p.rect_filled(tr, CornerRadius::same(13), crate::theme::mix(alpha(Color32::WHITE, 38), if t.aurora { Color32::from_rgb(48, 209, 88) } else { t.p.accent }, k));
+    if k < 0.5 {
+        p.rect_stroke(tr, CornerRadius::same(13), Stroke::new(1.0, t.line), StrokeKind::Inside);
+    }
+    let knob = pos2(tr.left() + 13.0 + k * (track.x - 26.0), tr.center().y);
+    p.circle_filled(knob + vec2(0.0, 1.0), 10.0, alpha(Color32::BLACK, 60));
+    p.circle_filled(knob, 10.0, Color32::WHITE);
+    if let Some(g) = g {
+        p.galley(pos2(tr.right() + 12.0, rect.center().y - g.size().y / 2.0), g, t.text);
+    }
+    let checked = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, label));
+    resp
 }
 
 pub fn progress(p: &Painter, r: Rect, frac: f32, ui: &Ui) {
@@ -260,6 +357,55 @@ pub fn icon(p: &Painter, c: Pos2, s: f32, which: Icon, col: Color32) {
                 p.line_segment([pos2(c.x - h, y), pos2(c.x + h, y)], st);
             }
         }
+        Icon::StarOutline => {
+            let mut pts = vec![];
+            for k in 0..10 {
+                let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
+                let rr = if k % 2 == 0 { h } else { h * 0.45 };
+                pts.push(c + vec2(a.cos(), a.sin()) * rr);
+            }
+            p.add(Shape::closed_line(pts, st));
+        }
+        Icon::Stop => {
+            p.rect_filled(Rect::from_center_size(c, vec2(s * 0.62, s * 0.62)), CornerRadius::same(2), col);
+        }
+        Icon::Trash => {
+            let body = Rect::from_min_max(pos2(c.x - s * 0.3, c.y - s * 0.22), pos2(c.x + s * 0.3, c.y + s * 0.46));
+            p.rect_stroke(body, CornerRadius { nw: 0, ne: 0, sw: 2, se: 2 }, st, StrokeKind::Middle);
+            p.line_segment([pos2(c.x - s * 0.44, c.y - s * 0.3), pos2(c.x + s * 0.44, c.y - s * 0.3)], st);
+            p.line_segment([pos2(c.x - s * 0.13, c.y - s * 0.44), pos2(c.x + s * 0.13, c.y - s * 0.44)], st);
+            for dx in [-0.1f32, 0.1] {
+                p.line_segment([pos2(c.x + s * dx, c.y - s * 0.08), pos2(c.x + s * dx, c.y + s * 0.32)], st);
+            }
+        }
+        Icon::Restart => {
+            // Skip back to the start: a bar and a left-pointing triangle.
+            p.rect_filled(Rect::from_center_size(pos2(c.x - s * 0.34, c.y), vec2(s * 0.12, s * 0.66)), CornerRadius::same(1), col);
+            let tri = vec![pos2(c.x - s * 0.22, c.y), pos2(c.x + s * 0.36, c.y - s * 0.34), pos2(c.x + s * 0.36, c.y + s * 0.34)];
+            p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+        }
+        Icon::Close => {
+            let k = s * 0.32;
+            p.line_segment([c + vec2(-k, -k), c + vec2(k, k)], Stroke::new(2.0, col));
+            p.line_segment([c + vec2(-k, k), c + vec2(k, -k)], Stroke::new(2.0, col));
+        }
+        Icon::Refresh => {
+            // A circular arrow, open at the top right.
+            let r = s * 0.38;
+            let pts: Vec<Pos2> = (0..=20).map(|k| {
+                let a = (-50.0f32 + 290.0 * k as f32 / 20.0).to_radians();
+                c + vec2(a.cos(), a.sin()) * r
+            }).collect();
+            let end = *pts.last().unwrap();
+            p.add(Shape::line(pts, st));
+            let tri = vec![end + vec2(-s * 0.2, -s * 0.02), end + vec2(s * 0.12, -s * 0.16), end + vec2(s * 0.06, s * 0.2)];
+            p.add(Shape::convex_polygon(tri, col, Stroke::NONE));
+        }
+        Icon::Check => {
+            let st = Stroke::new(2.2, col);
+            p.line_segment([c + vec2(-s * 0.36, 0.0), c + vec2(-s * 0.1, s * 0.28)], st);
+            p.line_segment([c + vec2(-s * 0.1, s * 0.28), c + vec2(s * 0.4, -s * 0.3)], st);
+        }
         Icon::Back => {
             p.line_segment([c + vec2(s * 0.15, -s * 0.35), c + vec2(-s * 0.2, 0.0)], Stroke::new(2.2, col));
             p.line_segment([c + vec2(-s * 0.2, 0.0), c + vec2(s * 0.15, s * 0.35)], Stroke::new(2.2, col));
@@ -303,10 +449,10 @@ impl FocusRing {
             self.cur = None;
             return;
         };
-        let k = 1.0 - (-dt * 26.0).exp();
+        let k = 1.0 - (-dt * if t.aurora { 32.0 } else { 26.0 }).exp();
         let (rect, radius) = match self.cur {
             // Far jumps (another screen or panel) appear in place instead of flying across.
-            Some((c, cr)) if (c.center() - tg.rect.center()).length() < 700.0 && dt > 0.0 => {
+            Some((c, cr)) if (c.center() - tg.rect.center()).length() < (if t.aurora { 245.0 } else { 700.0 }) && dt > 0.0 => {
                 let lerp = |a: f32, b: f32| a + (b - a) * k;
                 let r = Rect::from_min_max(egui::pos2(lerp(c.min.x, tg.rect.min.x), lerp(c.min.y, tg.rect.min.y)), egui::pos2(lerp(c.max.x, tg.rect.max.x), lerp(c.max.y, tg.rect.max.y)));
                 (r, lerp(cr, tg.radius))
@@ -324,6 +470,13 @@ impl FocusRing {
             self.clip = Some(tg.clip);
         }
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, ring_id())).with_clip_rect(clip.expand(6.0));
+        if t.aurora {
+            let r = rect.expand(2.0);
+            let rad = (radius + 2.0) as u8;
+            p.rect_stroke(r, rad, Stroke::new(4.0, alpha(t.p.accent_light, 44)), StrokeKind::Outside);
+            p.rect_stroke(r, rad, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+            return;
+        }
         let r = rect.expand(3.0);
         p.rect_stroke(r, CornerRadius::same((radius + 3.0).min(255.0) as u8), Stroke::new(2.5, t.p.accent_light), egui::StrokeKind::Outside);
     }
@@ -360,6 +513,14 @@ pub fn row_mark(ui: &mut egui::Ui, h: f32, mark: Mark, t: &Ui) -> (egui::Respons
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::CLICK);
     let p = ui.painter();
     let rad = CornerRadius::same(crate::theme::RADIUS_ROW);
+    if t.aurora {
+        let k = ui.ctx().animate_bool_with_time(resp.id.with("highlight"), mark == Mark::Focused, 0.14);
+        let rest = if mark == Mark::Selected { t.sel } else if resp.hovered() { t.hover } else { Color32::TRANSPARENT };
+        if rest != Color32::TRANSPARENT || k > 0.0 {
+            p.rect_filled(r, rad, crate::theme::mix(rest, t.sel_strong, k));
+        }
+        return (resp, r);
+    }
     let bar = Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(3.0, (h - 16.0).max(8.0)));
     match mark {
         Mark::Focused => {
@@ -380,6 +541,10 @@ pub fn row_mark(ui: &mut egui::Ui, h: f32, mark: Mark, t: &Ui) -> (egui::Respons
 
 /// Shared panel for a toast, a playback error, and the sound-sync card.
 pub fn status_card(p: &Painter, r: Rect, t: &Ui) {
+    if t.aurora {
+        p.rect_filled(r, 18, alpha(t.base, 241));
+        return crate::aurora::glass(p, r, 18);
+    }
     let rad = CornerRadius::same(crate::theme::RADIUS_CARD);
     p.rect_filled(r, rad, alpha(t.panel, 235));
     p.rect_stroke(r, rad, Stroke::new(1.0, t.line), StrokeKind::Inside);
@@ -461,4 +626,37 @@ pub fn move_arrows(p: &Painter, c: Pos2, col: Color32) {
     let tri = |tip: Pos2, dy: f32| vec![tip, pos2(tip.x - 5.0, tip.y + dy), pos2(tip.x + 5.0, tip.y + dy)];
     p.add(egui::Shape::convex_polygon(tri(pos2(c.x, c.y - 9.0), 6.0), col, Stroke::NONE));
     p.add(egui::Shape::convex_polygon(tri(pos2(c.x, c.y + 9.0), -6.0), col, Stroke::NONE));
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn aurora_focus_tracks_rows_at_different_frame_rates_and_snaps_across_panels() {
+        let t = Ui::new(crate::theme::AURORA, 1);
+        for hz in [30, 60, 120] {
+            let ctx = egui::Context::default();
+            let mut ring = FocusRing::default();
+            let mut step = |frame: i32, x: f32, y: f32| {
+                let input = egui::RawInput { time: Some(frame as f64 / hz as f64), ..Default::default() };
+                ctx.run_ui(input, |ui| {
+                    focus_ring(ui.painter(), Rect::from_min_size(pos2(x, y), vec2(180.0, 60.0)), 10.0, &t);
+                    ring.paint(&ctx, &t);
+                }).drop_without_applying_deltas();
+                ring.cur.unwrap().0.min
+            };
+            let mut prev = step(0, 42.0, 80.0);
+            for frame in 1..=hz / 5 {
+                let next = step(frame, 42.0, 143.0);
+                assert!(next.y >= prev.y && next.y <= 143.0);
+                if frame == 1 {
+                    assert!(next.y > 80.0 && next.y < 143.0);
+                }
+                prev = next;
+            }
+            assert_eq!(prev.y, 143.0);
+            assert_eq!(step(hz / 5 + 1, 500.0, 300.0), pos2(500.0, 300.0));
+        }
+    }
 }

@@ -78,7 +78,7 @@ import java.util.concurrent.TimeUnit;
  * <p>Rust drives it over JNI (src/video.rs) from its GL thread; every engine call is handed to the
  * main thread, and {@link #status()} reads values the main thread keeps up to date.
  */
-public final class VideoPlayer implements Player.Listener, Application.ActivityLifecycleCallbacks, SurfaceTexture.OnFrameAvailableListener {
+public final class VideoPlayer implements Player.Listener, Application.ActivityLifecycleCallbacks {
 
     // States shared with src/video.rs.
     static final int IDLE = 0, LOADING = 1, PLAYING = 2, PAUSED = 3, ENDED = 4, ERROR = 5, STOPPED_IN_BACKGROUND = 6;
@@ -94,6 +94,11 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     // While it is deep, play a touch faster so the delay does not grow. HLS and DASH do this themselves.
     static final float PACE_SLOW = 0.96f, PACE_FAST = 1.03f;
     static final long PACE_EVERY_MS = 2_000, PACE_AFTER_MS = 3_000;
+    /** How long a stream with a picture format may go without showing a picture. */
+    static final long NO_PICTURE_MS = 6_000;
+    // A live channel whose picture has not moved for this long is reconnected. A trickle of
+    // data (keep-alive or null packets) keeps the socket's read timeout from ever firing.
+    static final long STALL_RECONNECT_MS = 12_000;
     // Opening guess for a television on ethernet: high enough that the first picture is the top
     // rendition the screen can show. The meter then replaces it with the measured speed of the link.
     static final long INITIAL_BITRATE = 25_000_000L;
@@ -146,8 +151,11 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private final SurfaceTexture texture;
     private final Surface surface;
     private final float[] matrix = new float[16];
-    /** Frames the decoder has queued on the texture since the last latch. Each needs its own latch. */
-    private final java.util.concurrent.atomic.AtomicInteger framesQueued = new java.util.concurrent.atomic.AtomicInteger();
+    // The GL thread owns the texture timestamp and matrix. The player thread signals when
+    // the current decoder has output its first frame, including after a reconnect.
+    private long frameTimestampNs;
+    private volatile boolean firstFrameRendered;
+    private volatile boolean frameLatched;
     private ExoPlayer exo;
     private DefaultTrackSelector selector;
     private volatile String audioJoined = "";
@@ -163,20 +171,29 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private volatile float volume = 1f;
     /** This pane's sound sync, in microseconds. Positive releases the picture earlier so the sound is later. */
     private volatile long offsetUs;
+    /** Current playback speed, for diagnostics. */
+    volatile float speedNow = 1f;
+    /** Reopened with access-unit detection because no picture came without it (main thread). */
+    private boolean detectAccessUnits;
+    private boolean lastAsHls;
     /** Set once Rust has chosen this pane's offset, so start() does not replace it with the default. */
     private volatile boolean offsetSet;
     private String url, userAgent;
     private long startMs, openedAt, lastPaceMs;
+    /** When the picture last moved (a new frame reached the screen), and the frame count then. */
+    private long lastProgressMs, lastFramesSeen, lastPosSeen;
     private boolean triedHls;
     private volatile int state = IDLE;
     private volatile int what, extra, width, height;
     private volatile boolean buffering;
     private volatile long pos, dur;
     // ---- stream info (Hold OK → Stream info) ----
-    /** Bytes received from the network by this pane, and frames handed to the screen. */
+    /** Bytes received and distinct frames acquired by the GL renderer. */
     private final java.util.concurrent.atomic.AtomicLong netBytes = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong framesShown = new java.util.concurrent.atomic.AtomicLong();
     private long infoAt, infoBytes, infoFrames;
+    private DecoderCounters infoDecoder;
+    private int infoDecoderOutput, infoDecoderDrops;
     private volatile long bitrateBps, fpsMilli;
     private volatile String videoDecoder = "", audioDecoderName = "";
     private volatile String infoJoined = "";
@@ -234,7 +251,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             modeActivity = this.activity;
         }
         texture = new SurfaceTexture(textureName);
-        texture.setOnFrameAvailableListener(this);
+        frameTimestampNs = texture.getTimestamp();
         surface = new Surface(texture);
         android.opengl.Matrix.setIdentityM(matrix, 0);
         if (this.context instanceof Application) {
@@ -246,6 +263,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     /** Start a stream at `startMs` (0 from the beginning). Returns at once; the engine connects in the background. */
     public void open(final String url, final String userAgent, final long startMs) {
+        firstFrameRendered = false;
+        frameLatched = false;
         state = LOADING;
         buffering = true;
         what = extra = width = height = 0;
@@ -257,6 +276,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 VideoPlayer.this.userAgent = userAgent;
                 VideoPlayer.this.startMs = Math.max(0, startMs);
                 triedHls = false;
+                detectAccessUnits = false;
                 retries = 0;
                 main.removeCallbacks(reconnect);
                 start(false);
@@ -525,35 +545,24 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     /** {state, error code, http status, video width, video height, buffering, position ms, duration ms}. */
     public int[] status() {
-        return new int[] {state, what, extra, width, height, buffering ? 1 : 0, (int) Math.min(pos, Integer.MAX_VALUE), (int) Math.min(dur, Integer.MAX_VALUE), retries};
+        return new int[] {state, what, extra, width, height, buffering ? 1 : 0, (int) Math.min(pos, Integer.MAX_VALUE), (int) Math.min(dur, Integer.MAX_VALUE), retries, firstFrameRendered && frameLatched ? 1 : 0};
     }
 
     /**
      * Latch the newest frame into the texture (call on the GL thread) and return its UV matrix.
-     * Each updateTexImage takes only the next queued frame, so take every frame that arrived
-     * since the last call: a frame left behind holds a slot in the texture's small queue, and
-     * once the queue is full the decoder waits, its frames come out late and the player drops
-     * them (seen as a low frame rate with most frames dropped, and as stutter).
+     * SurfaceTexture picks the most recent image itself. Poll on every render so a delayed
+     * listener callback cannot leave the decoder waiting on the texture's buffer queue.
      */
     public float[] frame() {
-        int n = framesQueued.getAndSet(0);
-        if (n > 0) {
-            try {
-                for (int i = 0; i < n; i++) {
-                    texture.updateTexImage();
-                }
-                texture.getTransformMatrix(matrix);
-            } catch (RuntimeException ignored) {
-                // No new picture since the last latch. The previous one stays on screen.
-            }
+        texture.updateTexImage();
+        long timestampNs = texture.getTimestamp();
+        if (timestampNs != frameTimestampNs) {
+            frameTimestampNs = timestampNs;
+            texture.getTransformMatrix(matrix);
+            frameLatched = true;
+            framesShown.incrementAndGet();
         }
-        return matrix;
-    }
-
-    @Override
-    public void onFrameAvailable(SurfaceTexture surfaceTexture) {
-        framesShown.incrementAndGet();
-        framesQueued.incrementAndGet();
+        return firstFrameRendered && frameLatched ? matrix : null;
     }
 
     /** The GL texture is going away (new GL context): free everything. */
@@ -578,9 +587,14 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     private void start(boolean asHls) {
         releasePlayer();
+        lastAsHls = asHls;
+        speedNow = 1f;
         state = LOADING;
         buffering = true;
         openedAt = SystemClock.elapsedRealtime();
+        lastProgressMs = openedAt;
+        lastFramesSeen = framesShown.get();
+        lastPosSeen = 0;
         lastPaceMs = 0;
         lastPtsUs = Long.MIN_VALUE;
         ptsGapCount = 0;
@@ -596,8 +610,13 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         // Live MPEG-TS from IPTV panels often starts mid-picture and marks keyframes loosely.
         // One programme per channel, and a longer search for the clock, so timestamps do not jump.
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
+                // Pictures are split where the stream's access unit delimiters say (DVB requires
+                // them). Guessing the split from slice headers (FLAG_DETECT_ACCESS_UNITS) cut each
+                // multi-slice picture from Sky channels in two; the TV's decoder then fell to ~46
+                // pictures a second on 50 fps channels and four in five were dropped as late.
+                // A stream without delimiters shows no picture, and is reopened with guessing on.
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
-                        | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                        | (detectAccessUnits ? DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS : 0)
                         | DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
                 .setTsExtractorMode(film ? TsExtractor.MODE_MULTI_PMT : TsExtractor.MODE_SINGLE_PMT)
                 .setTsExtractorTimestampSearchBytes(TsExtractor.TS_PACKET_SIZE * 2500)
@@ -668,6 +687,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         videoDecoder = audioDecoderName = "";
         infoJoined = "";
         infoAt = 0;
+        infoDecoder = null;
         bitrateBps = fpsMilli = 0;
         MediaItem.Builder item = new MediaItem.Builder().setUri(url);
         String mime = asHls ? MimeTypes.APPLICATION_M3U8 : mimeFor(url);
@@ -821,6 +841,8 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     }
 
     private void releasePlayer() {
+        firstFrameRendered = false;
+        frameLatched = false;
         subtitleNow = "";
         textJoined = "";
         main.removeCallbacks(tick);
@@ -840,7 +862,11 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             if (exo != null) {
                 update();
                 pace();
-                main.postDelayed(this, 250);
+                noPictureFallback();
+                stallWatchdog();
+                if (exo != null) {
+                    main.postDelayed(this, 250);
+                }
             }
         }
     };
@@ -946,10 +972,12 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
     private void refreshInfo(ExoPlayer p) {
         long now = SystemClock.elapsedRealtime();
         long bytes = netBytes.get(), frames = framesShown.get();
+        DecoderCounters dc = p.getVideoDecoderCounters();
         if (infoAt == 0) {
             infoAt = now;
             infoBytes = bytes;
             infoFrames = frames;
+            rememberDecoderCounters(dc);
             return;
         }
         long dt = now - infoAt;
@@ -987,15 +1015,35 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
         line(b, "kbps", String.valueOf(bitrateBps / 1000));
         line(b, "buffer_ms", String.valueOf(Math.max(0, p.getTotalBufferedDuration())));
-        DecoderCounters dc = p.getVideoDecoderCounters();
         if (dc != null) {
             dc.ensureUpdated();
-            line(b, "dropped", String.valueOf(dc.droppedBufferCount));
-            line(b, "shown", String.valueOf(dc.renderedOutputBufferCount));
+            int outputCount = dc.renderedOutputBufferCount;
+            int dropCount = dc.droppedBufferCount;
+            if (dc == infoDecoder) {
+                long output = (long) outputCount - infoDecoderOutput;
+                long drops = (long) dropCount - infoDecoderDrops;
+                if (output >= 0 && drops >= 0) {
+                    line(b, "decoder_fps", String.valueOf(output * 1000.0 / dt));
+                    line(b, "dropped", String.valueOf(drops));
+                    line(b, "shown", String.valueOf(output));
+                }
+            }
+            infoDecoderOutput = outputCount;
+            infoDecoderDrops = dropCount;
         }
+        infoDecoder = dc;
         line(b, "vdec", videoDecoder);
         line(b, "adec", audioDecoderName);
         infoJoined = b.toString();
+    }
+
+    private void rememberDecoderCounters(DecoderCounters dc) {
+        infoDecoder = dc;
+        if (dc != null) {
+            dc.ensureUpdated();
+            infoDecoderOutput = dc.renderedOutputBufferCount;
+            infoDecoderDrops = dc.droppedBufferCount;
+        }
     }
 
     private static void line(StringBuilder b, String k, String v) {
@@ -1055,6 +1103,52 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
         }
     }
 
+    /**
+     * The stream has a picture format but no picture has been shown 6 s after opening: it may
+     * lack access unit delimiters, so open it again once with the split worked out from slices.
+     */
+    private void noPictureFallback() {
+        ExoPlayer p = exo;
+        if (p == null || detectAccessUnits || firstFrameRendered || state == ERROR || !p.getPlayWhenReady()) {
+            return;
+        }
+        if (SystemClock.elapsedRealtime() - openedAt < NO_PICTURE_MS || p.getVideoFormat() == null) {
+            return;
+        }
+        android.util.Log.i("LumenTV", "no picture yet: reopening with access unit detection");
+        detectAccessUnits = true;
+        start(lastAsHls);
+    }
+
+    /**
+     * A live channel that stops delivering pictures (the provider stalls but keeps the connection
+     * open) would otherwise sit on a frozen frame indefinitely: reconnect it instead.
+     */
+    private void stallWatchdog() {
+        ExoPlayer p = exo;
+        long now = SystemClock.elapsedRealtime();
+        long frames = framesShown.get();
+        // Progress is a new frame on screen or the playback clock moving on (the latter also
+        // covers a picture that is playing but not being drawn).
+        long position = p != null ? p.getCurrentPosition() : 0;
+        if (frames != lastFramesSeen || Math.abs(position - lastPosSeen) > 500) {
+            lastFramesSeen = frames;
+            lastPosSeen = position;
+            lastProgressMs = now;
+            return;
+        }
+        if (p == null || !firstFrameRendered || state == ERROR || !p.getPlayWhenReady() || p.getVideoFormat() == null) {
+            lastProgressMs = now;
+            return;
+        }
+        if (now - lastProgressMs < STALL_RECONNECT_MS) {
+            return;
+        }
+        lastProgressMs = now;
+        android.util.Log.i("LumenTV", "picture stalled for " + STALL_RECONNECT_MS + " ms: reconnecting");
+        retryLive();
+    }
+
     /** Refill a thin raw-live cushion by drifting the speed, instead of stopping to buffer. */
     private void pace() {
         ExoPlayer p = exo;
@@ -1082,6 +1176,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
             return;
         }
         lastPaceMs = now;
+        speedNow = want;
         p.setPlaybackParameters(new PlaybackParameters(want));
     }
 
@@ -1264,6 +1359,7 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     @Override
     public void onRenderedFirstFrame() {
+        firstFrameRendered = true;
         retries = 0;
         buffering = false;
         update();
@@ -1485,10 +1581,82 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
                 int bufferIndex, int bufferFlags, int sampleCount, long bufferPresentationTimeUs, boolean isDecodeOnlyBuffer, boolean isLastBuffer,
                 Format format) throws androidx.media3.exoplayer.ExoPlaybackException {
             owner.notePts(bufferPresentationTimeUs);
+            if (DIAG) {
+                diagEarly(bufferPresentationTimeUs - (positionUs + owner.offsetUs), elapsedRealtimeUs, isDecodeOnlyBuffer);
+            }
             return super.processOutputBuffer(positionUs + owner.offsetUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount,
                     bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format);
         }
+
+        // ---- diagnostics (DIAG): how early each output buffer is against the clock, and what happens to it
+        private long dN, dSum, dMin = Long.MAX_VALUE, dMax = Long.MIN_VALUE, dDecodeOnly, dRendered, dDropped, dSkipped, dAheadSumNs, dLastLog, dCalls;
+        private long dLastBuf = -1;
+
+        private void diagEarly(long earlyUs, long elapsedRealtimeUs, boolean decodeOnly) {
+            dCalls++;
+            dN++;
+            dSum += earlyUs;
+            dMin = Math.min(dMin, earlyUs);
+            dMax = Math.max(dMax, earlyUs);
+            if (decodeOnly) {
+                dDecodeOnly++;
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (dLastLog == 0) {
+                dLastLog = now;
+            }
+            if (now - dLastLog >= 1000) {
+                android.util.Log.i("LumenDiag", String.format(java.util.Locale.US,
+                        "in=%d speed=%.3f calls=%d bufs=%d early_ms avg=%.1f min=%.1f max=%.1f decodeOnly=%d rendered=%d dropped=%d skipped=%d releaseAhead_ms=%.1f",
+                        dIn, owner.speedNow, dCalls, dN, dN > 0 ? dSum / 1000.0 / dN : 0, dMin / 1000.0, dMax / 1000.0, dDecodeOnly, dRendered, dDropped, dSkipped,
+                        dRendered > 0 ? dAheadSumNs / 1e6 / dRendered : 0));
+                dLastLog = now;
+                dIn = 0;
+                dN = dSum = dDecodeOnly = dRendered = dDropped = dSkipped = dAheadSumNs = dCalls = 0;
+                dMin = Long.MAX_VALUE;
+                dMax = Long.MIN_VALUE;
+            }
+        }
+
+        private long dIn;
+
+        @Override
+        protected void onQueueInputBuffer(androidx.media3.decoder.DecoderInputBuffer buffer) throws androidx.media3.exoplayer.ExoPlaybackException {
+            if (DIAG) {
+                dIn++;
+            }
+            super.onQueueInputBuffer(buffer);
+        }
+
+        @Override
+        protected void renderOutputBufferV21(MediaCodecAdapter codec, int index, long presentationTimeUs, long releaseTimeNs) {
+            if (DIAG) {
+                dRendered++;
+                dAheadSumNs += releaseTimeNs - System.nanoTime();
+            }
+            super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs);
+        }
+
+        @Override
+        protected void dropOutputBuffer(MediaCodecAdapter codec, int index, long presentationTimeUs) {
+            if (DIAG) {
+                dDropped++;
+            }
+            super.dropOutputBuffer(codec, index, presentationTimeUs);
+        }
+
+        @Override
+        protected void skipOutputBuffer(MediaCodecAdapter codec, int index, long presentationTimeUs) {
+            if (DIAG) {
+                dSkipped++;
+            }
+            super.skipOutputBuffer(codec, index, presentationTimeUs);
+        }
     }
+
+    /** Logs per-second video timing to logcat (tag LumenDiag). Development only. */
+    static final boolean DIAG = false;
+
 
     /** Hides encoded formats so the chip or FFmpeg decodes them instead of passing them through. */
     static final class PcmSink implements AudioSink {

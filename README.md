@@ -4,6 +4,8 @@ IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes 
 
 Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Video plays in the app's own full-screen player. It runs Media3 ExoPlayer on the TV's hardware decoders, with channel zapping, an info banner, and pause and seek. Just Player, MX Player, or VLC can be chosen instead in Settings → Player. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
 
+Aurora is the default theme on new installs. Open **Settings → Appearance → Theme** to choose a different theme. The app saves your selection automatically.
+
 `cargo run` opens a 960×540 preview window of the same screens for build checks. Video plays on the TV.
 
 ## Build the TV app
@@ -19,6 +21,19 @@ android/build-apk.sh
 ```
 
 The keystore is created at `~/.android/lumen-tv.keystore` the first time and then reused. An update installs over the existing app only when it is signed with that same key, and only when `android:versionCode` in `android/AndroidManifest.xml` is higher.
+
+## Check playback on Android TV
+
+Generate three synthetic 720p HLS channels (25, 50 and 60 fps) using FFmpeg. On a computer on the same network as the TV, replace `192.168.1.20` with that computer's LAN address.
+
+```sh
+python3 android/playback-fixtures.py /tmp/lumen-playback http://192.168.1.20:8080
+python3 -m http.server 8080 --directory /tmp/lumen-playback
+```
+
+Add `http://192.168.1.20:8080/playback.m3u` in Settings → Playlists. On each fixture channel, check that the first OK press starts the preview, a second OK opens full screen without reconnecting, and Back returns to the running preview. Browse to a different row and back to the preview, then switch channels. Leave the 50 and 60 fps channels running for at least two minutes and repeat the check on the provider channel that previously stalled.
+
+With the video full screen, use Hold OK → Stream info → Detailed. Compare the decoded and acquired frame rates. A TV running at a lower refresh rate than the stream may acquire fewer frames. To exercise buffering, stop the fixture server until the buffer runs down, then restart it. Check automatic live reconnect separately with the provider stream. Use the `Buffering`, `Decoder dropping frames`, or `Picture stalled` status to see where playback is waiting.
 
 ## Updates
 

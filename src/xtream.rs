@@ -1,9 +1,9 @@
-//! Episode names and descriptions from an Xtream Codes provider.
-//! The M3U line is often only `Show S01E02`. The player API has the real title and plot.
+//! Film and series metadata from an Xtream Codes provider.
 
 use crate::model::{self, episode_label};
 use crate::store::{PlaylistSource, SourceKind};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Read;
 use std::time::Duration;
 
@@ -12,6 +12,9 @@ pub struct Creds {
     pub base: String,
     pub user: String,
     pub pass: String,
+    /// The server the streams come from, tried when `base` doesn't answer as an Xtream server
+    /// (some providers hand out a playlist address whose API is a blank web server).
+    pub fallback: Option<Box<Creds>>,
 }
 
 #[derive(Clone, Debug)]
@@ -19,6 +22,20 @@ pub struct SeriesHit {
     pub id: String,
     pub norm: String,
     pub base: String,
+    pub rating: String,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct VodDetail {
+    pub rating: String,
+    pub plot: String,
+    pub cast: String,
+    pub director: String,
+    pub genre: String,
+    pub year: String,
+    pub runtime_s: u32,
+    pub youtube_trailer: String,
+    pub tmdb_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -53,16 +70,29 @@ pub struct LoadOut {
 
 /// Login for an Xtream playlist, or for an M3U link that is really an Xtream server.
 pub fn creds(pl: &PlaylistSource, sample_url: &str) -> Option<Creds> {
+    let mut c = playlist_creds(pl, sample_url)?;
+    if let Some(stream) = creds_from_stream_url(sample_url) {
+        if api_base(&stream.base) != api_base(&c.base) {
+            c.fallback = Some(Box::new(stream));
+        }
+    }
+    Some(c)
+}
+
+fn playlist_creds(pl: &PlaylistSource, sample_url: &str) -> Option<Creds> {
     match pl.kind {
         SourceKind::Xtream => {
             let base = api_base(&pl.location);
             if base.is_empty() || pl.username.is_empty() {
                 None
             } else {
-                Some(Creds { base, user: pl.username.clone(), pass: pl.password.clone() })
+                Some(Creds { base, user: pl.username.clone(), pass: pl.password.clone(), fallback: None })
             }
         }
-        SourceKind::M3u => creds_from_url(&pl.location).or_else(|| creds_from_series_url(sample_url)),
+        // A short link to the playlist: the server it redirected to has the API.
+        SourceKind::M3u => creds_from_url(&pl.location)
+            .or_else(|| crate::loader::resolved_location(pl.id).and_then(|u| creds_from_url(&u)))
+            .or_else(|| creds_from_stream_url(sample_url)),
         SourceKind::Stalker => None,
     }
 }
@@ -77,6 +107,61 @@ pub fn stream_id(url: &str) -> Option<String> {
     } else {
         Some(stem.to_string())
     }
+}
+
+pub fn load_vod(creds: &Creds, ua: &str, id: &str) -> Option<VodDetail> {
+    let v = get_api(creds, ua, "get_vod_info", &[("vod_id", id)], false).ok()?;
+    vod_detail_from(&v)
+}
+
+pub fn load_vod_ratings(creds: &Creds, ua: &str) -> HashMap<String, String> {
+    get_api(creds, ua, "get_vod_streams", &[], false).map(|v| vod_ratings_from(&v)).unwrap_or_default()
+}
+
+pub fn load_series_catalog(creds: &Creds, ua: &str) -> Vec<SeriesHit> {
+    get_api(creds, ua, "get_series", &[], false).map(|v| hits_from(&v)).unwrap_or_default()
+}
+
+fn vod_ratings_from(v: &Value) -> HashMap<String, String> {
+    rows_of(v).into_iter().filter_map(|row| {
+        let id = text(row.get("stream_id"))?;
+        let rating = rating_from(row.as_object()?)?;
+        Some((id, rating))
+    }).collect()
+}
+
+fn vod_detail_from(v: &Value) -> Option<VodDetail> {
+    let info = v.get("info")?.as_object()?;
+    let display = |key| text(info.get(key)).map(|s| {
+        // Free-form metadata can contain stream links. Keep them out of the detail panel.
+        s.split_whitespace().filter(|word| !word.contains("://")).collect::<Vec<_>>().join(" ")
+    }).filter(|s| !s.is_empty());
+    let year = ["releasedate", "release_date", "year"].into_iter().find_map(|k| {
+        let date = text(info.get(k))?;
+        let year = date.get(..4)?;
+        (year.bytes().all(|b| b.is_ascii_digit()) && year != "0000").then(|| year.to_string())
+    });
+    Some(VodDetail {
+        rating: rating_from(info).unwrap_or_default(),
+        plot: display("plot").or_else(|| display("description")).unwrap_or_default(),
+        cast: display("cast").or_else(|| display("actors")).unwrap_or_default(),
+        director: display("director").unwrap_or_default(),
+        genre: display("genre").unwrap_or_default(),
+        year: year.unwrap_or_default(),
+        runtime_s: runtime_of(info),
+        youtube_trailer: text(info.get("youtube_trailer")).unwrap_or_default(),
+        tmdb_id: text(info.get("tmdb_id")).unwrap_or_default(),
+    })
+}
+
+fn rating_from(info: &serde_json::Map<String, Value>) -> Option<String> {
+    let score = |key, max| {
+        let raw = text(info.get(key))?;
+        let n = raw.parse::<f64>().ok()?;
+        (n > 0.0 && n <= max).then_some(n)
+    };
+    let n = score("rating", 10.0).or_else(|| score("rating_5based", 5.0).map(|n| n * 2.0))?;
+    Some(n.to_string())
 }
 
 pub fn load_series(creds: &Creds, ua: &str, show: &str, group: &str, catalog: Option<Vec<SeriesHit>>) -> LoadOut {
@@ -130,7 +215,7 @@ fn category_id(creds: &Creds, ua: &str, group: &str) -> Option<String> {
     if g.len() < 3 {
         return None;
     }
-    let v = get_api(creds, ua, "get_series_categories", &[]).ok()?;
+    let v = get_api(creds, ua, "get_series_categories", &[], true).ok()?;
     let mut exact = None;
     let mut loose = None;
     for row in rows_of(&v) {
@@ -153,13 +238,13 @@ fn fetch_catalog(creds: &Creds, ua: &str, category: Option<&str>) -> Result<Vec<
         Some(id) => vec![("category_id", id)],
         None => vec![],
     };
-    let v = get_api(creds, ua, "get_series", &extra)?;
+    let v = get_api(creds, ua, "get_series", &extra, true)?;
     let hits = hits_from(&v);
     if hits.is_empty() { Err("The provider returned no series.".into()) } else { Ok(hits) }
 }
 
 fn fetch_detail(creds: &Creds, ua: &str, series_id: &str) -> Result<SeriesDetail, String> {
-    let v = get_api(creds, ua, "get_series_info", &[("series_id", series_id)])?;
+    let v = get_api(creds, ua, "get_series_info", &[("series_id", series_id)], true)?;
     detail_from(&v)
 }
 
@@ -245,7 +330,7 @@ fn hit_from(map: &serde_json::Map<String, Value>) -> Option<SeriesHit> {
     }
     let name = text(map.get("name")).or_else(|| text(map.get("title")))?;
     let id = text(map.get("series_id")).or_else(|| text(map.get("id")))?;
-    Some(SeriesHit { id, norm: model::norm(&name), base: base_name(&name) })
+    Some(SeriesHit { id, norm: model::norm(&name), base: base_name(&name), rating: rating_from(map).unwrap_or_default() })
 }
 
 fn rows_of(v: &Value) -> Vec<&Value> {
@@ -410,24 +495,34 @@ fn creds_from_url(url: &str) -> Option<Creds> {
             pass = Some(v);
         }
     }
-    Some(Creds { base, user: user?, pass: pass.unwrap_or_default() })
+    Some(Creds { base, user: user?, pass: pass.unwrap_or_default(), fallback: None })
 }
 
-fn creds_from_series_url(url: &str) -> Option<Creds> {
+fn creds_from_stream_url(url: &str) -> Option<Creds> {
     let path = url.split('?').next().unwrap_or(url);
     let parts: Vec<&str> = path.split('/').collect();
-    let i = parts.iter().position(|p| p.eq_ignore_ascii_case("series"))?;
-    if parts.len() < i + 4 {
+    let i = parts.iter().position(|p| p.eq_ignore_ascii_case("series") || p.eq_ignore_ascii_case("movie"))?;
+    if parts.len() < i + 4 || (parts[i].eq_ignore_ascii_case("movie") && (parts.len() != i + 4 || stream_id(path).is_none())) {
         return None;
     }
     let base = parts[..i].join("/");
     if !base.starts_with("http") {
         return None;
     }
-    Some(Creds { base, user: dec(parts[i + 1]), pass: dec(parts[i + 2]) })
+    Some(Creds { base, user: dec(parts[i + 1]), pass: dec(parts[i + 2]), fallback: None })
 }
 
-fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)]) -> Result<Value, String> {
+fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], follow_redirects: bool) -> Result<Value, String> {
+    match get_api_at(creds, ua, action, extra, follow_redirects) {
+        Err(e) => match &creds.fallback {
+            Some(alt) => get_api_at(alt, ua, action, extra, follow_redirects).map_err(|_| e),
+            None => Err(e),
+        },
+        ok => ok,
+    }
+}
+
+fn get_api_at(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], follow_redirects: bool) -> Result<Value, String> {
     let base = api_base(&creds.base);
     let mut url = format!("{base}/player_api.php?username={}&password={}&action={action}", enc(&creds.user), enc(&creds.pass));
     for (k, v) in extra {
@@ -437,14 +532,18 @@ fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)]) -> Res
         url.push_str(&enc(v));
     }
     let agent = if ua.is_empty() { "LumenTV/1.0" } else { ua };
-    let resp = ureq::get(&url)
+    let request = ureq::get(&url)
         .header("User-Agent", agent)
         .header("Accept", "application/json")
         .config()
-        .timeout_global(Some(Duration::from_secs(90)))
-        .build()
+        .timeout_global(Some(Duration::from_secs(90)));
+    let request = if follow_redirects { request } else { request.max_redirects(0) };
+    let resp = request.build()
         .call()
         .map_err(|e| short_err(&e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(format!("The provider returned HTTP {}.", resp.status().as_u16()));
+    }
     let mut body = resp.into_body();
     let bytes = body.with_config().limit(crate::loader::API_MAX).read_to_vec().map_err(|e| short_err(&e.to_string()))?;
     parse_json(&bytes)
@@ -530,6 +629,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vod_details_read_provider_text_and_ids() {
+        let v = serde_json::json!({
+            "info": {
+                "rating": "7.4", "rating_5based": 4.5, "plot": "A line.<br>Another line.",
+                "cast": "Pat Lee, Jo Bell", "director": "Kim Doe", "genre": "Drama",
+                "releasedate": "2021-08-12", "duration_secs": "5400",
+                "youtube_trailer": "example", "tmdb_id": 123
+            }
+        });
+        assert_eq!(vod_detail_from(&v).unwrap(), VodDetail {
+            rating: "7.4".into(), plot: "A line. Another line.".into(), cast: "Pat Lee, Jo Bell".into(),
+            director: "Kim Doe".into(), genre: "Drama".into(), year: "2021".into(),
+            runtime_s: 5400, youtube_trailer: "example".into(), tmdb_id: "123".into(),
+        });
+        let v = serde_json::json!({
+            "info": {
+                "description": "A film. http://provider/movie/u/p/12.mp4",
+                "actors": "Pat Lee", "releasedate": "", "release_date": "1999-03-02",
+                "year": 2000, "duration_secs": 3600, "rating": 8.2
+            }
+        });
+        let d = vod_detail_from(&v).unwrap();
+        assert_eq!((d.rating.as_str(), d.plot.as_str(), d.cast.as_str(), d.year.as_str(), d.runtime_s), ("8.2", "A film.", "Pat Lee", "1999", 3600));
+        assert_eq!(vod_detail_from(&serde_json::json!({"info": {"year": 2000}})).unwrap().year, "2000");
+        assert_eq!(vod_detail_from(&serde_json::json!({"info": {}})), Some(VodDetail::default()));
+        assert_eq!(vod_detail_from(&serde_json::json!({"info": []})), None);
+        assert_eq!(vod_detail_from(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn vod_and_series_ratings_accept_strings_numbers_and_fallbacks() {
+        let v = serde_json::json!({"data": [
+            {"stream_id": 1, "rating": "7.4", "rating_5based": 5},
+            {"stream_id": "2", "rating": 8.6},
+            {"stream_id": 3, "rating": "", "rating_5based": 3.5},
+            {"stream_id": 4, "rating": "0", "rating_5based": "4.25"},
+            {"stream_id": 5, "rating": 0, "rating_5based": "0"},
+            {"stream_id": 6},
+            {"stream_id": 7, "rating": 11, "rating_5based": 6},
+            {"rating": 9}
+        ]});
+        let ratings = vod_ratings_from(&v);
+        assert_eq!(ratings, HashMap::from([
+            ("1".into(), "7.4".into()), ("2".into(), "8.6".into()),
+            ("3".into(), "7".into()), ("4".into(), "8.5".into()),
+        ]));
+        for row in v["data"].as_array().unwrap() {
+            let detail = vod_detail_from(&serde_json::json!({"info": row})).unwrap();
+            let mut show = row.clone();
+            show["series_id"] = serde_json::json!(12);
+            show["name"] = serde_json::json!("North");
+            assert_eq!(hits_from(&show)[0].rating, detail.rating);
+        }
+        let d = vod_detail_from(&serde_json::json!({"info": {"rating": "0.00", "rating_5based": "3.75"}})).unwrap();
+        assert_eq!(d.rating, "7.5");
+    }
+
+    #[test]
     fn titles_and_plots_come_from_the_provider() {
         let catalog = hits_from(&serde_json::from_str(r#"[{"series_id":12,"name":"North (2019)"}]"#).unwrap());
         let hit = find_hit(&catalog, "North").unwrap();
@@ -585,8 +742,16 @@ mod tests {
         };
         let c = creds(&m3u, "").unwrap();
         assert_eq!((c.base.as_str(), c.user.as_str(), c.pass.as_str()), ("http://h:8080", "u", "p&x"));
+        assert!(c.fallback.is_none());
+        // Streams served from another host: that host is the fallback for API calls.
+        let c = creds(&m3u, "http://cdn.example:80/movie/u/p%26x/9.mp4").unwrap();
+        assert_eq!(c.base, "http://h:8080");
+        assert_eq!(c.fallback.as_ref().map(|f| f.base.as_str()), Some("http://cdn.example:80"));
+        assert!(creds(&m3u, "http://h:8080/movie/u/p/9.mp4").unwrap().fallback.is_none(), "same host: no fallback");
         assert_eq!(stream_id("http://h:8080/series/u/p/55.mkv"), Some("55".into()));
-        let from_ep = creds_from_series_url("http://h:8080/series/u/p/55.mkv").unwrap();
+        let from_ep = creds_from_stream_url("http://h:8080/series/u/p/55.mkv").unwrap();
         assert_eq!(from_ep.base, "http://h:8080");
+        let from_film = creds_from_stream_url("http://h:8080/base/movie/u/p%26x/78.mp4").unwrap();
+        assert_eq!((from_film.base.as_str(), from_film.pass.as_str()), ("http://h:8080/base", "p&x"));
     }
 }

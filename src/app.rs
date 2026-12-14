@@ -7,7 +7,7 @@ use crate::player::{self, RecHandle};
 use crate::store::{self, RecState, Recording, Reminder, Saved};
 use crate::theme::{self, alpha};
 use crate::widgets::{self, Icon};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, Rect, Sense};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -61,6 +61,7 @@ pub struct Toast {
 
 pub enum PinAction {
     Play(usize),
+    Preview(usize),
     Unlock,
 }
 
@@ -158,6 +159,12 @@ struct SeriesJob {
     rx: std::sync::mpsc::Receiver<crate::xtream::LoadOut>,
 }
 
+struct VodJob {
+    key: (u64, String),
+    generation: u64,
+    rx: std::sync::mpsc::Receiver<Option<crate::xtream::VodDetail>>,
+}
+
 /// One film or show found by Search.
 #[derive(Clone)]
 pub struct SearchTitle {
@@ -208,6 +215,11 @@ pub struct App {
     pub vod_row: Option<usize>,
     /// Next play starts at the beginning and drops the saved position.
     pub skip_resume: bool,
+    /// The "Up next" card for the episode playing (player_ui.rs).
+    pub(crate) up_next: Option<crate::player_ui::UpNext>,
+    /// Episodes played one after another by the countdown with no key pressed; at 3 the card
+    /// asks "Still watching?" instead of carrying on.
+    pub(crate) auto_run: u32,
     /// egui time of this frame, for resume bookkeeping.
     pub frame_time: f64,
     /// Last time a resume position was written.
@@ -257,10 +269,21 @@ pub struct App {
     /// Shows that were asked and did not return details. Cleared when a playlist reloads.
     series_miss: HashSet<(u64, String)>,
     series_job: Option<SeriesJob>,
+    /// Film details and failed lookups, keyed by playlist id and stream id.
+    vod_info: HashMap<(u64, String), Option<crate::xtream::VodDetail>>,
+    /// Ratings found on Wikidata, by film key or show name; `None` once looked up and missing.
+    wd_found: HashMap<String, Option<String>>,
+    /// Titles waiting for the Wikidata worker, and the channel to it (started on first use).
+    wd_tx: Option<std::sync::mpsc::Sender<Vec<(String, crate::wikidata::Want)>>>,
+    wd_rx: Option<std::sync::mpsc::Receiver<Vec<(String, Option<String>)>>>,
+    vod_job: Option<VodJob>,
     /// Gliding remote focus ring.
     pub ring: widgets::FocusRing,
     /// Screen-change fade: which screen is on show and since when.
     pub shown_screen: Option<Screen>,
+    /// Which view of the screen was last drawn (a show's page, a Settings or Library tab), so
+    /// moving between them gets the same fade-in as changing screens.
+    shown_view: u64,
     pub screen_since: f64,
     /// First frame of the launch splash.
     splash_at: Option<f64>,
@@ -280,6 +303,8 @@ pub struct App {
     pub(crate) speed: Option<crate::speedtest::SpeedTest>,
     /// Generation of the latest playlist load; results from older loads are ignored.
     load_gen: u64,
+    library_gen: u64,
+    pending_ratings: Vec<(usize, String)>,
     /// The launch check was started; record the time once GitHub answers.
     update_stamp_pending: bool,
     /// Messages from startup (a damaged save file) shown once the splash has gone.
@@ -325,6 +350,10 @@ impl App {
     /// `new` without the window: tests build the app from a bare egui context.
     pub(crate) fn build(ctx: &egui::Context, shot: Option<String>) -> Self {
         let screenshot = shot.is_some();
+        if !screenshot {
+            // An update APK from an earlier version is never needed once the app runs again.
+            crate::updater::clear_downloads();
+        }
         let (s, load_problem) = if screenshot { (Saved::default(), None) } else { store::load() };
         theme::install_fonts(ctx);
         let t = theme::Ui::new(s.settings.theme, s.settings.font_size);
@@ -359,6 +388,8 @@ impl App {
             vod_show: String::new(),
             vod_row: None,
             skip_resume: false,
+            up_next: None,
+            auto_run: 0,
             frame_time: 0.0,
             progress_tick: 0,
             settings_tab: 0,
@@ -400,14 +431,22 @@ impl App {
             series_info: HashMap::new(),
             series_miss: HashSet::new(),
             series_job: None,
+            vod_info: HashMap::new(),
+            wd_found: HashMap::new(),
+            wd_tx: None,
+            wd_rx: None,
+            vod_job: None,
             ring: Default::default(),
             shown_screen: None,
+            shown_view: 0,
             screen_since: 0.0,
             splash_at: None,
             boot_loaded: false,
             early_lib: false,
             update_checked: false,
             load_gen: 0,
+            library_gen: 0,
+            pending_ratings: Vec::new(),
             stream_now: None,
             stream_hist: std::collections::VecDeque::new(),
             stream_polled: 0.0,
@@ -476,6 +515,8 @@ impl App {
     }
 
     pub fn reload(&mut self, ctx: &egui::Context) {
+        self.pending_ratings.clear();
+        self.vod_info.retain(|_, detail| detail.is_some());
         let real = self.s.playlists.iter().any(|p| p.enabled);
         self.loading = Some(if real { "Updating playlists…".into() } else { "Loading…".into() });
         loader::spawn(
@@ -622,18 +663,30 @@ impl App {
     // ---------- playback ----------
 
     pub fn play(&mut self, i: usize, now: f64) {
+        self.play_channel(i, now, false);
+    }
+
+    pub fn preview_or_watch(&mut self, i: usize, now: f64) {
+        let already_previewing = self.playing.as_ref().is_some_and(|p| p.mini && p.channel == Some(i));
+        let preview = crate::video::AVAILABLE && self.s.settings.player == 0 && !already_previewing;
+        self.play_channel(i, now, preview);
+    }
+
+    fn play_channel(&mut self, i: usize, now: f64, preview: bool) {
         if self.is_blocked(i, now) {
-            self.pin = Some((PinAction::Play(i), String::new()));
+            let action = if preview { PinAction::Preview(i) } else { PinAction::Play(i) };
+            self.pin = Some((action, String::new()));
             return;
         }
         // Mode 1: unlocking lasts until a channel that isn't blocked is watched.
         if self.s.settings.pin_mode == 1 && !self.channel_locked(i) {
             self.unlock_at = None;
         }
-        self.play_unlocked(i, now);
+        self.play_unlocked(i, now, preview);
     }
 
-    pub fn play_unlocked(&mut self, i: usize, now: f64) {
+    fn play_unlocked(&mut self, i: usize, now: f64, preview: bool) {
+        let Some(c) = self.lib.channels.get(i).cloned() else { return };
         // Already playing in the preview: go full screen on the same stream (no reconnect, which
         // matters with providers that allow one connection).
         let banner = self.banner_s();
@@ -643,22 +696,48 @@ impl App {
             p.back_until = 0.0;
             return;
         }
-        let c = self.lib.channels[i].clone();
         let live = c.kind == Kind::Live;
         let start = if live || self.skip_resume { 0 } else { self.progress_ms(&c.key) };
-        self.play_url_at(&c.url, &crate::model::watch_title(&c), c.user_agent.clone(), now, start);
-        if live {
-            if let Some(p) = self.playing.as_mut() {
+        let built_in = self.play_url_at(&c.url, &crate::model::watch_title(&c), c.user_agent.clone(), now, start);
+        if built_in && let Some(p) = self.playing.as_mut() {
+            if live {
                 p.channel = Some(i);
                 p.resume_key.clear();
+                p.mini = preview;
+            } else {
+                p.item = Some(i);
+                p.resume_key = c.key;
             }
-            self.note_channel(i);
-        } else if let Some(p) = self.playing.as_mut() {
-            p.item = Some(i);
-            p.resume_key = c.key;
+            // The channel key is stored after the player opens, so apply its offset again.
+            self.apply_sync_offsets();
         }
-        // The channel key is stored after the player opens, so the offset has to be applied again.
-        self.apply_sync_offsets();
+        if live {
+            self.note_channel(i);
+        }
+    }
+
+    /// The part of the current screen being shown, beyond the screen itself.
+    fn view_key(&self) -> u64 {
+        match self.screen {
+            Screen::Shows => u64::from(self.vod_sel.is_some()),
+            Screen::Settings => self.settings_tab as u64,
+            Screen::Recordings => self.lib_tab as u64,
+            _ => 0,
+        }
+    }
+
+    pub fn close_player(&mut self) {
+        self.remember_progress(true);
+        self.portal = None;
+        crate::video::stop();
+        self.playing = None;
+        self.reset_stream_info();
+    }
+
+    pub(crate) fn reset_stream_info(&mut self) {
+        self.stream_now = None;
+        self.stream_hist.clear();
+        self.stream_polled = f64::NEG_INFINITY;
     }
 
     /// Play again from the beginning and forget the saved position.
@@ -719,7 +798,9 @@ impl App {
 
     pub fn play_url(&mut self, url: &str, title: &str, ua: Option<String>, now: f64) {
         let start = if self.skip_resume { 0 } else { self.progress_ms(url) };
-        self.play_url_at(url, title, ua, now, start);
+        if !self.play_url_at(url, title, ua, now, start) {
+            return;
+        }
         if let Some(p) = self.playing.as_mut() {
             if p.resume_key.is_empty() {
                 p.resume_key = p.url.clone();
@@ -728,10 +809,12 @@ impl App {
         self.apply_sync_offsets();
     }
 
-    fn play_url_at(&mut self, url: &str, title: &str, ua: Option<String>, now: f64, start_ms: i64) {
+    fn play_url_at(&mut self, url: &str, title: &str, ua: Option<String>, now: f64, start_ms: i64) -> bool {
         if self.shot.is_some() {
-            return;
+            return false;
         }
+        self.portal = None;
+        self.reset_stream_info();
         let ua = ua.or_else(|| (!self.s.settings.user_agent.is_empty()).then(|| self.s.settings.user_agent.clone()));
         let url = url.split("#vod").next().unwrap_or(url).to_string();
         // Settings → Player app 0 (default): the built-in player, hardware decoding, nothing else
@@ -740,16 +823,27 @@ impl App {
         if crate::stalker::is_stalker(&url) {
             let external = choice != 0 || !crate::video::AVAILABLE;
             self.start_stalker(0, &url, title, ua, now, start_ms, true, external, choice);
-            return;
+            if external && let Some(job) = self.portal.as_mut() {
+                job.dismiss = true;
+            }
+            return !external;
         }
         if choice != 0 || !crate::video::AVAILABLE {
             match player::play(&url, title, ua.as_deref(), choice) {
-                Ok(p) => return self.toast(format!("Opening {} in {}", title, p), now),
-                Err(e) if !crate::video::AVAILABLE => return self.toasts.push(Toast { text: e, until: now + 8.0, action: None }),
+                Ok(p) => {
+                    self.close_player();
+                    self.toast(format!("Opening {} in {}", title, p), now);
+                    return false;
+                }
+                Err(e) if !crate::video::AVAILABLE => {
+                    self.toasts.push(Toast { text: e, until: now + 8.0, action: None });
+                    return false;
+                }
                 Err(_) => {}
             }
         }
         self.open_built_in(&url, title, ua, now, start_ms, None);
+        true
     }
 
     pub(crate) fn push_audio_prefs(&self) {
@@ -1108,6 +1202,189 @@ impl App {
         }
     }
 
+    pub(crate) fn request_vod(&mut self, c: &crate::model::Channel) {
+        if self.vod_job.is_some() || self.library_gen != self.load_gen {
+            return;
+        }
+        let Some(id) = crate::xtream::stream_id(&c.url) else { return };
+        let key = (c.playlist, id);
+        if self.vod_info.contains_key(&key) {
+            return;
+        }
+        let Some(pl) = self.s.playlists.iter().find(|p| p.id == c.playlist) else { return };
+        let Some(creds) = crate::xtream::creds(pl, &c.url) else { return };
+        let ua = if self.s.settings.user_agent.is_empty() {
+            c.user_agent.clone().unwrap_or_default()
+        } else {
+            self.s.settings.user_agent.clone()
+        };
+        let (tx, rx) = channel();
+        let ctx = self.ui_ctx.clone();
+        let id = key.1.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::xtream::load_vod(&creds, &ua, &id));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+        self.vod_job = Some(VodJob { key, generation: self.load_gen, rx });
+    }
+
+    pub(crate) fn film_detail(&self, c: &crate::model::Channel) -> Option<&crate::xtream::VodDetail> {
+        let id = crate::xtream::stream_id(&c.url)?;
+        self.vod_info.get(&(c.playlist, id))?.as_ref()
+    }
+
+    fn poll_vod(&mut self) {
+        let Some(job) = self.vod_job.as_ref() else { return };
+        let detail = match job.rx.try_recv() {
+            Ok(detail) => detail,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        let Some(job) = self.vod_job.take() else { return };
+        if job.generation != self.load_gen {
+            return;
+        }
+        if let Some(detail) = &detail {
+            for &i in &self.lib.movies {
+                let c = &mut self.lib.channels[i];
+                if c.playlist == job.key.0 && crate::xtream::stream_id(&c.url).as_ref() == Some(&job.key.1) {
+                    Self::apply_vod(c, detail);
+                }
+            }
+        }
+        self.vod_info.insert(job.key, detail);
+    }
+
+    /// Asks Wikidata for ratings of these grid items (channel indices) that have none yet.
+    pub(crate) fn want_wikidata(&mut self, items: &[usize]) {
+        if !self.s.settings.wikidata_ratings || items.is_empty() {
+            return;
+        }
+        let mut batch = Vec::new();
+        for &i in items {
+            let Some(c) = self.lib.channels.get(i) else { continue };
+            if !c.rating.is_empty() {
+                continue;
+            }
+            let (key, name) = match c.kind {
+                Kind::Movie => (c.key.clone(), c.name.clone()),
+                Kind::Series => {
+                    let show = crate::screens::show_name(&c.name);
+                    (format!("show:{show}"), show)
+                }
+                Kind::Live => continue,
+            };
+            if self.wd_found.contains_key(&key) {
+                continue;
+            }
+            let want = crate::wikidata::title_year(&name);
+            if want.title.is_empty() {
+                continue;
+            }
+            self.wd_found.insert(key.clone(), None);
+            batch.push((key, want));
+        }
+        if batch.is_empty() {
+            return;
+        }
+        if self.wd_tx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<(String, crate::wikidata::Want)>>();
+            let (rtx, rrx) = std::sync::mpsc::channel();
+            let ctx = self.ui_ctx.clone();
+            std::thread::spawn(move || {
+                while let Ok(mut wants) = rx.recv() {
+                    // Take everything queued meanwhile, then ask in batches.
+                    while let Ok(more) = rx.try_recv() {
+                        wants.extend(more);
+                    }
+                    for chunk in wants.chunks(crate::wikidata::BATCH) {
+                        let list: Vec<_> = chunk.iter().map(|(_, w)| w.clone()).collect();
+                        let Ok(found) = crate::wikidata::lookup(&list) else { continue };
+                        let out: Vec<_> = chunk.iter().map(|(k, _)| k.clone()).zip(found).collect();
+                        if rtx.send(out).is_err() {
+                            return;
+                        }
+                        if let Some(ctx) = &ctx {
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            });
+            self.wd_tx = Some(tx);
+            self.wd_rx = Some(rrx);
+        }
+        if let Some(tx) = &self.wd_tx {
+            let _ = tx.send(batch);
+        }
+    }
+
+    /// Takes in ratings the Wikidata worker has found.
+    fn poll_wikidata(&mut self) {
+        let Some(rx) = &self.wd_rx else { return };
+        let mut got = false;
+        while let Ok(found) = rx.try_recv() {
+            for (k, r) in found {
+                got |= r.is_some();
+                self.wd_found.insert(k, r);
+            }
+        }
+        if got {
+            self.reapply_wikidata();
+        }
+    }
+
+    fn reapply_wikidata(&mut self) {
+        if !self.wd_found.values().any(Option::is_some) {
+            return;
+        }
+        for c in self.lib.channels.iter_mut().filter(|c| c.rating.is_empty()) {
+            let key = match c.kind {
+                Kind::Movie => c.key.clone(),
+                Kind::Series => format!("show:{}", crate::screens::show_name(&c.name)),
+                Kind::Live => continue,
+            };
+            if let Some(Some(r)) = self.wd_found.get(&key) {
+                c.rating.clone_from(r);
+            }
+        }
+    }
+
+    fn reapply_vod(&mut self) {
+        if self.vod_info.is_empty() {
+            return;
+        }
+        for &i in &self.lib.movies {
+            let c = &mut self.lib.channels[i];
+            if let Some(id) = crate::xtream::stream_id(&c.url) {
+                if let Some(Some(detail)) = self.vod_info.get(&(c.playlist, id)) {
+                    Self::apply_vod(c, detail);
+                }
+            }
+        }
+    }
+
+    fn apply_vod(c: &mut crate::model::Channel, detail: &crate::xtream::VodDetail) {
+        if c.rating.is_empty() {
+            c.rating.clone_from(&detail.rating);
+        }
+        if c.plot.is_empty() {
+            c.plot.clone_from(&detail.plot);
+        }
+        if c.runtime_s == 0 {
+            c.runtime_s = detail.runtime_s;
+        }
+    }
+
+    fn apply_ratings(lib: &mut Library, updates: &[(usize, String)]) {
+        for (i, rating) in updates {
+            if let Some(c) = lib.channels.get_mut(*i).filter(|c| c.rating.is_empty()) {
+                c.rating.clone_from(rating);
+            }
+        }
+    }
+
     fn poll_portal(&mut self, now: f64) {
         let Some(job) = self.portal.as_ref() else { return };
         if job.generation != self.portal_gen {
@@ -1248,6 +1525,16 @@ impl App {
         self.mark();
     }
 
+    /// Up / Down, the channel overlay, and multi-view use the same visible live channels.
+    pub(crate) fn zap_list(&self, cur: usize) -> Vec<usize> {
+        let list = if self.zap.contains(&cur) { &self.zap } else { &self.lib.live };
+        list.iter().copied().filter(|&i| {
+            self.lib.channels.get(i).is_some_and(|c| {
+                c.kind == Kind::Live && !self.hidden.contains(&c.key) && !self.s.hidden_groups.contains(&c.group)
+            })
+        }).collect()
+    }
+
     /// Change one pane without replacing the whole player. Slot 0 keeps the multi-view layout.
     pub(crate) fn retune_slot(&mut self, slot: usize, ci: usize, now: f64) {
         if self.lib.channels.get(ci).is_none() {
@@ -1263,6 +1550,9 @@ impl App {
             return;
         }
         let c = self.lib.channels[ci].clone();
+        if slot == 0 {
+            self.reset_stream_info();
+        }
         let ua = self.stream_ua(c.user_agent.clone());
         let stalker = crate::stalker::is_stalker(&c.url);
         if stalker {
@@ -1330,10 +1620,9 @@ impl App {
             self.toast("Multi-view is for live TV", now);
             return;
         }
-        let base = if self.zap.contains(&cur) { self.zap.clone() } else { self.lib.live.clone() };
-        let live: Vec<usize> = base
+        let live: Vec<usize> = self.zap_list(cur)
             .into_iter()
-            .filter(|&i| self.lib.channels.get(i).is_some_and(|c| c.kind == Kind::Live) && (i == cur || !self.is_blocked(i, now)))
+            .filter(|&i| i == cur || !self.is_blocked(i, now))
             .collect();
         let count = if n >= 4 { 4 } else { 2 };
         if live.len() < count {
@@ -1396,7 +1685,7 @@ impl App {
         let Some(p) = self.playing.as_ref() else { return };
         let slot = p.pane.min(3);
         let Some(cur) = p.pane_ch.get(slot).copied().or(p.channel) else { return };
-        let list = if self.zap.contains(&cur) { self.zap.clone() } else { self.lib.live.clone() };
+        let list = self.zap_list(cur);
         if list.is_empty() {
             return;
         }
@@ -1546,7 +1835,15 @@ impl App {
         let safe: String = format!("{} - {}", c.name, title).chars().map(|x| if x.is_alphanumeric() || x == ' ' || x == '-' { x } else { '_' }).collect();
         use chrono::TimeZone;
         let stamp = chrono::Local.timestamp_opt(start, 0).single().map(|d| d.format("%Y-%m-%d %H.%M").to_string()).unwrap_or_default();
-        let file = std::path::Path::new(&self.s.settings.recordings_dir).join(format!("{} {}.ts", stamp, safe)).to_string_lossy().into_owned();
+        let dir = std::path::Path::new(&self.s.settings.recordings_dir);
+        let stem = format!("{stamp} {safe}");
+        let mut path = dir.join(format!("{stem}.ts"));
+        let mut suffix = id;
+        // The recorder appends when resuming. Give each new recording its own file.
+        while path.exists() || self.s.recordings.iter().any(|r| std::path::Path::new(&r.file) == path) {
+            path = dir.join(format!("{stem} ({suffix}).ts"));
+            suffix += 1;
+        }
         let url = c.url.clone();
         self.s.recordings.push(Recording {
             id,
@@ -1556,7 +1853,7 @@ impl App {
             url,
             start: start - self.s.settings.rec_before_min * 60,
             stop: stop + self.s.settings.rec_after_min * 60,
-            file,
+            file: path.to_string_lossy().into_owned(),
             state: RecState::Scheduled,
             bytes: 0,
         });
@@ -1567,6 +1864,59 @@ impl App {
 
     // ---------- per-frame background work ----------
 
+    fn replace_library(&mut self, lib: Library, now: f64) {
+        let old = &self.lib.channels;
+        let remap = |i: usize| old.get(i).and_then(|c| lib.by_key.get(&c.key).copied());
+        let indices_changed = old.iter().enumerate().any(|(i, _)| remap(i) != Some(i));
+        if !indices_changed {
+            self.lib = lib;
+            return;
+        }
+
+        self.sel = self.sel.and_then(remap);
+        self.guide_sel = self.guide_sel.and_then(|(i, at)| remap(i).map(|i| (i, at)));
+        self.vod_sel = self.vod_sel.and_then(remap);
+        self.zap = self.zap.iter().filter_map(|&i| remap(i)).collect();
+        self.menu = None; // Menu actions are tied to the rows they were opened from.
+        self.list_for = self.list_for.and_then(remap);
+        self.pin = self.pin.take().and_then(|(action, code)| {
+            let action = match action {
+                PinAction::Play(i) => PinAction::Play(remap(i)?),
+                PinAction::Preview(i) => PinAction::Preview(remap(i)?),
+                PinAction::Unlock => PinAction::Unlock,
+            };
+            Some((action, code))
+        });
+
+        let mut close_live = false;
+        let mut collapse_panes = false;
+        if let Some(p) = self.playing.as_mut() {
+            if let Some(i) = p.channel {
+                p.channel = remap(i);
+                close_live = p.channel.is_none();
+                // Keep the main slot's identity through close_player so it can't save live progress.
+                if close_live {
+                    p.channel = Some(i);
+                }
+            }
+            p.item = p.item.and_then(remap);
+            p.peek = p.peek.and_then(remap);
+            p.list = p.list.and_then(remap);
+            if let Some(panes) = p.pane_ch.iter().map(|&i| remap(i)).collect::<Option<Vec<_>>>() {
+                p.pane_ch = panes;
+            } else {
+                p.pane_ch.clear();
+                collapse_panes = true;
+            }
+        }
+        self.lib = lib;
+        if close_live {
+            self.close_player();
+        } else if collapse_panes {
+            self.set_panes(1, now);
+        }
+    }
+
     fn tick(&mut self, ctx: &egui::Context) {
         let t = ctx.input(|i| i.time);
         self.ui_ctx = Some(ctx.clone());
@@ -1574,6 +1924,8 @@ impl App {
         self.now = chrono::Utc::now().timestamp();
         self.poll_portal(t);
         self.poll_series(t);
+        self.poll_vod();
+        self.poll_wikidata();
         self.sleep_check(t);
         self.update.poll(ctx);
         if self.shot.is_none() {
@@ -1586,13 +1938,29 @@ impl App {
             match m {
                 // A load replaced by a newer one (Restore, a playlist added from the phone, a
                 // setting changed mid-load) must not overwrite the newer result.
-                Msg::Status(g, _) | Msg::Done(g, ..) | Msg::Channels(g, _) if g != self.load_gen => {}
+                Msg::Status(g, _) | Msg::Done(g, ..) | Msg::Channels(g, _) | Msg::Ratings(g, ..) if g != self.load_gen => {}
                 Msg::Status(_, s) => self.loading = Some(s),
+                Msg::Ratings(g, playlist, updates, catalog) => {
+                    if let Some(cat) = catalog {
+                        self.series_catalog.insert(playlist, cat);
+                    }
+                    if self.library_gen == g {
+                        Self::apply_ratings(&mut self.lib, &updates);
+                    }
+                    if self.loading.is_some() {
+                        self.pending_ratings.extend(updates);
+                    }
+                }
                 // First load: open the app on the channels while the TV guide downloads. Later
                 // reloads wait for Done so the guide on screen doesn't blank out meanwhile.
-                Msg::Channels(_, lib) => {
+                Msg::Channels(g, lib) => {
                     if !self.boot_loaded {
                         self.lib = *lib;
+                        self.library_gen = g;
+                        Self::apply_ratings(&mut self.lib, &self.pending_ratings);
+                        self.reapply_vod();
+                    self.reapply_wikidata();
+                        self.reapply_wikidata();
                         self.series_miss.clear();
                         self.reapply_series();
                         self.boot_loaded = true;
@@ -1602,12 +1970,16 @@ impl App {
                         self.scroll_to_sel = true;
                     }
                 }
-                Msg::Done(_, mut lib, errors, guide_failed) => {
+                Msg::Done(g, mut lib, errors, guide_failed) => {
                     // A guide that failed to download keeps its programmes until it loads again.
                     if guide_failed {
                         lib.carry_guides(&mut self.lib);
                     }
-                    self.lib = *lib;
+                    self.replace_library(*lib, t);
+                    self.library_gen = g;
+                    Self::apply_ratings(&mut self.lib, &std::mem::take(&mut self.pending_ratings));
+                    self.reapply_vod();
+                    self.reapply_wikidata();
                     self.series_miss.clear();
                     self.reapply_series();
                     self.loading = None;
@@ -1770,6 +2142,9 @@ impl App {
     // ---------- frame ----------
 
     fn rail(&mut self, ui: &mut egui::Ui) {
+        if self.t.aurora {
+            return self.aurora_rail(ui);
+        }
         let t = self.t;
         let full = ui.max_rect();
         let p = ui.painter().clone();
@@ -1777,8 +2152,7 @@ impl App {
         p.line_segment([full.right_top(), full.right_bottom()], egui::Stroke::new(1.0, t.line));
         // Brand mark.
         let logo = Rect::from_center_size(egui::pos2(full.center().x, full.top() + 36.0), vec2(38.0, 38.0));
-        widgets::gradient_rounded(&p, logo, 11.0, t.p.accent_light, t.p.accent, t.p.accent, theme::mix(t.p.accent, Color32::BLACK, 0.35));
-        widgets::icon(&p, logo.center() + vec2(2.0, 0.0), 16.0, Icon::Play, Color32::WHITE);
+        crate::brand::mark(&p, logo);
         // Fit all seven items (and the clock, when there is room) on short TV screens.
         let clock_h = if self.s.settings.show_clock && full.height() >= 640.0 { 60.0 + theme::SAFE_Y - 12.0 } else { 0.0 };
         let step = ((full.height() - 76.0 - clock_h) / NAV.len() as f32).clamp(50.0, 64.0);
@@ -1821,9 +2195,13 @@ impl App {
         // buttons being pressed; each slides in and fades out.
         let screen = ctx.content_rect();
         let mut y = screen.top() + theme::SAFE_Y;
+        // Over full-screen video the top right holds the clock and stream info, so toasts go
+        // top left there instead of covering them (unless the channel list has the left side).
+        let left_side = self.fullscreen() && self.playing.as_ref().is_some_and(|p| p.list.is_none());
         let mut act: Option<String> = None;
         let mut close: Option<usize> = None;
         let mut moving = false;
+        let mut spots: Vec<Rect> = Vec::new();
         for (k, toast) in self.toasts.iter().enumerate().rev().take(3) {
             // Up to three lines at 15 pt, so an error is read in full rather than cut off.
             let w = 420.0;
@@ -1836,7 +2214,9 @@ impl App {
             let leave = if shot { 1.0 } else { ((toast.until - now) / 0.25).clamp(0.0, 1.0) as f32 };
             moving |= enter < 1.0 || leave < 1.0;
             let ease = 1.0 - (1.0 - enter).powi(3);
-            let r = Rect::from_min_size(egui::pos2(screen.right() - w - theme::SAFE_X + (1.0 - ease) * 40.0, y), vec2(w, h));
+            let x = if left_side { screen.left() + theme::SAFE_X - (1.0 - ease) * 40.0 } else { screen.right() - w - theme::SAFE_X + (1.0 - ease) * 40.0 };
+            let r = Rect::from_min_size(egui::pos2(x, y), vec2(w, h));
+            spots.push(r);
             egui::Area::new(egui::Id::unique(("toast", k))).fixed_pos(r.min).order(egui::Order::Foreground).show(ctx, |ui| {
                 ui.multiply_opacity(ease.min(leave));
                 let p = ui.painter();
@@ -1863,6 +2243,7 @@ impl App {
             });
             y += h + 10.0;
         }
+        widgets::set_toast_spots(ctx, spots);
         if moving {
             ctx.request_repaint();
         } else if let Some(next) = self.toasts.iter().map(|x| x.until).fold(None, |a: Option<f64>, u| Some(a.map_or(u, |a| a.min(u)))) {
@@ -1896,10 +2277,10 @@ impl App {
             self.unlocked = true;
             self.unlock_at = Some(now);
             self.pin_fail = 0;
-            if let PinAction::Play(i) = action {
-                self.play_unlocked(i, now);
-            } else {
-                self.toast(format!("Unlocked · {}", store::PIN_MODES[self.s.settings.pin_mode.min(6)]), now);
+            match action {
+                PinAction::Play(i) => self.play_unlocked(i, now, false),
+                PinAction::Preview(i) => self.play_unlocked(i, now, true),
+                PinAction::Unlock => self.toast(format!("Unlocked · {}", store::PIN_MODES[self.s.settings.pin_mode.min(6)]), now),
             }
         } else {
             self.pin_fail += 1;
@@ -1916,27 +2297,12 @@ impl App {
 impl App {
     fn paint_store_art(&mut self, ui: &mut egui::Ui, kind: &str) {
         let win = ui.ctx().content_rect();
-        let p = ui.painter().clone();
-        let banner = kind == "banner";
-        // Banner art lives in the centred 16:9 area that make-art crops to.
-        let full = if banner { Rect::from_center_size(win.center(), vec2(win.width(), win.width() * 9.0 / 16.0)) } else { win };
-        p.rect_filled(win, CornerRadius::ZERO, Color32::from_rgb(8, 15, 26));
-        let top = Color32::from_rgb(23, 48, 74);
-        let bottom = Color32::from_rgb(8, 15, 26);
-        widgets::gradient(&p, full, top, theme::mix(top, bottom, 0.5), theme::mix(top, bottom, 0.5), bottom);
-        let h = full.height();
-        let s = if banner { h * 0.40 } else { full.height() * 0.56 };
-        let mark = if banner {
-            Rect::from_min_size(egui::pos2(full.left() + h * 0.16, full.center().y - s / 2.0), vec2(s, s))
+        let p = ui.painter();
+        p.rect_filled(win, 0, Color32::from_rgb(10, 13, 34));
+        if kind == "banner" {
+            crate::brand::wordmark(p, win.center(), win.width() * 0.84);
         } else {
-            Rect::from_center_size(full.center(), vec2(s, s))
-        };
-        let a = Color32::from_rgb(144, 202, 249);
-        let b = Color32::from_rgb(33, 150, 243);
-        widgets::gradient_rounded(&p, mark, s * 0.28, a, b, b, theme::mix(b, Color32::BLACK, 0.3));
-        widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, Color32::WHITE);
-        if banner {
-            p.text(egui::pos2(mark.right() + h * 0.10, full.center().y), Align2::LEFT_CENTER, "Lumen TV", egui::FontId::proportional(h * 0.19), Color32::WHITE);
+            crate::brand::mark(p, Rect::from_center_size(win.center(), egui::Vec2::splat(win.height() * 0.78)));
         }
         self.loading = None;
     }
@@ -2026,51 +2392,10 @@ impl App {
         let local = (now - started).max(0.0) as f32;
         let win = ui.ctx().content_rect();
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("lumen_splash"));
-        let p = ui.ctx().layer_painter(layer).with_clip_rect(win);
-        let shade = |c: Color32, o: f32| c.gamma_multiply((opacity * o).clamp(0.0, 1.0));
-        let intro = (local / 0.7).clamp(0.0, 1.0);
-        let ease = 1.0 - (1.0 - intro).powi(3);
-        let breathe = 1.0 + (local * 1.7).sin() * 0.018 * ease;
-        let bg = Color32::from_rgb(8, 15, 26);
-        let top = Color32::from_rgb(23, 48, 74);
-        let accent = Color32::from_rgb(33, 150, 243);
-        let glow = Color32::from_rgb(144, 202, 249);
-        p.rect_filled(win, CornerRadius::ZERO, shade(bg, 1.0));
-        widgets::gradient(&p, win, shade(top, 1.0), shade(theme::mix(top, bg, 0.45), 1.0), shade(theme::mix(top, bg, 0.55), 1.0), shade(bg, 1.0));
-        let drift = vec2((local * 0.35).cos(), (local * 0.27).sin()) * 28.0;
-        for (i, rad) in [0.62_f32, 0.46, 0.32, 0.18].iter().enumerate() {
-            p.circle_filled(win.center() + drift, win.height() * rad, shade(Color32::from_rgb(28, 96, 160), 0.04 + i as f32 * 0.035));
-        }
-        let s = (win.height() * 0.22).clamp(92.0, 148.0) * (0.84 + 0.16 * ease) * breathe;
-        let center = win.center() - vec2(0.0, win.height() * 0.06) + vec2(0.0, (1.0 - ease) * 16.0);
-        p.circle_filled(center, s * 0.92, shade(accent, 0.16 * ease));
-        p.circle_stroke(center, s * 0.78, egui::Stroke::new(1.4, shade(glow, 0.45 * ease)));
-        for k in 0..3 {
-            let a = local * 1.45 + k as f32 * std::f32::consts::TAU / 3.0;
-            let q = center + vec2(a.cos(), a.sin()) * s * 0.78;
-            let w = 0.45 + 0.55 * ((a * 0.5).sin() * 0.5 + 0.5);
-            p.circle_filled(q, 3.4, shade(glow, ease * w));
-        }
-        let mark = Rect::from_center_size(center, vec2(s, s));
-        widgets::gradient_rounded(&p, mark, s * 0.28, shade(glow, ease), shade(accent, ease), shade(accent, ease), shade(theme::mix(accent, Color32::BLACK, 0.3), ease));
-        widgets::icon(&p, mark.center() + vec2(s * 0.05, 0.0), s * 0.42, Icon::Play, shade(Color32::WHITE, ease));
-        let title_a = ((local - 0.18) / 0.4).clamp(0.0, 1.0);
-        p.text(pos2(center.x, center.y + s * 0.78), Align2::CENTER_CENTER, "Lumen TV", self.t.font(32.0), shade(Color32::WHITE, title_a));
+        let mut painter = ui.ctx().layer_painter(layer).with_clip_rect(win);
+        painter.multiply_opacity(opacity);
         let status = self.loading.as_deref().filter(|_| self.s.playlists.iter().any(|pl| pl.enabled));
-        let status_a = ((local - 0.32) / 0.35).clamp(0.0, 1.0);
-        if let Some(status) = status {
-            let g = widgets::fit(&p, status, self.t.font(15.0), shade(Color32::from_rgb(186, 210, 230), status_a), (win.width() - 80.0).max(120.0));
-            let y = center.y + s * 0.78 + 36.0;
-            p.galley(pos2(center.x - g.size().x / 2.0, y), g, shade(Color32::from_rgb(186, 210, 230), status_a));
-            let track = Rect::from_center_size(pos2(center.x, y + 28.0), vec2(220.0, 3.0));
-            p.rect_filled(track, CornerRadius::same(2), shade(Color32::WHITE, 0.16 * status_a));
-            let travel = track.width() + 72.0;
-            let x = (local * 160.0) % travel - 72.0;
-            let seg = Rect::from_min_size(pos2(track.left() + x, track.top()), vec2(72.0, track.height())).intersect(track);
-            if seg.is_positive() {
-                p.rect_filled(seg, CornerRadius::same(2), shade(glow, status_a));
-            }
-        }
+        crate::brand::splash(&painter, win, local, status, &self.t);
     }
 }
 
@@ -2113,8 +2438,7 @@ fn splash_phase(now: f64, started: f64, loaded: bool, leave: Option<f64>) -> (Sp
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Build helper: `LUMEN_ART=banner|icon` paints the Google TV banner / launcher icon artwork
-        // full-window for --screenshot (android/make-art.sh shrinks it to 320×180 / 96×96).
+        // Full-window brand previews. The packaged artwork is generated by assets/brand/render.cjs.
         if let Ok(kind) = std::env::var("LUMEN_ART") {
             self.paint_store_art(ui, &kind);
         } else {
@@ -2140,23 +2464,32 @@ impl eframe::App for App {
             });
             if matches!(phase, Splash::Off) {
                 self.overlays(&ctx);
+                // Menus and the channel list over the video mark their focus with the ring too.
+                self.ring.paint(&ctx, &t);
             }
             self.nav.fire = None;
         } else {
         self.preview_tick(&ctx, now);
+        if t.aurora {
+            crate::aurora::backdrop(ui.painter(), ui.max_rect());
+        }
         egui::Panel::left("rail")
-            .exact_size(84.0)
+            .exact_size(if t.aurora { 94.0 } else { 84.0 })
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(t.panel))
+            .frame(egui::Frame::NONE.fill(if t.aurora { Color32::TRANSPARENT } else { t.panel }))
             .show(ui, |ui| self.rail(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let r = ui.max_rect();
-            widgets::gradient(ui.painter(), r, theme::mix(t.p.dark, t.base, 0.2), t.base, t.base, theme::mix(t.base, Color32::BLACK, 0.3));
+            if !t.aurora {
+                widgets::gradient(ui.painter(), r, theme::mix(t.p.dark, t.base, 0.2), t.base, t.base, theme::mix(t.base, Color32::BLACK, 0.3));
+            }
             // Screen change: the new screen fades in and settles up into place (220 ms, ease-out).
             let now = ui.input(|i| i.time);
-            if self.shown_screen != Some(self.screen) {
+            let view = self.view_key();
+            if self.shown_screen != Some(self.screen) || self.shown_view != view {
                 self.shown_screen = Some(self.screen);
+                self.shown_view = view;
                 self.screen_since = now;
             }
             let k = ((now - self.screen_since) / 0.22).clamp(0.0, 1.0) as f32;
@@ -2165,9 +2498,10 @@ impl eframe::App for App {
                 ui.ctx().request_repaint();
             }
             let ease = if self.shot.is_some() || !matches!(phase, Splash::Off) { 1.0 } else { ease };
-            let inner = r.shrink2(vec2(24.0, 18.0)).translate(vec2(0.0, (1.0 - ease) * 14.0));
+            let rise = if t.aurora { 8.0 } else { 14.0 };
+            let inner = r.shrink2(vec2(24.0, 18.0)).translate(vec2(0.0, (1.0 - ease) * rise));
             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                ui.multiply_opacity(ease);
+                ui.multiply_opacity(if t.aurora { 0.32 + 0.68 * ease } else { ease });
                 match self.screen {
                     Screen::Tv => self.tv(ui),
                     Screen::Guide => self.guide(ui),
@@ -2202,8 +2536,13 @@ impl eframe::App for App {
         }
         }
 
-        // Keep the clock and progress bars moving without burning CPU.
-        ctx.request_repaint_after(std::time::Duration::from_millis(if self.loading.is_some() { 100 } else { 1000 }));
+        // While loading, the spinner animates: draw every frame so it turns smoothly (at 10 fps it
+        // visibly stepped). Otherwise keep the clock and progress bars moving without burning CPU.
+        if self.loading.is_some() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        }
 
         if let Some(sh) = self.shot.as_mut() {
             ctx.request_repaint();
@@ -2313,5 +2652,269 @@ mod recording_tests {
         assert!(matches!(super::recording_finish(0, Some("timeout".into())), RecState::Failed(_)));
         assert!(matches!(super::recording_finish(0, None), RecState::Failed(_)));
         assert!(matches!(super::recording_finish(100, None), RecState::Done));
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::{App, Cat, PinAction, PortalLink, Screen};
+    use crate::nav::{Btn, Zone};
+    use eframe::egui;
+
+    fn live_app() -> (App, egui::Context) {
+        let ctx = egui::Context::default();
+        let mut app = App::build(&ctx, Some("unused.png".into()));
+        app.lib.channels = crate::m3u::parse(
+            "#EXTM3U\n#EXTINF:-1 group-title=\"News\",One\nhttp://a/1.ts\n#EXTINF:-1 group-title=\"Sports\",Two\nhttp://a/2.ts\n",
+            1,
+            0,
+        ).channels;
+        app.lib.finish();
+        app.s.playlists.push(crate::store::PlaylistSource {
+            id: 1,
+            name: "Example".into(),
+            kind: crate::store::SourceKind::M3u,
+            location: "http://a/list.m3u".into(),
+            username: String::new(),
+            password: String::new(),
+            enabled: true,
+            epg: vec![],
+            catchup: crate::store::CatchupType::Auto,
+        });
+        (app, ctx)
+    }
+
+    #[test]
+    fn the_live_preview_schedules_the_video_surface_before_playback_starts() {
+        let (mut app, ctx) = live_app();
+        app.loading = None;
+        app.open_built_in("http://a/1.ts", "One", None, 1.0, 0, None);
+        let playback = app.playing.as_mut().unwrap();
+        playback.channel = Some(0);
+        playback.mini = true;
+        playback.status.state = crate::video::State::Loading;
+        app.nav.zone = Zone::Channels;
+
+        for (selected, has_frame) in [(0, false), (1, false), (0, true)] {
+            app.sel = Some(selected);
+            let status = &mut app.playing.as_mut().unwrap().status;
+            status.has_frame = has_frame;
+            if has_frame {
+                status.state = crate::video::State::Playing;
+                status.width = 1920;
+                status.height = 1080;
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.tv(ui));
+            });
+            let surfaces: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Callback(callback) => Some(callback.rect),
+                _ => None,
+            }).collect();
+            let connecting = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Connecting…")
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(surfaces.len(), 1);
+            assert_eq!(surfaces[0].width() < 460.0, selected == 0);
+            assert_eq!(connecting, selected == 0 && !has_frame);
+        }
+        app.preview_or_watch(0, 5.0);
+        assert!(app.fullscreen());
+        assert_eq!(app.playing.as_ref().unwrap().started, 1.0);
+    }
+
+    #[test]
+    fn back_from_fullscreen_reveals_the_tuned_channel_then_stops_the_preview() {
+        let (mut app, ctx) = live_app();
+        app.cat = Cat::Group(0);
+        app.s.settings.show_all_cat = true;
+        app.open_built_in("http://a/2.ts", "Two", None, 1.0, 0, None);
+        app.playing.as_mut().unwrap().channel = Some(1);
+
+        app.player_btn(Btn::Back, 2.0);
+        assert_eq!(app.cat, Cat::All);
+        assert_eq!(app.sel, Some(1));
+        assert_eq!(app.nav.zone, Zone::Channels);
+        assert!(app.playing.as_ref().unwrap().mini);
+
+        app.nav.pending.push(Btn::Back);
+        app.nav_step(&ctx);
+        assert!(app.playing.is_none());
+        assert_eq!(app.screen, Screen::Tv);
+        assert!(!app.toasts.iter().any(|t| t.text == "Press Back again to exit"));
+    }
+
+    #[test]
+    fn a_pin_prompt_preserves_the_requested_preview() {
+        let (mut app, _) = live_app();
+        app.s.settings.pin = "4321".into();
+        app.s.blocked.push(app.lib.channels[0].key.clone());
+        app.sync_sets();
+
+        app.play_channel(0, 1.0, true);
+        assert!(matches!(app.pin, Some((PinAction::Preview(0), _))));
+        app.pin.as_mut().unwrap().1 = "0000".into();
+        app.pin_submit(2.0);
+        assert!(matches!(app.pin, Some((PinAction::Preview(0), _))));
+    }
+
+    #[test]
+    fn closing_playback_discards_an_inflight_portal_result() {
+        let (mut app, _) = live_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.portal = Some(PortalLink {
+            generation: 0, rx, slot: 0, title: "One".into(), ua: None,
+            start_ms: 0, external: false, choice: 0, dismiss: false,
+        });
+        app.close_player();
+        assert!(tx.send(Ok("http://a/1.ts".into())).is_err());
+    }
+
+    #[test]
+    fn zapping_filters_hidden_channels_from_the_cached_order_and_fallback() {
+        let (mut app, _) = live_app();
+        app.s.hidden_groups.push("Sports".into());
+        assert_eq!(app.zap_list(0), [0]);
+        app.zap = vec![0, 1, 200];
+        assert_eq!(app.zap_list(0), [0]);
+    }
+
+    #[test]
+    fn a_playlist_refresh_keeps_playback_and_the_pin_prompt_on_the_same_channels() {
+        let (mut app, _) = live_app();
+        app.open_built_in("http://a/2.ts", "Two", None, 1.0, 0, None);
+        let playback = app.playing.as_mut().unwrap();
+        playback.channel = Some(1);
+        playback.list = Some(0);
+        app.pin = Some((PinAction::Preview(0), String::new()));
+        app.zap = vec![0, 1];
+
+        let mut reordered = super::Library { channels: app.lib.channels.iter().rev().cloned().collect(), ..Default::default() };
+        reordered.finish();
+        app.replace_library(reordered, 2.0);
+        let playback = app.playing.as_ref().unwrap();
+        assert_eq!(playback.channel, Some(0));
+        assert_eq!(playback.list, Some(1));
+        assert_eq!(app.zap, [1, 0]);
+        assert!(matches!(app.pin, Some((PinAction::Preview(1), _))));
+
+        let mut removed = super::Library { channels: vec![app.lib.channels[1].clone()], ..Default::default() };
+        removed.finish();
+        app.replace_library(removed, 3.0);
+        assert!(app.playing.is_none());
+        assert!(matches!(app.pin, Some((PinAction::Preview(0), _))));
+    }
+
+    #[test]
+    fn main_screens_draw_at_tv_size_with_a_loaded_playlist() {
+        let (mut app, ctx) = live_app();
+        app.query = "Two".into();
+        for (screen, heading) in [
+            (Screen::Tv, "Live TV"),
+            (Screen::Guide, "TV Guide"),
+            (Screen::Movies, "Movies"),
+            (Screen::Shows, "TV Shows"),
+            (Screen::Search, "Search"),
+            (Screen::Recordings, "Library"),
+            (Screen::Settings, "Settings"),
+        ] {
+            app.go_screen(screen);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| match screen {
+                    Screen::Tv => app.tv(ui),
+                    Screen::Guide => app.guide(ui),
+                    Screen::Movies => app.vod(ui, crate::model::Kind::Movie),
+                    Screen::Shows => app.vod(ui, crate::model::Kind::Series),
+                    Screen::Search => app.search(ui),
+                    Screen::Recordings => app.library(ui),
+                    Screen::Settings => app.settings(ui),
+                });
+            });
+            let drew_heading = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == heading)
+            });
+            output.drop_without_applying_deltas();
+            assert!(drew_heading, "{screen:?} did not draw its heading");
+        }
+    }
+
+    #[test]
+    fn film_details_and_poster_rating_fit_above_the_buttons() {
+        let (mut app, ctx) = live_app();
+        let mut movie = crate::m3u::parse(
+            "#EXTM3U\n#EXTINF:-1 group-title=\"Movies\",Quiet Fields\nhttp://a/movie/u/p/9.mp4\n", 1, 0,
+        ).channels.pop().unwrap();
+        let detail = crate::xtream::VodDetail {
+            rating: "7.4".into(), year: "2021".into(), genre: "Drama".into(),
+            director: "Pat Lee".into(), cast: "Jo Bell, Kim Doe".into(),
+            plot: "They cross the valley. ".repeat(150), ..Default::default()
+        };
+        App::apply_vod(&mut movie, &detail);
+        app.vod_info.insert((1, "9".into()), Some(detail));
+        app.lib.channels.push(movie);
+        app.lib.finish();
+        app.go_screen(Screen::Movies);
+        app.vod_sel = app.lib.movies.first().copied();
+        app.nav.zone = Zone::VodDetail;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 420.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.vod(ui, crate::model::Kind::Movie));
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        let find_text = |prefix: &str| shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(prefix) => Some((text, shape.clip_rect)),
+            _ => None,
+        }).unwrap_or_else(|| panic!("Missing {prefix}"));
+        let button = find_text("Play").0.visual_bounding_rect();
+        // The star is an icon drawn in the room left before the score: the font has no "★".
+        for prefix in ["     7.4", "Director", "Cast", "They cross"] {
+            let (text, clip) = find_text(prefix);
+            assert!(clip.contains_rect(text.visual_bounding_rect()), "{prefix} was clipped");
+            assert!(clip.bottom() <= button.top(), "{prefix} overlaps the action row");
+        }
+        assert!(find_text("     7.4").0.galley.text().contains("2021   ·   Drama"));
+        assert!(find_text("They cross").0.galley.elided);
+        assert_eq!(find_text("7.4").0.galley.text(), "7.4");
+    }
+
+    #[test]
+    fn next_episode_follows_season_order() {
+        let (mut app, _) = live_app();
+        let text = "#EXTM3U\n\
+            #EXTINF:-1 group-title=\"Series\",Night Shift S02 E01\nhttp://a/series/u/p/21.mp4\n\
+            #EXTINF:-1 group-title=\"Series\",Night Shift S01 E02\nhttp://a/series/u/p/12.mp4\n\
+            #EXTINF:-1 group-title=\"Series\",Night Shift S01 E01\nhttp://a/series/u/p/11.mp4\n\
+            #EXTINF:-1 group-title=\"Series\",Other Show S01 E01\nhttp://a/series/u/p/91.mp4\n";
+        app.lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        app.lib.finish();
+        let find = |app: &App, n: &str| app.lib.channels.iter().position(|c| c.name == n).unwrap();
+        let (e11, e12, e21) = (find(&app, "Night Shift S01 E01"), find(&app, "Night Shift S01 E02"), find(&app, "Night Shift S02 E01"));
+        assert_eq!(app.next_episode(e11), Some(e12));
+        assert_eq!(app.next_episode(e12), Some(e21));
+        assert_eq!(app.next_episode(e21), None, "the last episode has nothing after it");
+        assert_eq!(app.next_episode(find(&app, "Other Show S01 E01")), None);
+    }
+
+    #[test]
+    fn starting_a_new_recording_does_not_append_to_a_finished_one() {
+        let (mut app, _) = live_app();
+        app.s.settings.recordings_dir = "/tmp/lumen-recording-test".into();
+        app.schedule_recording(0, 1_800_000_000, 1_800_003_600, "News", 1.0);
+        app.s.recordings[0].state = crate::store::RecState::Done;
+        app.schedule_recording(0, 1_800_000_000, 1_800_003_600, "News", 2.0);
+        assert_ne!(app.s.recordings[0].file, app.s.recordings[1].file);
     }
 }

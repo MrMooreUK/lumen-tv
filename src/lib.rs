@@ -4,6 +4,8 @@
 
 pub mod app;
 pub mod art;
+mod aurora;
+mod brand;
 pub mod loader;
 pub mod m3u;
 pub mod model;
@@ -24,6 +26,7 @@ pub mod theme;
 pub mod updater;
 pub mod video;
 pub mod widgets;
+pub mod wikidata;
 pub mod xmltv;
 pub mod xtream;
 
@@ -35,6 +38,7 @@ pub fn run_preview() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Lumen TV")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../android/res/mipmap-xxxhdpi/ic_launcher.png")).expect("bundled Lumen icon"))
             .with_inner_size([960.0, 540.0])
             .with_resizable(false),
         persist_window: shot.is_none(),

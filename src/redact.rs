@@ -3,7 +3,7 @@
 //! and those texts end up on screen, in the saved recordings list and in logcat.
 
 /// Query keys whose value is a secret.
-const SECRET_KEYS: [&str; 6] = ["username", "password", "user", "pass", "token", "mac"];
+const SECRET_KEYS: [&str; 7] = ["username", "password", "user", "pass", "token", "access_token", "mac"];
 /// Path words after which Xtream puts `USER/PASS` (`/live/U/P/1.ts`, `/timeshift/U/P/60/..`).
 const LOGIN_PATHS: [&str; 4] = ["live", "movie", "series", "timeshift"];
 
@@ -45,6 +45,12 @@ fn redact_link(after: &str) -> String {
         Some((a, q)) => (a, Some(q)),
         None => (rest, None),
     };
+    // Percent-encoded separators are read as the separators they stand for
+    // (`/live%2FUSER%2FPASS`, `?password%3DSECRET`), so an encoded login is hidden too.
+    let before_q = decode_separators(before_q);
+    let before_q = before_q.as_str();
+    let query = query.map(decode_separators);
+    let frag = frag.map(decode_separators);
     let (auth, path) = match before_q.split_once('/') {
         Some((a, p)) => (a, Some(p)),
         None => (before_q, None),
@@ -58,33 +64,66 @@ fn redact_link(after: &str) -> String {
         // USER and PASS after the login word, even when nothing follows (`/live/USER/PASS`).
         // The login word is matched without regard to case (`/Live/...`).
         let at = segs.iter().enumerate().position(|(i, g)| {
-            LOGIN_PATHS.contains(&g.to_ascii_lowercase().as_str()) && i + 2 < segs.len()
+            LOGIN_PATHS.contains(&g.to_ascii_lowercase().as_str()) && i + 1 < segs.len() && !segs[i + 1].is_empty()
         });
+        // With a PASS segment after it, both are hidden. With only USER and nothing more, that
+        // one segment is hidden unless it looks like a file (`/live/1.ts` stays readable).
+        let pair = |a: usize| segs.get(a + 2).is_some_and(|p| !p.is_empty());
         for (i, g) in segs.iter().enumerate() {
             if i > 0 {
                 s.push('/');
             }
-            match at {
-                Some(a) if i == a + 1 || i == a + 2 => s.push_str("***"),
-                _ => s.push_str(g),
+            let hide = match at {
+                Some(a) if i == a + 1 => pair(a) || !g.contains('.'),
+                Some(a) if i == a + 2 => pair(a),
+                _ => false,
+            };
+            if hide {
+                s.push_str("***");
+            } else {
+                s.push_str(g);
             }
         }
     }
     if let Some(q) = query {
         s.push('?');
-        s.push_str(&redact_params(q));
+        s.push_str(&redact_params(&q));
     }
     if let Some(f) = frag {
         s.push('#');
-        s.push_str(&redact_params(f));
+        s.push_str(&redact_params(&f));
     }
     s
+}
+
+/// Turns `%2F` into `/` and `%3D` into `=`, in either hex case. Other escapes are left alone.
+fn decode_separators(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = &s[i + 1..i + 3];
+            let rep = if hex.eq_ignore_ascii_case("2f") { Some('/') } else if hex.eq_ignore_ascii_case("3d") { Some('=') } else { None };
+            if let Some(c) = rep {
+                out.push(c);
+                i += 3;
+                continue;
+            }
+        }
+        // Copy one whole character, so multibyte text is kept.
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn redact_params(q: &str) -> String {
     q.split('&')
         .map(|p| match p.split_once('=') {
-            Some((k, _)) if SECRET_KEYS.contains(&k.to_ascii_lowercase().as_str()) => format!("{k}=***"),
+            // A fragment can start with a path-like slash: `#/password=SECRET`.
+            Some((k, _)) if SECRET_KEYS.contains(&k.trim_start_matches('/').to_ascii_lowercase().as_str()) => format!("{k}=***"),
             _ => p.to_string(),
         })
         .collect::<Vec<_>>()
@@ -140,6 +179,32 @@ mod tests {
         assert_eq!(redact_urls("http://h/live/1.ts"), "http://h/live/1.ts");
         assert_eq!(redact_urls("http://h/Live/1.ts"), "http://h/Live/1.ts");
         assert_eq!(redact_urls("http://h/list.m3u#type=m3u_plus"), "http://h/list.m3u#type=m3u_plus");
+    }
+
+    #[test]
+    fn hides_encoded_fragment_and_short_path_logins() {
+        let cases = [
+            ("http://h/live%2FFAKEU%2FFAKEP%2F1.ts", "http://h/live/***/***/1.ts"),
+            ("http://h/live%2fFAKEU%2fFAKEP", "http://h/live/***/***"),
+            ("http://h/get.php?password%3DFAKEP&type=m3u", "http://h/get.php?password=***&type=m3u"),
+            ("http://h/get.php?username%3dFAKEU", "http://h/get.php?username=***"),
+            ("http://h/list.m3u#/password=FAKEP", "http://h/list.m3u#/password=***"),
+            ("http://h/list.m3u#/username=FAKEU&x=1", "http://h/list.m3u#/username=***&x=1"),
+            ("http://h/get.php?access_token=FAKET&type=m3u", "http://h/get.php?access_token=***&type=m3u"),
+            ("http://h/get.php?Access_Token=FAKET", "http://h/get.php?Access_Token=***"),
+            ("http://h/live/FAKEU", "http://h/live/***"),
+            ("http://h/Live/FAKEU", "http://h/Live/***"),
+            ("http://h/movie/FAKEU", "http://h/movie/***"),
+        ];
+        for (input, want) in cases {
+            let got = redact_urls(input);
+            assert_eq!(got, want);
+            assert!(!got.contains("FAKE"), "{got}");
+        }
+        // Still left alone: a file straight after the login word, and unrelated escapes.
+        assert_eq!(redact_urls("http://h/live/1.ts"), "http://h/live/1.ts");
+        assert_eq!(redact_urls("http://h/live/1.ts?x=a%20b"), "http://h/live/1.ts?x=a%20b");
+        assert_eq!(redact_urls("caf\u{e9} http://h/a%2"), "caf\u{e9} http://h/a%2");
     }
 
     #[test]

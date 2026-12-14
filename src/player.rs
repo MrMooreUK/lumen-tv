@@ -76,7 +76,6 @@ pub struct RecHandle {
     pub error: Arc<std::sync::Mutex<Option<String>>>,
 }
 
-/// Copy a live stream (direct TS / HTTP) to `file` until `stop_at` or until stopped.
 
 /// Most bytes a single recording may write, including a file resumed after the app restarts.
 /// About 2 to 4 hours of a typical IPTV stream (4-8 Mbps), or about an hour of a high-bitrate
@@ -117,6 +116,12 @@ fn write_capped(f: &mut impl Write, data: &[u8], bytes: &AtomicU64, cap: u64) ->
     Ok(())
 }
 
+/// Close the recording file the way a normal stop does: flush what was written, then drop it.
+fn finalise(mut f: std::fs::File) -> Result<(), String> {
+    f.flush().map_err(|e| e.to_string())
+}
+
+/// Copy a live stream (direct TS / HTTP) to `file` until `stop_at` or until stopped.
 pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle {
     let h = RecHandle {
         stop: Arc::new(AtomicBool::new(false)),
@@ -124,58 +129,135 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
         done: Arc::new(AtomicBool::new(false)),
         error: Arc::new(std::sync::Mutex::new(None)),
     };
+    record_with_cap(h, url, file, stop_at, ua, RECORD_MAX)
+}
+
+fn record_with_cap(h: RecHandle, url: String, file: String, stop_at: i64, ua: String, cap: u64) -> RecHandle {
     let (stop, bytes, done, err) = (h.stop.clone(), h.bytes.clone(), h.done.clone(), h.error.clone());
     std::thread::spawn(move || {
-        let res = (|| -> Result<(), String> {
-            if let Some(p) = Path::new(&file).parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            let ua = if ua.is_empty() { "LumenTV/1.0".to_string() } else { ua };
-            let resp = crate::loader::http().get(&url).header("User-Agent", &ua).call().map_err(|e| e.to_string())?;
-            let base = { use ureq::ResponseExt; resp.get_uri().to_string() };
-            let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-            let mut body = resp.into_body().into_reader();
-            // Append, so a recording resumed after the app restarts keeps what it already has.
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file).map_err(|e| e.to_string())?;
-            bytes.store(f.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
-            if bytes.load(Ordering::Relaxed) >= RECORD_MAX {
-                return Err(record_cap_message(RECORD_MAX));
-            }
-            let mut buf = vec![0u8; 1 << 16];
-            // HLS (most IPTV services): the address is a playlist of short video pieces, so
-            // follow it and join the pieces into one file. Capped counts the first chunk too,
-            // and errors instead of silently cutting a huge playlist short.
-            let mut r = crate::loader::Capped::new(&mut body, crate::loader::HLS_MAX);
-            let first = r.read(&mut buf).map_err(|e| hls_read_err(e))?;
-            if ctype.contains("mpegurl") || buf[..first].starts_with(b"#EXTM3U") {
-                let mut text = buf[..first].to_vec();
-                r.read_to_end(&mut text).map_err(|e| hls_read_err(e))?;
-                let text = String::from_utf8_lossy(&text).into_owned();
-                return record_hls(text, base, &mut f, stop_at, &ua, &stop, &bytes);
-            }
-            write_capped(&mut f, &buf[..first], &bytes, RECORD_MAX)?;
-            if first == 0 {
-                return Err("The stream sent no data".into());
-            }
-            loop {
-                if stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at {
+        let ua = if ua.is_empty() { "LumenTV/1.0".to_string() } else { ua };
+        let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
+        // Live streams drop now and then. Reconnect and keep appending to the same file until the
+        // programme ends or the recording is stopped, instead of ending at the first hiccup.
+        let mut last_err: Option<String> = None;
+        while !stopped() {
+            match record_once(&url, &file, stop_at, &ua, &stop, &bytes, cap) {
+                Ok(Ended::Finished) => {
+                    last_err = None;
                     break;
                 }
-                let n = body.read(&mut buf).map_err(|e| e.to_string())?;
-                if n == 0 {
+                Ok(Ended::Capped) => {
+                    // The size cap is final: reconnecting would only hit it again.
+                    last_err = Some(record_cap_message(cap));
                     break;
                 }
-                write_capped(&mut f, &buf[..n], &bytes, RECORD_MAX)?;
+                Ok(Ended::Dropped) => {}
+                Err(e) if e == ENCRYPTED => {
+                    // Trying again cannot help.
+                    last_err = Some(e);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
             }
-            Ok(())
-        })();
-        if let Err(e) = res {
+            // Wait a moment before trying again (still answering the stop button).
+            let until = std::time::Instant::now() + RECONNECT_WAIT;
+            while std::time::Instant::now() < until && !stopped() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
+        if let Some(e) = last_err {
             // Shown in the recordings list and kept in the saved state, so no logins in it.
             *err.lock().unwrap() = Some(crate::redact::redact_urls(&e));
         }
         done.store(true, Ordering::Relaxed);
     });
     h
+}
+
+const ENCRYPTED: &str = "This channel is encrypted and can't be recorded";
+
+/// Pause between attempts when a recorded stream drops.
+const RECONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Why one connection of a recording ended.
+enum Ended {
+    /// The programme ended, the user stopped it, or the stream said it was complete.
+    Finished,
+    /// The connection closed early: try again.
+    Dropped,
+    /// The file reached the size cap. Not retried: the recording ends here.
+    Capped,
+}
+
+/// One connection's worth of recording, appended to `file`.
+fn record_once(url: &str, file: &str, stop_at: i64, ua: &str, stop: &AtomicBool, bytes: &AtomicU64, cap: u64) -> Result<Ended, String> {
+    let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
+    if let Some(p) = Path::new(file).parent() {
+        std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    }
+    let resp = crate::loader::http().get(url).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
+    let base = {
+        use ureq::ResponseExt;
+        resp.get_uri().to_string()
+    };
+    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let mut body = resp.into_body().into_reader();
+    // Append, so a recording resumed after a drop or an app restart keeps what it already has.
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).map_err(|e| e.to_string())?;
+    bytes.store(f.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
+    if bytes.load(Ordering::Relaxed) >= cap {
+        finalise(f)?;
+        return Ok(Ended::Capped);
+    }
+    let mut buf = vec![0u8; 1 << 16];
+    // HLS (most IPTV services): the address is a playlist of short video pieces, so
+    // follow it and join the pieces into one file. Capped counts the first chunk too,
+    // and errors instead of silently cutting a huge playlist short.
+    let mut playlist = crate::loader::Capped::new(&mut body, crate::loader::HLS_MAX);
+    let first = playlist.read(&mut buf).map_err(hls_read_err)?;
+    if ctype.contains("mpegurl") || buf[..first].starts_with(b"#EXTM3U") {
+        let mut text = buf[..first].to_vec();
+        playlist.read_to_end(&mut text).map_err(hls_read_err)?;
+        drop(playlist);
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let res = record_hls(text, base, &mut f, stop_at, ua, stop, bytes, cap);
+        // record_hls returns when stopped, at the end time, at the end of a finished stream,
+        // or when the size cap is reached.
+        finalise(f)?;
+        return res;
+    }
+    drop(playlist);
+    if first == 0 {
+        return Err("The stream sent no data".into());
+    }
+    if let Err(e) = write_capped(&mut f, &buf[..first], bytes, cap) {
+        if e == record_cap_message(cap) {
+            finalise(f)?;
+            return Ok(Ended::Capped);
+        }
+        return Err(e);
+    }
+    loop {
+        if stopped() {
+            finalise(f)?;
+            return Ok(Ended::Finished);
+        }
+        let n = match body.read(&mut buf) {
+            Ok(n) => n,
+            // A read error mid-programme is a dropped connection, not the end of the recording.
+            Err(_) => return Ok(Ended::Dropped),
+        };
+        if n == 0 {
+            return Ok(Ended::Dropped);
+        }
+        if let Err(e) = write_capped(&mut f, &buf[..n], bytes, cap) {
+            if e == record_cap_message(cap) {
+                finalise(f)?;
+                return Ok(Ended::Capped);
+            }
+            return Err(e);
+        }
+    }
 }
 
 /// Resolve a playlist entry against the playlist's own address.
@@ -207,7 +289,7 @@ fn fetch_text(url: &str, ua: &str) -> Result<(String, String), String> {
 
 /// Record an HLS stream: pick the best quality, then keep fetching the playlist and appending
 /// each new piece until `stop_at`, the stop button, or the end of the stream.
-fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at: i64, ua: &str, stop: &AtomicBool, bytes: &AtomicU64) -> Result<(), String> {
+fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at: i64, ua: &str, stop: &AtomicBool, bytes: &AtomicU64, cap: u64) -> Result<Ended, String> {
     let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
     if text.contains("#EXT-X-STREAM-INF") {
         let mut best: Option<(u64, String)> = None;
@@ -225,7 +307,7 @@ fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at
         (text, base) = fetch_text(&join(&base, &v), ua)?;
     }
     if text.contains("#EXT-X-KEY:METHOD=AES") || text.contains("#EXT-X-KEY:METHOD=SAMPLE") {
-        return Err("This channel is encrypted and can't be recorded".into());
+        return Err(ENCRYPTED.into());
     }
     let mut prev: std::collections::HashSet<String> = Default::default();
     let mut wrote_map = false;
@@ -235,27 +317,32 @@ fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at
         if !wrote_map {
             // fMP4 streams start with an init piece.
             if let Some(m) = &map {
-                if !fetch_piece(m, f, ua, &stopped, bytes)? {
-                    return Ok(());
+                match fetch_piece(m, f, ua, &stopped, bytes, cap)? {
+                    PieceEnd::Stopped => return Ok(Ended::Finished),
+                    PieceEnd::Capped => return Ok(Ended::Capped),
+                    PieceEnd::Wrote => {}
                 }
             }
             wrote_map = true;
         }
         for s in segs.iter().filter(|s| !prev.contains(&s.key())) {
             // A piece that fails to download is skipped (as a player would), not fatal.
-            if let Ok(false) = fetch_piece(s, f, ua, &stopped, bytes) {
-                return Ok(());
+            // The size cap is not a download failure, so it is not skipped.
+            match fetch_piece(s, f, ua, &stopped, bytes, cap) {
+                Ok(PieceEnd::Stopped) => return Ok(Ended::Finished),
+                Ok(PieceEnd::Capped) => return Ok(Ended::Capped),
+                _ => {}
             }
         }
         if text.contains("#EXT-X-ENDLIST") {
-            return Ok(());
+            return Ok(Ended::Finished);
         }
         prev = segs.iter().map(Piece::key).collect();
         // Wait about half a piece before asking for the playlist again.
         let until = std::time::Instant::now() + std::time::Duration::from_secs_f64((target / 2.0).clamp(1.0, 10.0));
         while std::time::Instant::now() < until {
             if stopped() {
-                return Ok(());
+                return Ok(Ended::Finished);
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
@@ -319,10 +406,19 @@ fn pieces(text: &str, base: &str) -> (Option<Piece>, Vec<Piece>) {
     (map, out)
 }
 
-/// Append one piece to the file. Returns false if recording was stopped part-way.
-fn fetch_piece(p: &Piece, f: &mut std::fs::File, ua: &str, stopped: &dyn Fn() -> bool, bytes: &AtomicU64) -> Result<bool, String> {
+/// How writing one HLS piece ended.
+enum PieceEnd {
+    Wrote,
+    /// Recording was stopped part-way.
+    Stopped,
+    /// The file reached the size cap.
+    Capped,
+}
+
+/// Append one piece to the file.
+fn fetch_piece(p: &Piece, f: &mut std::fs::File, ua: &str, stopped: &dyn Fn() -> bool, bytes: &AtomicU64, cap: u64) -> Result<PieceEnd, String> {
     if stopped() {
-        return Ok(false);
+        return Ok(PieceEnd::Stopped);
     }
     let mut req = crate::loader::http().get(&p.url).header("User-Agent", ua);
     if let Some((n, o)) = p.range {
@@ -343,17 +439,22 @@ fn fetch_piece(p: &Piece, f: &mut std::fs::File, ua: &str, stopped: &dyn Fn() ->
     let mut buf = vec![0u8; 1 << 16];
     while left > 0 {
         if stopped() {
-            return Ok(false);
+            return Ok(PieceEnd::Stopped);
         }
         let want = buf.len().min(left.min(usize::MAX as u64) as usize);
         let n = r.read(&mut buf[..want]).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
-        write_capped(f, &buf[..n], bytes, RECORD_MAX)?;
+        if let Err(e) = write_capped(f, &buf[..n], bytes, cap) {
+            if e == record_cap_message(cap) {
+                return Ok(PieceEnd::Capped);
+            }
+            return Err(e);
+        }
         left -= n as u64;
     }
-    Ok(true)
+    Ok(PieceEnd::Wrote)
 }
 
 #[cfg(test)]
@@ -383,6 +484,7 @@ mod tests {
         assert_eq!(p[1].range, Some((50, 821)));
         assert_eq!(p[1].url, "http://h/v/main.mp4");
     }
+
 
     #[test]
     fn a_huge_hls_playlist_errors_instead_of_being_cut_short() {
@@ -425,5 +527,170 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         assert_eq!(record_cap_message(RECORD_MAX), "Stopped at 8 GB; the file can be played");
         assert!(record_cap_message(RECORD_MAX).chars().count() <= 40);
+    }
+
+    #[test]
+    fn recording_reconnects_after_the_stream_drops() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // First connection sends one chunk then hangs up mid-programme; the second sends another.
+        std::thread::spawn(move || {
+            for chunk in [b"FIRST-".as_slice(), b"SECOND".as_slice()] {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let _ = c.read(&mut req);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n");
+                let _ = c.write_all(chunk);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("lumen-rec-{}", std::process::id()));
+        let file = dir.join("rec.ts");
+        let _ = std::fs::remove_file(&file);
+        let stop_at = chrono::Utc::now().timestamp() + 30;
+        let h = super::record(format!("http://127.0.0.1:{port}/live/1.ts"), file.to_string_lossy().into_owned(), stop_at, String::new());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while h.bytes.load(std::sync::atomic::Ordering::Relaxed) < 12 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        h.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        while !h.done.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"FIRST-SECOND");
+        assert!(h.done.load(std::sync::atomic::Ordering::Relaxed), "a stopped recording finishes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// Counts connections and answers each with `body`, then hangs up.
+    fn counting_server(content_type: &'static str, body: Vec<u8>) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let h = hits.clone();
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(mut c) = c else { break };
+                h.fetch_add(1, Ordering::Relaxed);
+                let mut req = [0u8; 1024];
+                let _ = c.read(&mut req);
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+                let _ = c.write_all(&body);
+            }
+        });
+        (port, hits)
+    }
+
+    fn wait_done(h: &RecHandle) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !h.done.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(h.done.load(Ordering::Relaxed), "the recording finishes");
+    }
+
+    /// True if this process still has `path` open.
+    fn still_open(path: &std::path::Path) -> bool {
+        let want = std::fs::canonicalize(path).unwrap();
+        std::fs::read_dir("/proc/self/fd").unwrap().filter_map(|e| e.ok()).any(|e| std::fs::read_link(e.path()).map(|p| p == want).unwrap_or(false))
+    }
+
+    #[test]
+    fn the_size_cap_ends_the_reconnect_loop_without_a_retry() {
+        let cap = 100_000u64;
+        let (port, hits) = counting_server("video/mp2t", vec![7u8; 150_000]);
+        let dir = std::env::temp_dir().join(format!("lumen-rec-cap-{}", std::process::id()));
+        let file = dir.join("cap.ts");
+        let _ = std::fs::remove_file(&file);
+        let stop_at = chrono::Utc::now().timestamp() + 60;
+        let h = RecHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            bytes: Arc::new(AtomicU64::new(0)),
+            done: Arc::new(AtomicBool::new(false)),
+            error: Arc::new(std::sync::Mutex::new(None)),
+        };
+        let h = record_with_cap(h, format!("http://127.0.0.1:{port}/live/1.ts"), file.to_string_lossy().into_owned(), stop_at, String::new(), cap);
+        wait_done(&h);
+        // Longer than the reconnect wait, so a retry would have connected again.
+        std::thread::sleep(RECONNECT_WAIT + std::time::Duration::from_secs(1));
+        assert_eq!(hits.load(Ordering::Relaxed), 1, "the cap is not retried as a dropped connection");
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), cap, "bytes up to the cap are kept");
+        assert_eq!(h.bytes.load(Ordering::Relaxed), cap);
+        let msg = h.error.lock().unwrap().clone();
+        assert_eq!(msg, Some(record_cap_message(cap)));
+        assert!(matches!(crate::app::recording_finish(cap, msg), crate::store::RecState::Failed(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recording_stopped_at_the_cap_is_closed_and_playable() {
+        let cap = 100_000u64;
+        let (port, _) = counting_server("video/mp2t", vec![9u8; 150_000]);
+        let dir = std::env::temp_dir().join(format!("lumen-rec-cap-closed-{}", std::process::id()));
+        let file = dir.join("cap.ts");
+        let _ = std::fs::remove_file(&file);
+        let stop_at = chrono::Utc::now().timestamp() + 60;
+        let h = RecHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            bytes: Arc::new(AtomicU64::new(0)),
+            done: Arc::new(AtomicBool::new(false)),
+            error: Arc::new(std::sync::Mutex::new(None)),
+        };
+        let h = record_with_cap(h, format!("http://127.0.0.1:{port}/live/1.ts"), file.to_string_lossy().into_owned(), stop_at, String::new(), cap);
+        wait_done(&h);
+        assert!(!still_open(&file), "the file is closed once the recording is done");
+        let data = std::fs::read(&file).unwrap();
+        assert_eq!(data.len() as u64, cap);
+        assert!(data.iter().all(|&b| b == 9), "what was written is intact");
+        let msg = h.error.lock().unwrap().clone().unwrap();
+        let state = crate::app::recording_finish(data.len() as u64, Some(msg));
+        assert!(crate::app::App::can_play_recording(&state, data.len() as u64), "the partial file can still be played");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn an_hls_recording_stops_at_the_cap_without_a_retry() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let playlists = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pl = playlists.clone();
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(mut c) = c else { break };
+                let mut req = [0u8; 1024];
+                let n = c.read(&mut req).unwrap_or(0);
+                let req = String::from_utf8_lossy(&req[..n]).into_owned();
+                if req.starts_with("GET /live/seg") {
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n");
+                    let _ = c.write_all(&vec![5u8; 30_000]);
+                } else {
+                    let k = pl.fetch_add(1, Ordering::Relaxed);
+                    // A live playlist with no ENDLIST, with one new piece each time it is asked for.
+                    let body = format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{k}\n#EXTINF:2,\nseg{k}.ts\n");
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nConnection: close\r\n\r\n{body}");
+                }
+            }
+        });
+        let cap = 50_000u64;
+        let dir = std::env::temp_dir().join(format!("lumen-rec-hls-cap-{}", std::process::id()));
+        let file = dir.join("cap.ts");
+        let _ = std::fs::remove_file(&file);
+        let stop_at = chrono::Utc::now().timestamp() + 60;
+        let h = RecHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            bytes: Arc::new(AtomicU64::new(0)),
+            done: Arc::new(AtomicBool::new(false)),
+            error: Arc::new(std::sync::Mutex::new(None)),
+        };
+        let h = record_with_cap(h, format!("http://127.0.0.1:{port}/live/index.m3u8"), file.to_string_lossy().into_owned(), stop_at, String::new(), cap);
+        wait_done(&h);
+        let asked = playlists.load(Ordering::Relaxed);
+        std::thread::sleep(RECONNECT_WAIT + std::time::Duration::from_secs(1));
+        assert_eq!(playlists.load(Ordering::Relaxed), asked, "the cap is not retried");
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), cap);
+        assert!(!still_open(&file), "the file is closed once the recording is done");
+        assert_eq!(h.error.lock().unwrap().clone(), Some(record_cap_message(cap)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

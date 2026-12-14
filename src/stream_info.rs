@@ -6,6 +6,7 @@
 //! `VideoPlayer.streamInfo`).
 
 use crate::theme::{self, alpha, Ui};
+use crate::video::State;
 use crate::widgets;
 use eframe::egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind};
 use std::collections::VecDeque;
@@ -18,8 +19,10 @@ pub const HISTORY: usize = 60;
 pub struct Info {
     pub width: u32,
     pub height: u32,
-    /// Frames actually handed to the screen per second (measured).
+    /// New pictures acquired by the app's renderer per second.
     pub fps: f32,
+    /// Frames released to the video surface by the decoder per second.
+    pub decoder_fps: Option<f32>,
     /// Frame rate the stream declares, when it does.
     pub nominal_fps: f32,
     pub codec: String,
@@ -50,6 +53,7 @@ impl Info {
                     }
                 }
                 "fps" => i.fps = v.parse().unwrap_or(0.0),
+                "decoder_fps" => i.decoder_fps = v.parse().ok(),
                 "nominal_fps" => i.nominal_fps = v.parse().unwrap_or(0.0),
                 "codec" => i.codec = v.clone(),
                 "hdr" => i.hdr = v.clone(),
@@ -94,35 +98,59 @@ impl Info {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Health {
     Smooth,
-    Struggling,
+    LowBuffer,
     Buffering,
+    DecoderDrops,
+    DecoderStalled,
+    PictureStalled,
+    PictureSlow,
+    Paused,
+    Waiting,
 }
 
 impl Health {
     pub fn word(self) -> &'static str {
         match self {
             Health::Smooth => "Smooth",
-            Health::Struggling => "Struggling",
+            Health::LowBuffer => "Low buffer",
             Health::Buffering => "Buffering",
+            Health::DecoderDrops => "Decoder dropping frames",
+            Health::DecoderStalled => "Decoder stalled",
+            Health::PictureStalled => "Picture stalled",
+            Health::PictureSlow => "Picture skipping frames",
+            Health::Paused => "Paused",
+            Health::Waiting => "Waiting for playback",
         }
     }
 
     fn colour(self) -> Color32 {
         match self {
             Health::Smooth => Color32::from_rgb(102, 187, 106),
-            Health::Struggling => Color32::from_rgb(255, 183, 77),
-            Health::Buffering => Color32::from_rgb(239, 83, 80),
+            Health::LowBuffer | Health::DecoderDrops | Health::PictureSlow => Color32::from_rgb(255, 183, 77),
+            Health::Buffering | Health::DecoderStalled | Health::PictureStalled => Color32::from_rgb(239, 83, 80),
+            Health::Paused | Health::Waiting => Color32::LIGHT_GRAY,
         }
     }
 }
 
-/// Buffering while the engine waits; Struggling when under 2 s is stored or over 1% of
-/// frames are dropped; otherwise Smooth.
-pub fn health(i: &Info, buffering: bool) -> Health {
-    if buffering {
+/// Judge the current sample using the engine state and the rates on both sides of the surface.
+pub fn health(i: &Info, state: State, buffering: bool) -> Health {
+    if state == State::Paused {
+        Health::Paused
+    } else if buffering {
         Health::Buffering
-    } else if i.buffer_ms < 2000 || i.dropped_pct() > 1.0 {
-        Health::Struggling
+    } else if state != State::Playing {
+        Health::Waiting
+    } else if i.fps == 0.0 && i.decoder_fps.is_some_and(|fps| fps > 0.0) {
+        Health::PictureStalled
+    } else if i.dropped_pct() > 1.0 {
+        Health::DecoderDrops
+    } else if i.width > 0 && i.fps == 0.0 && i.decoder_fps == Some(0.0) {
+        Health::DecoderStalled
+    } else if i.decoder_fps.is_some_and(|fps| fps >= 10.0 && i.fps < fps * 0.8) {
+        Health::PictureSlow
+    } else if i.buffer_ms < 2000 {
+        Health::LowBuffer
     } else {
         Health::Smooth
     }
@@ -146,6 +174,7 @@ pub fn sample() -> Info {
         width: 1920,
         height: 1080,
         fps: 49.8,
+        decoder_fps: Some(50.0),
         nominal_fps: 50.0,
         codec: "H.264 High".into(),
         hdr: "SDR".into(),
@@ -161,7 +190,7 @@ pub fn sample() -> Info {
 
 /// Draw the panel in the top-right title-safe corner. `compact` forces one line (also used
 /// while an error card is up, so the two never overlap).
-pub fn paint(p: &Painter, screen: Rect, t: &Ui, mode: u8, info: Option<&Info>, hist: &VecDeque<f32>, buffering: bool, compact: bool) {
+pub fn paint(p: &Painter, screen: Rect, t: &Ui, mode: u8, info: Option<&Info>, hist: &VecDeque<f32>, status: crate::video::Status, compact: bool) {
     if mode == 0 {
         return;
     }
@@ -172,7 +201,7 @@ pub fn paint(p: &Painter, screen: Rect, t: &Ui, mode: u8, info: Option<&Info>, h
         pill(p, right, top, t, "Stream info · waiting for the stream…", None);
         return;
     };
-    let h = health(i, buffering);
+    let h = health(i, status.state, status.buffering);
     if mode == 1 || compact {
         let mut parts = vec![];
         if !i.quality().is_empty() {
@@ -183,6 +212,9 @@ pub fn paint(p: &Painter, screen: Rect, t: &Ui, mode: u8, info: Option<&Info>, h
         }
         parts.push(mbps(i.kbps));
         parts.push(format!("Buffer {:.1} s", i.buffer_ms as f64 / 1000.0));
+        if h != Health::Smooth {
+            parts.push(h.word().into());
+        }
         pill(p, right, top, t, &parts.join("  ·  "), Some(h));
         return;
     }
@@ -207,11 +239,13 @@ fn detailed(p: &Painter, right: f32, top: f32, t: &Ui, i: &Info, hist: &VecDeque
     let row = 24.0;
     let mut rows: Vec<(&str, String)> = vec![];
     if i.width > 0 {
-        let fps = if i.fps > 0.0 { format!(" · {:.0} fps", i.fps) } else { String::new() };
-        rows.push(("Video", format!("{}×{}{}", i.width, i.height, fps)));
+        rows.push(("Video", i.quality()));
         let fmt = [i.codec.as_str(), i.hdr.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         if !fmt.is_empty() {
             rows.push(("", fmt));
+        }
+        if let Some(fps) = i.decoder_fps {
+            rows.push(("Frames", format!("{fps:.0} decoded / {:.0} acquired", i.fps)));
         }
     }
     if !i.audio.is_empty() {
@@ -219,7 +253,9 @@ fn detailed(p: &Painter, right: f32, top: f32, t: &Ui, i: &Info, hist: &VecDeque
     }
     rows.push(("Bitrate", mbps(i.kbps)));
     rows.push(("Buffer", format!("{:.1} s", i.buffer_ms as f64 / 1000.0)));
-    rows.push(("Dropped", if i.dropped == 0 { "None".into() } else { format!("{} ({:.1}%)", i.dropped, i.dropped_pct()) }));
+    if i.decoder_fps.is_some() {
+        rows.push(("Drops", format!("{} in the last second ({:.1}%)", i.dropped, i.dropped_pct())));
+    }
     if let Some(hw) = i.hardware() {
         rows.push(("Decoder", if hw { "Hardware".into() } else { "Software".into() }));
     }
@@ -289,14 +325,28 @@ mod tests {
         assert_eq!(i.quality(), "1080p50");
         assert_eq!(i.hardware(), Some(true));
         assert!((i.dropped_pct() - 0.5).abs() < 0.01);
-        assert_eq!(health(&i, false), Health::Smooth);
-        assert_eq!(health(&i, true), Health::Buffering);
+        assert_eq!(health(&i, State::Playing, false), Health::Smooth);
+        assert_eq!(health(&i, State::Playing, true), Health::Buffering);
         let thin = Info { buffer_ms: 1500, ..i.clone() };
-        assert_eq!(health(&thin, false), Health::Struggling);
+        assert_eq!(health(&thin, State::Playing, false), Health::LowBuffer);
         let dropping = Info { dropped: 50, shown: 950, ..i };
-        assert_eq!(health(&dropping, false), Health::Struggling);
+        assert_eq!(health(&dropping, State::Playing, false), Health::DecoderDrops);
         assert!(Info::parse(&[]).is_none());
         assert_eq!(Info { video_decoder: "c2.android.avc.decoder".into(), ..Default::default() }.hardware(), Some(false));
+    }
+
+    #[test]
+    fn a_slow_or_stalled_picture_is_distinct_from_buffering_and_pause() {
+        let stalled = Info::parse(&pairs("fps\t0.0\ndecoder_fps\t50.0\nbuffer_ms\t8000\n")).unwrap();
+        assert_eq!(health(&stalled, State::Playing, false), Health::PictureStalled);
+        assert_eq!(health(&stalled, State::Paused, false), Health::Paused);
+        assert_eq!(health(&stalled, State::Playing, true), Health::Buffering);
+        let slow = Info { fps: 12.0, ..stalled };
+        assert_eq!(health(&slow, State::Playing, false), Health::PictureSlow);
+        let decoder_stalled = Info { width: 1920, fps: 0.0, decoder_fps: Some(0.0), ..slow };
+        assert_eq!(health(&decoder_stalled, State::Playing, false), Health::DecoderStalled);
+        let audio_only = Info { width: 0, ..decoder_stalled };
+        assert_eq!(health(&audio_only, State::Playing, false), Health::Smooth);
     }
 
     #[test]
