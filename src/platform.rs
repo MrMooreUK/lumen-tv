@@ -209,20 +209,91 @@ pub fn ensure_install_allowed() -> Result<(), String> {
 }
 
 /// Hand a downloaded APK to Android's installer. The TV then asks the user to confirm.
-pub fn install_apk(path: &std::path::Path) -> Result<(), String> {
+/// First Android reads the APK's package, versionCode and signer and `updater::verify_apk`
+/// checks them against this app and `advertised_code`; any mismatch deletes the file.
+pub fn install_apk(path: &std::path::Path, advertised_code: u32) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
         let _ = std::fs::remove_file(data_dir().join("install-status.txt"));
         let _ = std::fs::remove_file(data_dir().join("install-status.txt.tmp"));
+        let checked = with_activity(|env, activity| {
+            let info = archive_info(env, activity, path)?;
+            crate::updater::verify_apk(&info, crate::updater::version_code(), advertised_code)
+        });
+        if let Err(e) = checked {
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
         let len = std::fs::metadata(path).map_err(|e| format!("Could not read the update: {e}"))?.len() as i64;
         let file = std::fs::File::open(path).map_err(|e| format!("Could not read the update: {e}"))?;
         return with_activity(|env, activity| install_session(env, activity, file, len));
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = path;
+        let _ = (path, advertised_code);
         Err("Installing happens on the TV.".into())
     }
+}
+
+/// Package, versionCode and signing certificates of an APK file, from
+/// PackageManager.getPackageArchiveInfo. API 28+ reads SigningInfo.getApkContentsSigners
+/// (GET_SIGNING_CERTIFICATES); older TVs read PackageInfo.signatures (GET_SIGNATURES).
+#[cfg(target_os = "android")]
+fn archive_info(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, path: &std::path::Path) -> Result<crate::updater::ApkInfo, String> {
+    use jni::objects::{JByteArray, JObject, JObjectArray, JString, JValue};
+    const GET_SIGNATURES: i32 = 0x0000_0040;
+    const GET_SIGNING_CERTIFICATES: i32 = 0x0800_0000;
+    let refused = || "The update is not a valid Lumen TV app.".to_string();
+    let sdk = sdk_int(env)?;
+    let pm = env.call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    let jpath = env.new_string(path.to_str().ok_or_else(refused)?).map_err(|e| e.to_string())?;
+    let flags = if sdk >= 28 { GET_SIGNING_CERTIFICATES } else { GET_SIGNATURES };
+    let info = env
+        .call_method(&pm, "getPackageArchiveInfo", "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;", &[JValue::Object(&jpath), JValue::Int(flags)])
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?;
+    if exception_pending(env) || info.is_null() {
+        return Err(refused());
+    }
+    let package = env.get_field(&info, "packageName", "Ljava/lang/String;").map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    if package.is_null() {
+        return Err(refused());
+    }
+    let package: String = env.get_string(&JString::from(package)).map_err(|e| e.to_string())?.into();
+    let version_code = if sdk >= 28 {
+        env.call_method(&info, "getLongVersionCode", "()J", &[]).map_err(|e| e.to_string())?.j().map_err(|e| e.to_string())?
+    } else {
+        i64::from(env.get_field(&info, "versionCode", "I").map_err(|e| e.to_string())?.i().map_err(|e| e.to_string())?)
+    };
+    let sigs: JObject = if sdk >= 28 {
+        let signing = env.get_field(&info, "signingInfo", "Landroid/content/pm/SigningInfo;").map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+        if signing.is_null() {
+            return Err(refused());
+        }
+        env.call_method(&signing, "getApkContentsSigners", "()[Landroid/content/pm/Signature;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?
+    } else {
+        env.get_field(&info, "signatures", "[Landroid/content/pm/Signature;").map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?
+    };
+    if exception_pending(env) || sigs.is_null() {
+        return Err(refused());
+    }
+    let sigs = JObjectArray::from(sigs);
+    let n = env.get_array_length(&sigs).map_err(|e| e.to_string())?;
+    let mut signers = Vec::new();
+    // verify_apk wants exactly one signer; reading a handful is enough to tell.
+    for i in 0..n.min(4) {
+        let sig = env.get_object_array_element(&sigs, i).map_err(|e| e.to_string())?;
+        if sig.is_null() {
+            return Err(refused());
+        }
+        let der = env.call_method(&sig, "toByteArray", "()[B", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+        signers.push(env.convert_byte_array(JByteArray::from(der)).map_err(|e| e.to_string())?);
+    }
+    if n > 4 {
+        signers.push(Vec::new());
+    }
+    Ok(crate::updater::ApkInfo { package, version_code, signers })
 }
 
 /// `Some` once the installer reports a final result. `None` while it is still waiting.
@@ -329,7 +400,11 @@ fn install_session(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, mut 
     use jni::objects::JValue;
     use std::io::Read;
     let sdk = sdk_int(env)?;
+    let pkg = package_name(env, activity)?;
     let params = env.new_object("android/content/pm/PackageInstaller$SessionParams", "(I)V", &[JValue::Int(1)]).map_err(|e| e.to_string())?;
+    // The session only accepts an APK for this app (API 21+); anything else fails the commit.
+    let pkg_j = env.new_string(&pkg).map_err(|e| e.to_string())?;
+    env.call_method(&params, "setAppPackageName", "(Ljava/lang/String;)V", &[JValue::Object(&pkg_j)]).map_err(|e| e.to_string())?;
     if sdk >= 26 {
         env.call_method(&params, "setSize", "(J)V", &[JValue::Long(len)]).map_err(|e| e.to_string())?;
     }
@@ -380,7 +455,6 @@ fn install_session(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, mut 
     env.call_method(&session, "fsync", "(Ljava/io/OutputStream;)V", &[JValue::Object(&out)]).map_err(|e| e.to_string())?;
     env.call_method(&out, "close", "()V", &[]).map_err(|e| e.to_string())?;
 
-    let pkg = package_name(env, activity)?;
     let action = env.new_string("tv.lumen.player.INSTALL_RESULT").map_err(|e| e.to_string())?;
     let callback = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).map_err(|e| e.to_string())?;
     let class_name = env.new_string("tv.lumen.player.InstallResult").map_err(|e| e.to_string())?;

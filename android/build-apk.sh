@@ -14,6 +14,15 @@ JAR="$SDK/platforms/android-35/android.jar"
 TC="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)"
 export PATH="$HOME/.cargo/bin:$PATH"
 
+# The signing key every TV already trusts. Never make a new one here: an APK signed with any
+# other key will not install over the app, and the app's own update check refuses it.
+KS="$HOME/.android/lumen-tv.keystore"
+if [ ! -f "$KS" ]; then
+  echo "Missing signing key: $KS" >&2
+  echo "Restore it from your backup. Building with a new key would make an APK no TV accepts as an update." >&2
+  exit 1
+fi
+
 PASS_FILE="android/keystore.pass"
 if [ -n "${LUMEN_KS_PASS:-}" ]; then
   KS_PASS="$LUMEN_KS_PASS"
@@ -74,13 +83,7 @@ cargo build --release --lib --target armv7-linux-androideabi
 (cd "$OUT" && "$BT/aapt" add unsigned.apk classes*.dex lib/arm64-v8a/*.so lib/armeabi-v7a/*.so >/dev/null)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
-# Sideloading only needs a self-made signing key; it is created once and reused so updates install over the top.
-KS="$HOME/.android/lumen-tv.keystore"
-if [ ! -f "$KS" ]; then
-  mkdir -p "$HOME/.android"
-  keytool -genkeypair -keystore "$KS" -storepass "$KS_PASS" -keypass "$KS_PASS" -alias lumentv \
-    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Lumen TV" >/dev/null 2>&1
-fi
+# Signed with the existing key checked at the top ($KS); updates install over the top only with it.
 "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --ks-key-alias lumentv \
   --out dist/LumenTV.apk "$OUT/aligned.apk"
 "$BT/apksigner" verify dist/LumenTV.apk
