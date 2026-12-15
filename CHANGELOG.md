@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An HLS playlist used for a recording now fails clearly if it is over 10 MB, instead of being silently cut short.
+- Recordings stop at 8 GB so a long high-bitrate stream cannot fill the TV's storage. Reaching that size ends the recording instead of reconnecting. The partial file is closed and can still be played, and the recordings list says why it stopped.
+- Logins in a TV-refused error shown on the update screen are hidden, same as in the log.
+- Logins in `/Live/...` (any case), `/live/USER/PASS` with nothing after, and `#password=` fragments are hidden in error text.
+- Also hidden: logins with percent-encoded separators (`live%2FUSER%2FPASS`, `password%3D...`), `#/password=` fragments, `access_token=`, and `/live/USER` with no password after it.
+- A failed built-in player open is written to the log once, not on every status poll.
+
 ## 2.3.2
 
 - Aurora is now the default theme on new installs. Existing installations keep their saved theme.

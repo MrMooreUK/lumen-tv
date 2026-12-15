@@ -286,7 +286,7 @@ fn with_activity<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> 
     match (result, thrown) {
         (Err(_), Some(text)) => {
             log::error!("android: {}", crate::redact::redact_urls(&text));
-            Err(format!("The TV refused this step ({text})."))
+            Err(crate::redact::refused_step(&text))
         }
         (r, _) => r,
     }
