@@ -9,8 +9,34 @@ use eframe::egui;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Most connections served at once. Each one is a thread, so a device on the home network
+/// opening many connections must not be able to create threads without limit.
+const MAX_CONNECTIONS: usize = 16;
+static OPEN_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Holds one place in [`MAX_CONNECTIONS`] until dropped.
+struct Conn;
+
+impl Conn {
+    fn take() -> Option<Conn> {
+        if OPEN_CONNECTIONS.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+            OPEN_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+            None
+        } else {
+            Some(Conn)
+        }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        OPEN_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 pub struct Submission {
     pub kind: SourceKind,
@@ -64,9 +90,15 @@ impl PhoneLink {
             .name("phone-link".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
+                    let Some(conn) = Conn::take() else {
+                        // Too many open at once: drop this one instead of starting another thread.
+                        drop(stream);
+                        continue;
+                    };
                     let (t3, tx3, c3, f3) = (t2.clone(), tx.clone(), ctx.clone(), f2.clone());
                     // One thread per connection: a player streaming a recording must not block the form.
                     std::thread::spawn(move || {
+                        let _conn = conn;
                         let _ = serve(stream, &t3, &tx3, &c3, &f3);
                     });
                 }
@@ -130,10 +162,15 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
         return Ok(());
     }
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let started = Instant::now();
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
-    // Headers, then the body (Content-Length), at most 64 KB.
+    // Headers, then the body (Content-Length), at most 64 KB, and within 15 seconds in all:
+    // a client that sends one byte at a time cannot hold the thread open forever.
     let head_end = loop {
+        if started.elapsed() > Duration::from_secs(15) {
+            return Ok(());
+        }
         let n = s.read(&mut chunk)?;
         if n == 0 {
             return Ok(());
@@ -167,6 +204,9 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
     let _ = lines;
     let len: usize = header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0).min(65536);
     while buf.len() < head_end + len {
+        if started.elapsed() > Duration::from_secs(15) {
+            return Ok(());
+        }
         let n = s.read(&mut chunk)?;
         if n == 0 {
             break;
@@ -303,6 +343,15 @@ mod tests {
         assert_eq!(super::decode("http%3A%2F%2Fa.b%2Fx.m3u%3Fu%3D1"), "http://a.b/x.m3u?u=1");
         assert_eq!(super::decode("My+list"), "My list");
         assert_eq!(super::decode("100%"), "100%");
+    }
+
+    #[test]
+    fn connections_are_capped() {
+        let held: Vec<super::Conn> = (0..super::MAX_CONNECTIONS).filter_map(|_| super::Conn::take()).collect();
+        assert_eq!(held.len(), super::MAX_CONNECTIONS);
+        assert!(super::Conn::take().is_none(), "a further connection is turned away");
+        drop(held);
+        assert!(super::Conn::take().is_some(), "a place is free again once a connection ends");
     }
 
     #[test]
