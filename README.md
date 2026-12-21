@@ -1,5 +1,9 @@
 # Lumen TV
 
+**[Visit the official Lumen TV website](https://mrmooreuk.github.io/lumen-tv/) · [Install on your TV](https://mrmooreuk.github.io/lumen-tv/#install) · [Download the latest APK](https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk)**
+
+TV shortcut: **[is.gd/lumentvuk](https://is.gd/lumentvuk)** redirects to the official site.
+
 IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes playlist. No channels are included.
 
 Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Video plays in the app's own full-screen player. It runs Media3 ExoPlayer on the TV's hardware decoders, with channel zapping, an info banner, and pause and seek. Just Player, MX Player, or VLC can be chosen instead in Settings → Player. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
