@@ -479,6 +479,11 @@ public final class VideoPlayer implements Player.Listener, Application.ActivityL
 
     /** Shrink the app to a corner. False when this television has no picture-in-picture. */
     public boolean enterPip() {
+        // Rust calls this on the UI thread. Waiting for main from there blocks the very
+        // thread the posted call needs, stalling the picture for a second and always failing.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return enterPipOnMain();
+        }
         final boolean[] ok = new boolean[] {false};
         final CountDownLatch latch = new CountDownLatch(1);
         main.post(new Runnable() {

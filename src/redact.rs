@@ -102,9 +102,14 @@ fn decode_separators(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            let hex = &s[i + 1..i + 3];
-            let rep = if hex.eq_ignore_ascii_case("2f") { Some('/') } else if hex.eq_ignore_ascii_case("3d") { Some('=') } else { None };
+        // Read the two digits as bytes: slicing the string at i + 1..i + 3 panics when a
+        // percent sign is followed by part of a multibyte character (for example "%aé").
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            let rep = match (b[i + 1].to_ascii_lowercase(), b[i + 2].to_ascii_lowercase()) {
+                (b'2', b'f') => Some('/'),
+                (b'3', b'd') => Some('='),
+                _ => None,
+            };
             if let Some(c) = rep {
                 out.push(c);
                 i += 3;
@@ -205,6 +210,14 @@ mod tests {
         assert_eq!(redact_urls("http://h/live/1.ts"), "http://h/live/1.ts");
         assert_eq!(redact_urls("http://h/live/1.ts?x=a%20b"), "http://h/live/1.ts?x=a%20b");
         assert_eq!(redact_urls("caf\u{e9} http://h/a%2"), "caf\u{e9} http://h/a%2");
+    }
+
+    #[test]
+    fn a_percent_before_a_multibyte_character_does_not_panic() {
+        // Used to panic ("byte index is not a char boundary") while hiding an encoded login.
+        assert_eq!(super::redact_urls("bad http://h/%a\u{e9}"), "bad http://h/%a\u{e9}");
+        assert_eq!(super::redact_urls("bad http://h/%\u{20ac}?x=1"), "bad http://h/%\u{20ac}?x=1");
+        assert_eq!(super::redact_urls("http://h/live/FAKEU/FAKEP/%\u{20ac}"), "http://h/live/***/***/%\u{20ac}");
     }
 
     #[test]
