@@ -2,7 +2,7 @@
 
 **[Visit the official Lumen TV website](https://mrmooreuk.github.io/lumen-tv/) · [Install on your TV](https://mrmooreuk.github.io/lumen-tv/#install) · [Download the latest APK](https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk)**
 
-TV shortcut: **[is.gd/lumentvuk](https://is.gd/lumentvuk)** redirects to the official site.
+TV shortcut: **[v.gd/lumentv](https://v.gd/lumentv)** redirects to the official site.
 
 IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes playlist. No channels are included.
 
