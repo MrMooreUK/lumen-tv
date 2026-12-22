@@ -9,6 +9,8 @@ for (const button of document.querySelectorAll("[data-mode]")) {
     const mode = button.dataset.mode;
     const [label,title,description,tiles] = modes[mode];
     tv.dataset.current = mode;
+    document.querySelector('#guide-view').hidden = mode !== 'Guide';
+    document.querySelector('#tiles').hidden = mode === 'Guide';
     for (const sibling of document.querySelectorAll("[data-mode]")) sibling.setAttribute("aria-pressed", String(sibling === button));
     for (const item of tv.querySelectorAll("[data-label]")) item.classList.toggle("on", item.dataset.label === mode);
     document.querySelector("#screen-label").textContent = label;
