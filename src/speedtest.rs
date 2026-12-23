@@ -34,9 +34,14 @@ pub struct Outcome {
 pub enum Phase {
     Idle,
     /// Seconds elapsed and the speed so far.
-    Testing { elapsed: f64, mbps: f64 },
+    Testing {
+        elapsed: f64,
+        mbps: f64,
+    },
     /// The provider check after the download.
-    Provider { mbps: f64 },
+    Provider {
+        mbps: f64,
+    },
     Done(Outcome),
     Failed(String),
 }
@@ -61,7 +66,12 @@ pub struct SpeedTest {
 
 impl SpeedTest {
     pub fn new(provider: Option<String>) -> Self {
-        SpeedTest { phase: Phase::Idle, started: None, shared: Arc::new(Shared::default()), provider }
+        SpeedTest {
+            phase: Phase::Idle,
+            started: None,
+            shared: Arc::new(Shared::default()),
+            provider,
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -76,7 +86,10 @@ impl SpeedTest {
         let shared = Arc::new(Shared::default());
         self.shared = shared.clone();
         self.started = Some(Instant::now());
-        self.phase = Phase::Testing { elapsed: 0.0, mbps: 0.0 };
+        self.phase = Phase::Testing {
+            elapsed: 0.0,
+            mbps: 0.0,
+        };
         let provider = self.provider.clone();
         let ctx = ctx.clone();
         std::thread::Builder::new()
@@ -110,11 +123,19 @@ impl SpeedTest {
             return;
         }
         let elapsed = self.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
-        let mbps = mbps(self.shared.bytes.load(Ordering::Relaxed), elapsed.min(TEST_S));
+        let mbps = mbps(
+            self.shared.bytes.load(Ordering::Relaxed),
+            elapsed.min(TEST_S),
+        );
         self.phase = if self.shared.provider_started.load(Ordering::Relaxed) {
-            Phase::Provider { mbps: final_mbps(&self.shared) }
+            Phase::Provider {
+                mbps: final_mbps(&self.shared),
+            }
         } else {
-            Phase::Testing { elapsed: elapsed.min(TEST_S), mbps }
+            Phase::Testing {
+                elapsed: elapsed.min(TEST_S),
+                mbps,
+            }
         };
         if matches!(self.phase, Phase::Testing { .. }) {
             ctx.request_repaint();
@@ -131,7 +152,11 @@ impl Drop for SpeedTest {
 }
 
 fn mbps(bytes: u64, secs: f64) -> f64 {
-    if secs <= 0.0 { 0.0 } else { bytes as f64 * 8.0 / secs / 1_000_000.0 }
+    if secs <= 0.0 {
+        0.0
+    } else {
+        bytes as f64 * 8.0 / secs / 1_000_000.0
+    }
 }
 
 fn final_mbps(s: &Shared) -> f64 {
@@ -184,10 +209,13 @@ fn run(s: &Arc<Shared>, provider: Option<&str>) -> Result<Outcome, String> {
         })
         .collect();
     // Note the bytes at the end of the warm-up, so opening connections do not lower the result.
-    while Instant::now() < start + Duration::from_secs_f64(WARMUP_S) && !s.cancel.load(Ordering::Relaxed) {
+    while Instant::now() < start + Duration::from_secs_f64(WARMUP_S)
+        && !s.cancel.load(Ordering::Relaxed)
+    {
         std::thread::sleep(Duration::from_millis(50));
     }
-    s.warm_bytes.store(s.bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+    s.warm_bytes
+        .store(s.bytes.load(Ordering::Relaxed), Ordering::Relaxed);
     for w in workers {
         let _ = w.join();
     }
@@ -197,7 +225,12 @@ fn run(s: &Arc<Shared>, provider: Option<&str>) -> Result<Outcome, String> {
     let mbps = final_mbps(s);
     if s.bytes.load(Ordering::Relaxed) == 0 {
         let why = errors.lock().unwrap().first().cloned().unwrap_or_default();
-        return Err(format!("Could not reach the internet test server ({SERVER}). {}", crate::redact::redact_urls(&why)).trim().to_string());
+        return Err(format!(
+            "Could not reach the internet test server ({SERVER}). {}",
+            crate::redact::redact_urls(&why)
+        )
+        .trim()
+        .to_string());
     }
     s.provider_started.store(true, Ordering::Relaxed);
     let provider = provider.map(|u| ping(&agent, u));
@@ -207,7 +240,14 @@ fn run(s: &Arc<Shared>, provider: Option<&str>) -> Result<Outcome, String> {
 /// Time until the provider's server answers (any HTTP status counts: it is reachable).
 fn ping(agent: &ureq::Agent, url: &str) -> Result<u64, String> {
     let t = Instant::now();
-    match agent.get(url).config().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().call() {
+    match agent
+        .get(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(8)))
+        .http_status_as_error(false)
+        .build()
+        .call()
+    {
         Ok(_) => Ok(t.elapsed().as_millis() as u64),
         Err(e) => Err(crate::redact::redact_urls(&e.to_string())),
     }
@@ -235,7 +275,10 @@ pub fn verdict(o: &Outcome) -> (&'static str, String, &'static str) {
     } else if m >= HD_MBPS {
         ("Good for HD", "HD plays smoothly. 4K may pause to buffer.")
     } else if m >= 3.0 {
-        ("Standard quality only", "Standard quality plays. HD may pause to buffer.")
+        (
+            "Standard quality only",
+            "Standard quality plays. HD may pause to buffer.",
+        )
     } else {
         ("Too slow for TV", "Channels will pause to buffer often.")
     };
@@ -269,7 +312,11 @@ mod tests {
         assert!(verdict(&o(12.0, None)).1.contains("4K may pause"));
         assert_eq!(verdict(&o(4.0, None)).0, "Standard quality only");
         assert_eq!(verdict(&o(1.0, None)).0, "Too slow for TV");
-        assert!(verdict(&o(60.0, Some(Err("timeout".into())))).2.contains("provider"));
+        assert!(
+            verdict(&o(60.0, Some(Err("timeout".into()))))
+                .2
+                .contains("provider")
+        );
         assert!(gauge(8.0) < gauge(25.0) && gauge(25.0) < gauge(100.0));
         assert_eq!(gauge(1000.0), 1.0);
     }
@@ -277,11 +324,32 @@ mod tests {
     #[test]
     fn provider_root_drops_the_login() {
         use crate::store::{PlaylistSource, SourceKind};
-        let m3u = PlaylistSource { enabled: true, location: "http://user:pw@tv.example:8080/get.php?username=u&password=p".into(), ..Default::default() };
-        assert_eq!(provider_root(&[m3u]).as_deref(), Some("http://tv.example:8080/"));
-        let xt = PlaylistSource { enabled: true, kind: SourceKind::Xtream, location: "https://panel.example".into(), username: "u".into(), password: "p".into(), ..Default::default() };
-        assert_eq!(provider_root(&[xt]).as_deref(), Some("https://panel.example/"));
-        let file = PlaylistSource { enabled: true, location: "/sdcard/list.m3u".into(), ..Default::default() };
+        let m3u = PlaylistSource {
+            enabled: true,
+            location: "http://user:pw@tv.example:8080/get.php?username=u&password=p".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            provider_root(&[m3u]).as_deref(),
+            Some("http://tv.example:8080/")
+        );
+        let xt = PlaylistSource {
+            enabled: true,
+            kind: SourceKind::Xtream,
+            location: "https://panel.example".into(),
+            username: "u".into(),
+            password: "p".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            provider_root(&[xt]).as_deref(),
+            Some("https://panel.example/")
+        );
+        let file = PlaylistSource {
+            enabled: true,
+            location: "/sdcard/list.m3u".into(),
+            ..Default::default()
+        };
         assert_eq!(provider_root(&[file]), None);
     }
 }

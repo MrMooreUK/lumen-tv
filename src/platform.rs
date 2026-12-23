@@ -16,8 +16,16 @@ static SCREEN: OnceLock<usize> = OnceLock::new();
 #[cfg(target_os = "android")]
 fn screen() -> (jni::objects::JObject<'static>, bool) {
     match SCREEN.get() {
-        Some(p) if *p != 0 => (unsafe { jni::objects::JObject::from_raw(*p as jni::sys::jobject) }, true),
-        _ => (unsafe { jni::objects::JObject::from_raw(ndk_context::android_context().context().cast()) }, false),
+        Some(p) if *p != 0 => (
+            unsafe { jni::objects::JObject::from_raw(*p as jni::sys::jobject) },
+            true,
+        ),
+        _ => (
+            unsafe {
+                jni::objects::JObject::from_raw(ndk_context::android_context().context().cast())
+            },
+            false,
+        ),
     }
 }
 
@@ -31,7 +39,9 @@ pub fn init_android(app: &winit::platform::android::activity::AndroidApp) {
     let screen = app.activity_as_ptr() as usize;
     let _ = SCREEN.set(screen);
     crate::video::set_activity(screen);
-    let internal = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
+    let internal = app
+        .internal_data_path()
+        .unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
     let external = app.external_data_path().unwrap_or_else(|| internal.clone());
     let _ = DIRS.set((internal, external));
 }
@@ -41,7 +51,9 @@ fn app_dirs() -> Option<&'static (PathBuf, PathBuf)> {
 }
 
 fn preview_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("Lumen TV")
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Lumen TV")
 }
 
 /// Saved state (playlists, settings, favourites…).
@@ -81,7 +93,14 @@ pub fn backup_file() -> PathBuf {
 /// (opening a player directly skips Android's "Open with" chooser); if none is installed, or the
 /// list is empty and `any` is set, the TV picks or asks.
 #[cfg(target_os = "android")]
-pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages: &[&str], any: bool) -> Result<String, String> {
+pub fn open_video(
+    url: &str,
+    title: &str,
+    ua: Option<&str>,
+    mime: &str,
+    packages: &[&str],
+    any: bool,
+) -> Result<String, String> {
     use jni::objects::{JObject, JValue};
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
@@ -91,19 +110,43 @@ pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages
         let r = (|| -> jni::errors::Result<()> {
             let jurl = env.new_string(url)?;
             let uri = env
-                .call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&jurl)])?
+                .call_static_method(
+                    "android/net/Uri",
+                    "parse",
+                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    &[JValue::Object(&jurl)],
+                )?
                 .l()?;
             let action = env.new_string("android.intent.action.VIEW")?;
-            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
+            let intent = env.new_object(
+                "android/content/Intent",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&action)],
+            )?;
             let jmime = env.new_string(mime)?;
-            env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&uri), JValue::Object(&jmime)])?;
+            env.call_method(
+                &intent,
+                "setDataAndType",
+                "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&uri), JValue::Object(&jmime)],
+            )?;
             if let Some(p) = pkg {
                 let jp = env.new_string(p)?;
-                env.call_method(&intent, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&jp)])?;
+                env.call_method(
+                    &intent,
+                    "setPackage",
+                    "(Ljava/lang/String;)Landroid/content/Intent;",
+                    &[JValue::Object(&jp)],
+                )?;
             }
             let k = env.new_string("title")?;
             let v = env.new_string(title)?;
-            env.call_method(&intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&k), JValue::Object(&v)])?;
+            env.call_method(
+                &intent,
+                "putExtra",
+                "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&k), JValue::Object(&v)],
+            )?;
             if let Some(ua) = ua {
                 // MX Player / Just Player read request headers as a flat String[] {name, value}.
                 let arr = env.new_object_array(2, "java/lang/String", JObject::null())?;
@@ -112,12 +155,27 @@ pub fn open_video(url: &str, title: &str, ua: Option<&str>, mime: &str, packages
                 env.set_object_array_element(&arr, 0, n)?;
                 env.set_object_array_element(&arr, 1, u)?;
                 let k = env.new_string("headers")?;
-                env.call_method(&intent, "putExtra", "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&k), JValue::Object(&arr)])?;
+                env.call_method(
+                    &intent,
+                    "putExtra",
+                    "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;",
+                    &[JValue::Object(&k), JValue::Object(&arr)],
+                )?;
             }
             if !is_screen {
-                env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)])?;
+                env.call_method(
+                    &intent,
+                    "addFlags",
+                    "(I)Landroid/content/Intent;",
+                    &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)],
+                )?;
             }
-            env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)])?;
+            env.call_method(
+                &activity,
+                "startActivity",
+                "(Landroid/content/Intent;)V",
+                &[JValue::Object(&intent)],
+            )?;
             Ok(())
         })();
         let failed = env.exception_check().unwrap_or(false);
@@ -149,7 +207,14 @@ fn player_name(pkg: &str) -> &'static str {
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn open_video(_url: &str, _title: &str, _ua: Option<&str>, _mime: &str, _packages: &[&str], _any: bool) -> Result<String, String> {
+pub fn open_video(
+    _url: &str,
+    _title: &str,
+    _ua: Option<&str>,
+    _mime: &str,
+    _packages: &[&str],
+    _any: bool,
+) -> Result<String, String> {
     Err("Video plays on the TV.".into())
 }
 
@@ -168,7 +233,12 @@ pub fn ensure_install_allowed() -> Result<(), String> {
                 return Ok(());
             }
             let pm = env
-                .call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])
+                .call_method(
+                    activity,
+                    "getPackageManager",
+                    "()Landroid/content/pm/PackageManager;",
+                    &[],
+                )
                 .map_err(|e| e.to_string())?
                 .l()
                 .map_err(|e| e.to_string())?;
@@ -182,26 +252,64 @@ pub fn ensure_install_allowed() -> Result<(), String> {
                 return Ok(());
             }
             let pkg = package_name(env, activity)?;
-            let action = env.new_string("android.settings.MANAGE_UNKNOWN_APP_SOURCES").map_err(|e| e.to_string())?;
-            let intent = env
-                .new_object("android/content/Intent", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&action)])
+            let action = env
+                .new_string("android.settings.MANAGE_UNKNOWN_APP_SOURCES")
                 .map_err(|e| e.to_string())?;
-            let spec = env.new_string(format!("package:{pkg}")).map_err(|e| e.to_string())?;
+            let intent = env
+                .new_object(
+                    "android/content/Intent",
+                    "(Ljava/lang/String;)V",
+                    &[jni::objects::JValue::Object(&action)],
+                )
+                .map_err(|e| e.to_string())?;
+            let spec = env
+                .new_string(format!("package:{pkg}"))
+                .map_err(|e| e.to_string())?;
             let uri = env
-                .call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[jni::objects::JValue::Object(&spec)])
+                .call_static_method(
+                    "android/net/Uri",
+                    "parse",
+                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    &[jni::objects::JValue::Object(&spec)],
+                )
                 .map_err(|e| e.to_string())?
                 .l()
                 .map_err(|e| e.to_string())?;
-            env.call_method(&intent, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;", &[jni::objects::JValue::Object(&uri)]).map_err(|e| e.to_string())?;
+            env.call_method(
+                &intent,
+                "setData",
+                "(Landroid/net/Uri;)Landroid/content/Intent;",
+                &[jni::objects::JValue::Object(&uri)],
+            )
+            .map_err(|e| e.to_string())?;
             // The context Rust is given is the Application. startActivity on it throws
             // AndroidRuntimeException unless the intent is a new task. The Activity path
             // accepts the same flag, and it keeps Settings off this app's own task.
-            env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[jni::objects::JValue::Int(FLAG_ACTIVITY_NEW_TASK)]).map_err(|e| e.to_string())?;
-            let opened = env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[jni::objects::JValue::Object(&intent)]).is_ok();
+            env.call_method(
+                &intent,
+                "addFlags",
+                "(I)Landroid/content/Intent;",
+                &[jni::objects::JValue::Int(FLAG_ACTIVITY_NEW_TASK)],
+            )
+            .map_err(|e| e.to_string())?;
+            let opened = env
+                .call_method(
+                    activity,
+                    "startActivity",
+                    "(Landroid/content/Intent;)V",
+                    &[jni::objects::JValue::Object(&intent)],
+                )
+                .is_ok();
             if !opened || exception_pending(env) {
-                return Err("Allow Lumen TV to install unknown apps in the TV's settings, then try again.".into());
+                return Err(
+                    "Allow Lumen TV to install unknown apps in the TV's settings, then try again."
+                        .into(),
+                );
             }
-            Err("Allow Lumen TV to install unknown apps, then press Download and install again.".into())
+            Err(
+                "Allow Lumen TV to install unknown apps, then press Download and install again."
+                    .into(),
+            )
         });
     }
     #[cfg(not(target_os = "android"))]
@@ -224,8 +332,11 @@ pub fn install_apk(path: &std::path::Path, advertised_code: u32) -> Result<(), S
             let _ = std::fs::remove_file(path);
             return Err(e);
         }
-        let len = std::fs::metadata(path).map_err(|e| format!("Could not read the update: {e}"))?.len() as i64;
-        let file = std::fs::File::open(path).map_err(|e| format!("Could not read the update: {e}"))?;
+        let len = std::fs::metadata(path)
+            .map_err(|e| format!("Could not read the update: {e}"))?
+            .len() as i64;
+        let file =
+            std::fs::File::open(path).map_err(|e| format!("Could not read the update: {e}"))?;
         return with_activity(|env, activity| install_session(env, activity, file, len));
     }
     #[cfg(not(target_os = "android"))]
@@ -239,41 +350,95 @@ pub fn install_apk(path: &std::path::Path, advertised_code: u32) -> Result<(), S
 /// PackageManager.getPackageArchiveInfo. API 28+ reads SigningInfo.getApkContentsSigners
 /// (GET_SIGNING_CERTIFICATES); older TVs read PackageInfo.signatures (GET_SIGNATURES).
 #[cfg(target_os = "android")]
-fn archive_info(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, path: &std::path::Path) -> Result<crate::updater::ApkInfo, String> {
+fn archive_info(
+    env: &mut jni::JNIEnv,
+    activity: &jni::objects::JObject,
+    path: &std::path::Path,
+) -> Result<crate::updater::ApkInfo, String> {
     use jni::objects::{JByteArray, JObject, JObjectArray, JString, JValue};
     const GET_SIGNATURES: i32 = 0x0000_0040;
     const GET_SIGNING_CERTIFICATES: i32 = 0x0800_0000;
     let refused = || "The update is not a valid Lumen TV app.".to_string();
     let sdk = sdk_int(env)?;
-    let pm = env.call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-    let jpath = env.new_string(path.to_str().ok_or_else(refused)?).map_err(|e| e.to_string())?;
-    let flags = if sdk >= 28 { GET_SIGNING_CERTIFICATES } else { GET_SIGNATURES };
+    let pm = env
+        .call_method(
+            activity,
+            "getPackageManager",
+            "()Landroid/content/pm/PackageManager;",
+            &[],
+        )
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?;
+    let jpath = env
+        .new_string(path.to_str().ok_or_else(refused)?)
+        .map_err(|e| e.to_string())?;
+    let flags = if sdk >= 28 {
+        GET_SIGNING_CERTIFICATES
+    } else {
+        GET_SIGNATURES
+    };
     let info = env
-        .call_method(&pm, "getPackageArchiveInfo", "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;", &[JValue::Object(&jpath), JValue::Int(flags)])
+        .call_method(
+            &pm,
+            "getPackageArchiveInfo",
+            "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+            &[JValue::Object(&jpath), JValue::Int(flags)],
+        )
         .map_err(|e| e.to_string())?
         .l()
         .map_err(|e| e.to_string())?;
     if exception_pending(env) || info.is_null() {
         return Err(refused());
     }
-    let package = env.get_field(&info, "packageName", "Ljava/lang/String;").map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    let package = env
+        .get_field(&info, "packageName", "Ljava/lang/String;")
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?;
     if package.is_null() {
         return Err(refused());
     }
-    let package: String = env.get_string(&JString::from(package)).map_err(|e| e.to_string())?.into();
+    let package: String = env
+        .get_string(&JString::from(package))
+        .map_err(|e| e.to_string())?
+        .into();
     let version_code = if sdk >= 28 {
-        env.call_method(&info, "getLongVersionCode", "()J", &[]).map_err(|e| e.to_string())?.j().map_err(|e| e.to_string())?
+        env.call_method(&info, "getLongVersionCode", "()J", &[])
+            .map_err(|e| e.to_string())?
+            .j()
+            .map_err(|e| e.to_string())?
     } else {
-        i64::from(env.get_field(&info, "versionCode", "I").map_err(|e| e.to_string())?.i().map_err(|e| e.to_string())?)
+        i64::from(
+            env.get_field(&info, "versionCode", "I")
+                .map_err(|e| e.to_string())?
+                .i()
+                .map_err(|e| e.to_string())?,
+        )
     };
     let sigs: JObject = if sdk >= 28 {
-        let signing = env.get_field(&info, "signingInfo", "Landroid/content/pm/SigningInfo;").map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+        let signing = env
+            .get_field(&info, "signingInfo", "Landroid/content/pm/SigningInfo;")
+            .map_err(|e| e.to_string())?
+            .l()
+            .map_err(|e| e.to_string())?;
         if signing.is_null() {
             return Err(refused());
         }
-        env.call_method(&signing, "getApkContentsSigners", "()[Landroid/content/pm/Signature;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?
+        env.call_method(
+            &signing,
+            "getApkContentsSigners",
+            "()[Landroid/content/pm/Signature;",
+            &[],
+        )
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?
     } else {
-        env.get_field(&info, "signatures", "[Landroid/content/pm/Signature;").map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?
+        env.get_field(&info, "signatures", "[Landroid/content/pm/Signature;")
+            .map_err(|e| e.to_string())?
+            .l()
+            .map_err(|e| e.to_string())?
     };
     if exception_pending(env) || sigs.is_null() {
         return Err(refused());
@@ -283,17 +448,30 @@ fn archive_info(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, path: &
     let mut signers = Vec::new();
     // verify_apk wants exactly one signer; reading a handful is enough to tell.
     for i in 0..n.min(4) {
-        let sig = env.get_object_array_element(&sigs, i).map_err(|e| e.to_string())?;
+        let sig = env
+            .get_object_array_element(&sigs, i)
+            .map_err(|e| e.to_string())?;
         if sig.is_null() {
             return Err(refused());
         }
-        let der = env.call_method(&sig, "toByteArray", "()[B", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-        signers.push(env.convert_byte_array(JByteArray::from(der)).map_err(|e| e.to_string())?);
+        let der = env
+            .call_method(&sig, "toByteArray", "()[B", &[])
+            .map_err(|e| e.to_string())?
+            .l()
+            .map_err(|e| e.to_string())?;
+        signers.push(
+            env.convert_byte_array(JByteArray::from(der))
+                .map_err(|e| e.to_string())?,
+        );
     }
     if n > 4 {
         signers.push(Vec::new());
     }
-    Ok(crate::updater::ApkInfo { package, version_code, signers })
+    Ok(crate::updater::ApkInfo {
+        package,
+        version_code,
+        signers,
+    })
 }
 
 /// `Some` once the installer reports a final result. `None` while it is still waiting.
@@ -317,7 +495,9 @@ pub fn poll_install() -> Option<Result<(), String>> {
         } else {
             match code {
                 "3" => "Install cancelled.".into(),
-                "2" => "The TV blocked the install. Allow installs from this app and try again.".into(),
+                "2" => {
+                    "The TV blocked the install. Allow installs from this app and try again.".into()
+                }
                 "5" => "This file is not signed with the same key as the installed app.".into(),
                 "6" => "The TV does not have enough space.".into(),
                 _ => format!("Install failed ({code})."),
@@ -346,7 +526,9 @@ fn exception_pending(env: &mut jni::JNIEnv) -> bool {
 }
 
 #[cfg(target_os = "android")]
-fn with_activity<T>(f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Result<T, String>) -> Result<T, String> {
+fn with_activity<T>(
+    f: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> Result<T, String>,
+) -> Result<T, String> {
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
@@ -376,50 +558,98 @@ fn java_exception_text(env: &mut jni::JNIEnv) -> Option<String> {
         .call_method(&ex, "toString", "()Ljava/lang/String;", &[])
         .and_then(|v| v.l())
         .ok()
-        .and_then(|s| env.get_string(&jni::objects::JString::from(s)).ok().map(|s| s.to_string_lossy().into_owned()));
+        .and_then(|s| {
+            env.get_string(&jni::objects::JString::from(s))
+                .ok()
+                .map(|s| s.to_string_lossy().into_owned())
+        });
     let _ = env.exception_clear();
     Some(text.unwrap_or_else(|| "unknown Android error".into()))
 }
 
 #[cfg(target_os = "android")]
 fn sdk_int(env: &mut jni::JNIEnv) -> Result<i32, String> {
-    env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I").and_then(|v| v.i()).map_err(|e| e.to_string())
+    env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+        .and_then(|v| v.i())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "android")]
 fn package_name(env: &mut jni::JNIEnv, activity: &jni::objects::JObject) -> Result<String, String> {
     use jni::objects::JString;
-    let name = env.call_method(activity, "getPackageName", "()Ljava/lang/String;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    let name = env
+        .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?;
     let name = JString::from(name);
     let s = env.get_string(&name).map_err(|e| e.to_string())?;
     Ok(s.to_string_lossy().into_owned())
 }
 
 #[cfg(target_os = "android")]
-fn install_session(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, mut file: std::fs::File, len: i64) -> Result<(), String> {
+fn install_session(
+    env: &mut jni::JNIEnv,
+    activity: &jni::objects::JObject,
+    mut file: std::fs::File,
+    len: i64,
+) -> Result<(), String> {
     use jni::objects::JValue;
     use std::io::Read;
     let sdk = sdk_int(env)?;
     let pkg = package_name(env, activity)?;
-    let params = env.new_object("android/content/pm/PackageInstaller$SessionParams", "(I)V", &[JValue::Int(1)]).map_err(|e| e.to_string())?;
+    let params = env
+        .new_object(
+            "android/content/pm/PackageInstaller$SessionParams",
+            "(I)V",
+            &[JValue::Int(1)],
+        )
+        .map_err(|e| e.to_string())?;
     // The session only accepts an APK for this app (API 21+); anything else fails the commit.
     let pkg_j = env.new_string(&pkg).map_err(|e| e.to_string())?;
-    env.call_method(&params, "setAppPackageName", "(Ljava/lang/String;)V", &[JValue::Object(&pkg_j)]).map_err(|e| e.to_string())?;
+    env.call_method(
+        &params,
+        "setAppPackageName",
+        "(Ljava/lang/String;)V",
+        &[JValue::Object(&pkg_j)],
+    )
+    .map_err(|e| e.to_string())?;
     if sdk >= 26 {
-        env.call_method(&params, "setSize", "(J)V", &[JValue::Long(len)]).map_err(|e| e.to_string())?;
+        env.call_method(&params, "setSize", "(J)V", &[JValue::Long(len)])
+            .map_err(|e| e.to_string())?;
     }
     if sdk >= 31 {
         // Always show the system confirmation. USER_ACTION_REQUIRED = 1.
-        env.call_method(&params, "setRequireUserAction", "(I)V", &[JValue::Int(1)]).map_err(|e| e.to_string())?;
+        env.call_method(&params, "setRequireUserAction", "(I)V", &[JValue::Int(1)])
+            .map_err(|e| e.to_string())?;
     }
-    let pm = env.call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
+    let pm = env
+        .call_method(
+            activity,
+            "getPackageManager",
+            "()Landroid/content/pm/PackageManager;",
+            &[],
+        )
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?;
     let installer = env
-        .call_method(&pm, "getPackageInstaller", "()Landroid/content/pm/PackageInstaller;", &[])
+        .call_method(
+            &pm,
+            "getPackageInstaller",
+            "()Landroid/content/pm/PackageInstaller;",
+            &[],
+        )
         .map_err(|e| e.to_string())?
         .l()
         .map_err(|e| e.to_string())?;
     let session_id = env
-        .call_method(&installer, "createSession", "(Landroid/content/pm/PackageInstaller$SessionParams;)I", &[JValue::Object(&params)])
+        .call_method(
+            &installer,
+            "createSession",
+            "(Landroid/content/pm/PackageInstaller$SessionParams;)I",
+            &[JValue::Object(&params)],
+        )
         .map_err(|e| e.to_string())?
         .i()
         .map_err(|e| e.to_string())?;
@@ -427,54 +657,116 @@ fn install_session(env: &mut jni::JNIEnv, activity: &jni::objects::JObject, mut 
         return Err("The TV refused to start the install.".into());
     }
     let session = env
-        .call_method(&installer, "openSession", "(I)Landroid/content/pm/PackageInstaller$Session;", &[JValue::Int(session_id)])
+        .call_method(
+            &installer,
+            "openSession",
+            "(I)Landroid/content/pm/PackageInstaller$Session;",
+            &[JValue::Int(session_id)],
+        )
         .map_err(|e| e.to_string())?
         .l()
         .map_err(|e| e.to_string())?;
     let name = env.new_string("base.apk").map_err(|e| e.to_string())?;
     let out = env
-        .call_method(&session, "openWrite", "(Ljava/lang/String;JJ)Ljava/io/OutputStream;", &[JValue::Object(&name), JValue::Long(0), JValue::Long(len)])
+        .call_method(
+            &session,
+            "openWrite",
+            "(Ljava/lang/String;JJ)Ljava/io/OutputStream;",
+            &[JValue::Object(&name), JValue::Long(0), JValue::Long(len)],
+        )
         .map_err(|e| e.to_string())?
         .l()
         .map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 256 * 1024];
     loop {
-        let n = file.read(&mut buf).map_err(|e| format!("Could not read the update: {e}"))?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Could not read the update: {e}"))?;
         if n == 0 {
             break;
         }
-        let bytes = env.byte_array_from_slice(&buf[..n]).map_err(|e| e.to_string())?;
-        env.call_method(&out, "write", "([B)V", &[JValue::Object(&bytes)]).map_err(|e| e.to_string())?;
+        let bytes = env
+            .byte_array_from_slice(&buf[..n])
+            .map_err(|e| e.to_string())?;
+        env.call_method(&out, "write", "([B)V", &[JValue::Object(&bytes)])
+            .map_err(|e| e.to_string())?;
         env.delete_local_ref(bytes).map_err(|e| e.to_string())?;
         if exception_pending(env) {
             let _ = env.call_method(&session, "abandon", "()V", &[]);
             return Err("Could not send the update to the installer.".into());
         }
     }
-    env.call_method(&out, "flush", "()V", &[]).map_err(|e| e.to_string())?;
-    env.call_method(&session, "fsync", "(Ljava/io/OutputStream;)V", &[JValue::Object(&out)]).map_err(|e| e.to_string())?;
-    env.call_method(&out, "close", "()V", &[]).map_err(|e| e.to_string())?;
-
-    let action = env.new_string("tv.lumen.player.INSTALL_RESULT").map_err(|e| e.to_string())?;
-    let callback = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)]).map_err(|e| e.to_string())?;
-    let class_name = env.new_string("tv.lumen.player.InstallResult").map_err(|e| e.to_string())?;
-    let pkg_j = env.new_string(&pkg).map_err(|e| e.to_string())?;
-    env.call_method(&callback, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&pkg_j), JValue::Object(&class_name)])
+    env.call_method(&out, "flush", "()V", &[])
         .map_err(|e| e.to_string())?;
+    env.call_method(
+        &session,
+        "fsync",
+        "(Ljava/io/OutputStream;)V",
+        &[JValue::Object(&out)],
+    )
+    .map_err(|e| e.to_string())?;
+    env.call_method(&out, "close", "()V", &[])
+        .map_err(|e| e.to_string())?;
+
+    let action = env
+        .new_string("tv.lumen.player.INSTALL_RESULT")
+        .map_err(|e| e.to_string())?;
+    let callback = env
+        .new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&action)],
+        )
+        .map_err(|e| e.to_string())?;
+    let class_name = env
+        .new_string("tv.lumen.player.InstallResult")
+        .map_err(|e| e.to_string())?;
+    let pkg_j = env.new_string(&pkg).map_err(|e| e.to_string())?;
+    env.call_method(
+        &callback,
+        "setClassName",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        &[JValue::Object(&pkg_j), JValue::Object(&class_name)],
+    )
+    .map_err(|e| e.to_string())?;
     // FLAG_UPDATE_CURRENT | FLAG_MUTABLE so the system can fill in the result.
-    let flags = if sdk >= 31 { 0x0800_0000 | 0x0200_0000 } else { 0x0800_0000 };
+    let flags = if sdk >= 31 {
+        0x0800_0000 | 0x0200_0000
+    } else {
+        0x0800_0000
+    };
     let pending = env
         .call_static_method(
             "android/app/PendingIntent",
             "getBroadcast",
             "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
-            &[JValue::Object(activity), JValue::Int(session_id), JValue::Object(&callback), JValue::Int(flags)],
+            &[
+                JValue::Object(activity),
+                JValue::Int(session_id),
+                JValue::Object(&callback),
+                JValue::Int(flags),
+            ],
         )
         .map_err(|e| e.to_string())?
         .l()
         .map_err(|e| e.to_string())?;
-    let sender = env.call_method(&pending, "getIntentSender", "()Landroid/content/IntentSender;", &[]).map_err(|e| e.to_string())?.l().map_err(|e| e.to_string())?;
-    env.call_method(&session, "commit", "(Landroid/content/IntentSender;)V", &[JValue::Object(&sender)]).map_err(|e| e.to_string())?;
+    let sender = env
+        .call_method(
+            &pending,
+            "getIntentSender",
+            "()Landroid/content/IntentSender;",
+            &[],
+        )
+        .map_err(|e| e.to_string())?
+        .l()
+        .map_err(|e| e.to_string())?;
+    env.call_method(
+        &session,
+        "commit",
+        "(Landroid/content/IntentSender;)V",
+        &[JValue::Object(&sender)],
+    )
+    .map_err(|e| e.to_string())?;
     if exception_pending(env) {
         let _ = env.call_method(&session, "abandon", "()V", &[]);
         return Err("The TV refused the update.".into());

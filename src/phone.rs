@@ -8,8 +8,8 @@ use crate::store::{CatchupType, PlaylistSource, SourceKind};
 use eframe::egui;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,9 @@ pub struct PhoneLink {
 /// nothing is sent.
 fn local_ip() -> Option<IpAddr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("10.255.255.255:1").or_else(|_| s.connect("192.168.255.255:1")).ok()?;
+    s.connect("10.255.255.255:1")
+        .or_else(|_| s.connect("192.168.255.255:1"))
+        .ok()?;
     let ip = s.local_addr().ok()?.ip();
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
@@ -70,7 +72,12 @@ fn local_ip() -> Option<IpAddr> {
 fn token() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
     // 48 bits: short enough to type from the screen, too many to guess over the home network.
     format!("{:012x}", h.finish() & 0xffff_ffff_ffff)
 }
@@ -81,8 +88,16 @@ impl PhoneLink {
         let port = listener.local_addr().ok()?.port();
         let tok = token();
         let url = local_ip().map(|ip| format!("http://{ip}:{port}/{tok}"));
-        let qr = url.as_ref().and_then(|u| qrcodegen::QrCode::encode_text(u, qrcodegen::QrCodeEcc::Medium).ok());
-        let modules = qr.map(|qr| (0..qr.size()).map(|y| (0..qr.size()).map(|x| qr.get_module(x, y)).collect()).collect()).unwrap_or_default();
+        let qr = url
+            .as_ref()
+            .and_then(|u| qrcodegen::QrCode::encode_text(u, qrcodegen::QrCodeEcc::Medium).ok());
+        let modules = qr
+            .map(|qr| {
+                (0..qr.size())
+                    .map(|y| (0..qr.size()).map(|x| qr.get_module(x, y)).collect())
+                    .collect()
+            })
+            .unwrap_or_default();
         let (tx, rx) = channel();
         let files: Arc<Mutex<Vec<String>>> = Arc::default();
         let (ctx, t2, f2) = (ctx.clone(), tok.clone(), files.clone());
@@ -104,7 +119,14 @@ impl PhoneLink {
                 }
             })
             .ok()?;
-        Some(PhoneLink { url, qr: modules, rx, port, tok, files })
+        Some(PhoneLink {
+            url,
+            qr: modules,
+            rx,
+            port,
+            tok,
+            files,
+        })
     }
 
     /// A local address the TV's player app can stream a recording from (other apps cannot read
@@ -123,26 +145,43 @@ impl PhoneLink {
 /// Recordings of fMP4 streams hold MP4 video (even though every recording is saved as .ts).
 fn is_mp4(path: &str) -> bool {
     let mut b = [0u8; 8];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b[4..8] == b"ftyp"
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_ok()
+        && &b[4..8] == b"ftyp"
 }
 
 /// Stream a recorded file, honouring `Range: bytes=a-b`.
-fn send_file(s: &mut TcpStream, path: &str, range: Option<(u64, Option<u64>)>) -> std::io::Result<()> {
+fn send_file(
+    s: &mut TcpStream,
+    path: &str,
+    range: Option<(u64, Option<u64>)>,
+) -> std::io::Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata()?.len();
     let (start, end) = match range {
         // A backwards range (`bytes=100-50`) is ignored rather than underflowing the length.
-        Some((a, b)) if a < size && b.is_none_or(|b| b >= a) => (a, b.unwrap_or(size - 1).min(size - 1)),
+        Some((a, b)) if a < size && b.is_none_or(|b| b >= a) => {
+            (a, b.unwrap_or(size - 1).min(size - 1))
+        }
         _ => (0, size.saturating_sub(1)),
     };
     let len = if size == 0 { 0 } else { end - start + 1 };
-    let ctype = if is_mp4(path) { "video/mp4" } else { "video/mp2t" };
+    let ctype = if is_mp4(path) {
+        "video/mp4"
+    } else {
+        "video/mp2t"
+    };
     let partial = range.is_some_and(|(a, b)| a < size && b.is_none_or(|b| b >= a));
     let head = if partial && size > 0 {
-        format!("HTTP/1.1 206 Partial Content\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{size}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")
+        format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{size}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+        )
     } else {
-        format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n")
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+        )
     };
     s.write_all(head.as_bytes())?;
     f.seek(SeekFrom::Start(start))?;
@@ -153,11 +192,21 @@ fn send_file(s: &mut TcpStream, path: &str, range: Option<(u64, Option<u64>)>) -
 fn private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local(),
-        IpAddr::V6(v) => v.is_loopback() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80,
+        IpAddr::V6(v) => {
+            v.is_loopback()
+                || (v.segments()[0] & 0xfe00) == 0xfc00
+                || (v.segments()[0] & 0xffc0) == 0xfe80
+        }
     }
 }
 
-fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Context, files: &Mutex<Vec<String>>) -> std::io::Result<()> {
+fn serve(
+    mut s: TcpStream,
+    tok: &str,
+    tx: &Sender<Submission>,
+    ctx: &egui::Context,
+    files: &Mutex<Vec<String>>,
+) -> std::io::Result<()> {
     if !s.peer_addr().map(|a| private(a.ip())).unwrap_or(false) {
         return Ok(());
     }
@@ -188,9 +237,20 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
     let first = lines.next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let header = |name: &str| head.lines().skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string());
+    let header = |name: &str| {
+        head.lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim().to_string())
+    };
     // Recording playback: /{tok}/f/{n}.ts
-    if let Some(n) = path.strip_prefix(&format!("/{tok}/f/")).and_then(|r| r.trim_end_matches(".ts").trim_end_matches(".mp4").parse::<usize>().ok()) {
+    if let Some(n) = path.strip_prefix(&format!("/{tok}/f/")).and_then(|r| {
+        r.trim_end_matches(".ts")
+            .trim_end_matches(".mp4")
+            .parse::<usize>()
+            .ok()
+    }) {
         let file = files.lock().unwrap().get(n).cloned();
         let range = header("range").and_then(|r| {
             let (a, b) = r.strip_prefix("bytes=")?.split_once('-')?;
@@ -198,11 +258,16 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
         });
         return match file {
             Some(f) if method == "GET" || method == "HEAD" => send_file(&mut s, &f, range),
-            _ => s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            _ => s.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ),
         };
     }
     let _ = lines;
-    let len: usize = header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0).min(65536);
+    let len: usize = header("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+        .min(65536);
     while buf.len() < head_end + len {
         if started.elapsed() > Duration::from_secs(15) {
             return Ok(());
@@ -217,14 +282,25 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
     let (status, body) = match (method, ok_path) {
         ("GET", true) => ("200 OK", page(None)),
         ("POST", true) => {
-            let form = String::from_utf8_lossy(&buf[head_end..(head_end + len).min(buf.len())]).to_string();
-            let get = |k: &str| form.split('&').filter_map(|kv| kv.split_once('=')).find(|(a, _)| *a == k).map(|(_, v)| decode(v).trim().to_string()).unwrap_or_default();
+            let form = String::from_utf8_lossy(&buf[head_end..(head_end + len).min(buf.len())])
+                .to_string();
+            let get = |k: &str| {
+                form.split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .find(|(a, _)| *a == k)
+                    .map(|(_, v)| decode(v).trim().to_string())
+                    .unwrap_or_default()
+            };
             let kind_raw = get("kind");
             let location = get("loc");
             if location.is_empty() {
                 ("200 OK", page(Some("Please enter the playlist address.")))
-            } else if kind_raw == "stalker" && crate::stalker::normalize_mac(&get("user")).is_none() {
-                ("200 OK", page(Some("Enter the 12-character MAC address from the portal.")))
+            } else if kind_raw == "stalker" && crate::stalker::normalize_mac(&get("user")).is_none()
+            {
+                (
+                    "200 OK",
+                    page(Some("Enter the 12-character MAC address from the portal.")),
+                )
             } else {
                 let kind = match kind_raw.as_str() {
                     "xtream" => SourceKind::Xtream,
@@ -236,8 +312,19 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
                 } else {
                     get("user")
                 };
-                let password = if kind == SourceKind::Xtream { get("pass") } else { String::new() };
-                let sub = Submission { kind, name: get("name"), location, username, password, epg: get("epg") };
+                let password = if kind == SourceKind::Xtream {
+                    get("pass")
+                } else {
+                    String::new()
+                };
+                let sub = Submission {
+                    kind,
+                    name: get("name"),
+                    location,
+                    username,
+                    password,
+                    epg: get("epg"),
+                };
                 let _ = tx.send(sub);
                 ctx.request_repaint();
                 ("200 OK", done_page())
@@ -245,7 +332,10 @@ fn serve(mut s: TcpStream, tok: &str, tx: &Sender<Submission>, ctx: &egui::Conte
         }
         _ => ("404 Not Found", "<h1>Not found</h1>".to_string()),
     };
-    let resp = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
     s.write_all(resp.as_bytes())
 }
 
@@ -258,7 +348,8 @@ fn decode(v: &str) -> String {
         match b[i] {
             b'+' => out.push(b' '),
             b'%' if i + 2 < b.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+                {
                     Ok(x) => {
                         out.push(x);
                         i += 2;
@@ -294,7 +385,8 @@ document.getElementById('ul').textContent=st?'MAC address':'Username';\
 document.getElementById('ll').textContent=st?'Portal address':(xt?'Server address':'Playlist link');\
 document.querySelector('input[name=loc]').placeholder=st?'http://server/stalker_portal/c/':(xt?'http://server:port':'https://…/playlist.m3u')}}</script>\
 </section></main></body></html>",
-        err.map(|e| format!("<p class=err role=alert>{e}</p>")).unwrap_or_default()
+        err.map(|e| format!("<p class=err role=alert>{e}</p>"))
+            .unwrap_or_default()
     )
 }
 
@@ -308,7 +400,9 @@ fn done_page() -> String {
 impl App {
     /// Add playlists that arrived from the phone.
     pub fn phone_poll(&mut self, ctx: &egui::Context) {
-        let Some(link) = self.phone.as_ref() else { return };
+        let Some(link) = self.phone.as_ref() else {
+            return;
+        };
         let subs: Vec<Submission> = link.rx.try_iter().collect();
         if subs.is_empty() {
             return;
@@ -317,7 +411,11 @@ impl App {
         for sub in subs {
             let id = self.s.next_id.max(1);
             self.s.next_id = id + 1;
-            let name = if sub.name.is_empty() { format!("Playlist {}", self.s.playlists.len() + 1) } else { sub.name };
+            let name = if sub.name.is_empty() {
+                format!("Playlist {}", self.s.playlists.len() + 1)
+            } else {
+                sub.name
+            };
             self.s.playlists.push(PlaylistSource {
                 id,
                 name: name.clone(),
@@ -326,7 +424,12 @@ impl App {
                 username: sub.username,
                 password: sub.password,
                 enabled: true,
-                epg: sub.epg.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+                epg: sub
+                    .epg
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
                 catchup: CatchupType::Auto,
             });
             self.toast(format!("“{name}” added from your phone — loading…"), now);
@@ -340,23 +443,38 @@ impl App {
 mod tests {
     #[test]
     fn decodes_form_values() {
-        assert_eq!(super::decode("http%3A%2F%2Fa.b%2Fx.m3u%3Fu%3D1"), "http://a.b/x.m3u?u=1");
+        assert_eq!(
+            super::decode("http%3A%2F%2Fa.b%2Fx.m3u%3Fu%3D1"),
+            "http://a.b/x.m3u?u=1"
+        );
         assert_eq!(super::decode("My+list"), "My list");
         assert_eq!(super::decode("100%"), "100%");
     }
 
     #[test]
     fn connections_are_capped() {
-        let held: Vec<super::Conn> = (0..super::MAX_CONNECTIONS).filter_map(|_| super::Conn::take()).collect();
+        let held: Vec<super::Conn> = (0..super::MAX_CONNECTIONS)
+            .filter_map(|_| super::Conn::take())
+            .collect();
         assert_eq!(held.len(), super::MAX_CONNECTIONS);
-        assert!(super::Conn::take().is_none(), "a further connection is turned away");
+        assert!(
+            super::Conn::take().is_none(),
+            "a further connection is turned away"
+        );
         drop(held);
-        assert!(super::Conn::take().is_some(), "a place is free again once a connection ends");
+        assert!(
+            super::Conn::take().is_some(),
+            "a place is free again once a connection ends"
+        );
     }
 
     #[test]
     fn setup_and_confirmation_share_the_offline_brand() {
-        for body in [super::page(None), super::page(Some("Try again")), super::done_page()] {
+        for body in [
+            super::page(None),
+            super::page(Some("Try again")),
+            super::done_page(),
+        ] {
             assert!(body.contains(crate::brand::SVG));
             assert!(body.contains(super::STYLE));
             assert!(!body.contains("<script src="));

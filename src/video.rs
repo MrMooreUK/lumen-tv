@@ -42,7 +42,10 @@ pub struct Status {
 impl Status {
     /// Opening the decoder and draining its output both require the GL callback.
     pub fn needs_surface(self) -> bool {
-        matches!(self.state, State::Loading | State::Playing | State::Paused | State::Ended | State::Background)
+        matches!(
+            self.state,
+            State::Loading | State::Playing | State::Paused | State::Ended | State::Background
+        )
     }
 
     /// Friendly text for an engine error.
@@ -50,10 +53,14 @@ impl Status {
         // `what` is the engine's error code (Media3 PlaybackException: 1xxx general, 2xxx network,
         // 3xxx stream format, 4xxx video decoder, 5xxx sound), `extra` the HTTP status if any.
         let why = match (self.what, self.extra) {
-            (_, 401 | 403) => "The provider refused this stream. Your login may have expired, or too many devices are watching at once.",
+            (_, 401 | 403) => {
+                "The provider refused this stream. Your login may have expired, or too many devices are watching at once."
+            }
             (_, 404 | 410) => "This channel is no longer on the provider's server.",
             (_, 500..=599) => "The provider's server is busy or down. Try again in a moment.",
-            (2001 | 2006, _) => "The stream could not be reached. Check the TV's internet connection, or the channel may be offline.",
+            (2001 | 2006, _) => {
+                "The stream could not be reached. Check the TV's internet connection, or the channel may be offline."
+            }
             (2002 | 1003, _) => "The stream took too long to answer.",
             (2004 | 2005 | 2008, _) => "The provider did not send this stream.",
             (3001..=3004, _) => "This stream's format could not be read.",
@@ -62,7 +69,11 @@ impl Status {
             (-2, _) => "The TV could not start the video renderer. Press OK to try again.",
             _ => "The channel did not start. It may be offline.",
         };
-        if self.extra > 0 { format!("{why} (code {}, HTTP {})", self.what, self.extra) } else { format!("{why} (code {})", self.what) }
+        if self.extra > 0 {
+            format!("{why} (code {}, HTTP {})", self.what, self.extra)
+        } else {
+            format!("{why} (code {})", self.what)
+        }
     }
 }
 
@@ -108,7 +119,15 @@ mod imp {
 
     impl Default for Slot {
         fn default() -> Self {
-            Slot { player: None, pending: None, last: None, failed: None, logged_fail: None, volume: 1.0, offset_ms: 0 }
+            Slot {
+                player: None,
+                pending: None,
+                last: None,
+                failed: None,
+                logged_fail: None,
+                volume: 1.0,
+                offset_ms: 0,
+            }
         }
     }
 
@@ -143,7 +162,10 @@ mod imp {
 
     fn vm() -> Option<&'static JavaVM> {
         static VM: OnceLock<Option<JavaVM>> = OnceLock::new();
-        VM.get_or_init(|| unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) }.ok()).as_ref()
+        VM.get_or_init(|| {
+            unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) }.ok()
+        })
+        .as_ref()
     }
 
     fn with_env<T>(f: impl FnOnce(&mut JNIEnv) -> jni::errors::Result<T>) -> Option<T> {
@@ -239,7 +261,10 @@ mod imp {
 
     pub fn seek_by(ms: i32) {
         if let Some(p) = &shared().lock().unwrap().slots[0].player {
-            with_env(|env| env.call_method(p, "seekBy", "(I)V", &[JValue::Int(ms)]).map(|_| ()));
+            with_env(|env| {
+                env.call_method(p, "seekBy", "(I)V", &[JValue::Int(ms)])
+                    .map(|_| ())
+            });
         }
     }
 
@@ -252,7 +277,10 @@ mod imp {
             s.slots[i].player.clone()
         };
         if let Some(p) = p {
-            with_env(|env| env.call_method(p, "setVolume", "(F)V", &[JValue::Float(volume)]).map(|_| ()));
+            with_env(|env| {
+                env.call_method(p, "setVolume", "(F)V", &[JValue::Float(volume)])
+                    .map(|_| ())
+            });
         }
     }
 
@@ -265,7 +293,10 @@ mod imp {
             s.slots[i].player.clone()
         };
         if let Some(p) = p {
-            with_env(|env| env.call_method(p, "setOffsetMs", "(I)V", &[JValue::Int(offset_ms)]).map(|_| ()));
+            with_env(|env| {
+                env.call_method(p, "setOffsetMs", "(I)V", &[JValue::Int(offset_ms)])
+                    .map(|_| ())
+            });
         }
     }
 
@@ -276,16 +307,29 @@ mod imp {
                 cls,
                 "configure",
                 "(IZIZ)V",
-                &[JValue::Int(decoder), JValue::Bool(passthrough as u8), JValue::Int(offset_ms), JValue::Bool(match_rate as u8)],
+                &[
+                    JValue::Int(decoder),
+                    JValue::Bool(passthrough as u8),
+                    JValue::Int(offset_ms),
+                    JValue::Bool(match_rate as u8),
+                ],
             )
             .map(|_| ())
         });
     }
 
     pub fn select_audio(slot: usize, index: i32) {
-        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let p = shared()
+            .lock()
+            .unwrap()
+            .slots
+            .get(slot)
+            .and_then(|s| s.player.clone());
         if let Some(p) = p {
-            with_env(|env| env.call_method(p, "selectAudio", "(I)V", &[JValue::Int(index)]).map(|_| ()));
+            with_env(|env| {
+                env.call_method(p, "selectAudio", "(I)V", &[JValue::Int(index)])
+                    .map(|_| ())
+            });
         }
     }
 
@@ -300,29 +344,57 @@ mod imp {
 
     /// Subtitle track `index` from [`text_tracks`], or -1 for none. Stays on for later channels.
     pub fn select_text(slot: usize, index: i32) {
-        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let p = shared()
+            .lock()
+            .unwrap()
+            .slots
+            .get(slot)
+            .and_then(|s| s.player.clone());
         if let Some(p) = p {
-            with_env(|env| env.call_method(p, "selectText", "(I)V", &[JValue::Int(index)]).map(|_| ()));
+            with_env(|env| {
+                env.call_method(p, "selectText", "(I)V", &[JValue::Int(index)])
+                    .map(|_| ())
+            });
         }
     }
 
     /// Subtitle text to show now (empty for none).
     pub fn subtitles(slot: usize) -> String {
-        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let p = shared()
+            .lock()
+            .unwrap()
+            .slots
+            .get(slot)
+            .and_then(|s| s.player.clone());
         let Some(p) = p else { return String::new() };
         with_env(|env| {
-            let s = env.call_method(&p, "subtitles", "()Ljava/lang/String;", &[])?.l()?;
-            Ok(env.get_string(&jni::objects::JString::from(s))?.to_string_lossy().into_owned())
+            let s = env
+                .call_method(&p, "subtitles", "()Ljava/lang/String;", &[])?
+                .l()?;
+            Ok(env
+                .get_string(&jni::objects::JString::from(s))?
+                .to_string_lossy()
+                .into_owned())
         })
         .unwrap_or_default()
     }
 
     fn track_list(slot: usize, method: &str) -> Vec<(bool, String)> {
-        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let p = shared()
+            .lock()
+            .unwrap()
+            .slots
+            .get(slot)
+            .and_then(|s| s.player.clone());
         let Some(p) = p else { return vec![] };
         let text = with_env(|env| {
-            let s = env.call_method(&p, method, "()Ljava/lang/String;", &[])?.l()?;
-            Ok(env.get_string(&jni::objects::JString::from(s))?.to_string_lossy().into_owned())
+            let s = env
+                .call_method(&p, method, "()Ljava/lang/String;", &[])?
+                .l()?;
+            Ok(env
+                .get_string(&jni::objects::JString::from(s))?
+                .to_string_lossy()
+                .into_owned())
         });
         text.unwrap_or_default()
             .lines()
@@ -336,13 +408,27 @@ mod imp {
 
     /// Stream-info lines from the engine ("key\tvalue"), refreshed once a second.
     pub fn stream_info(slot: usize) -> Vec<(String, String)> {
-        let p = shared().lock().unwrap().slots.get(slot).and_then(|s| s.player.clone());
+        let p = shared()
+            .lock()
+            .unwrap()
+            .slots
+            .get(slot)
+            .and_then(|s| s.player.clone());
         let Some(p) = p else { return vec![] };
         let text = with_env(|env| {
-            let s = env.call_method(&p, "streamInfo", "()Ljava/lang/String;", &[])?.l()?;
-            Ok(env.get_string(&jni::objects::JString::from(s))?.to_string_lossy().into_owned())
+            let s = env
+                .call_method(&p, "streamInfo", "()Ljava/lang/String;", &[])?
+                .l()?;
+            Ok(env
+                .get_string(&jni::objects::JString::from(s))?
+                .to_string_lossy()
+                .into_owned())
         });
-        text.unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        text.unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     pub fn enter_pip() -> bool {
@@ -364,7 +450,13 @@ mod imp {
             env.get_int_array_region(&arr, 0, &mut v)?;
             Ok(v)
         });
-        let Some(v) = v else { return Status { state: State::Error, what: -2, ..Default::default() } };
+        let Some(v) = v else {
+            return Status {
+                state: State::Error,
+                what: -2,
+                ..Default::default()
+            };
+        };
         Status {
             state: match v[0] {
                 1 => State::Loading,
@@ -393,18 +485,30 @@ mod imp {
 
     pub fn status_slot(slot: usize) -> Status {
         let mut s = shared().lock().unwrap();
-        let Some(slot) = s.slots.get_mut(slot) else { return Status::default() };
+        let Some(slot) = s.slots.get_mut(slot) else {
+            return Status::default();
+        };
         if let Some(e) = slot.failed.clone() {
             if super::should_log_failure(&mut slot.logged_fail, &e) {
                 log::error!("video: {}", crate::redact::redact_urls(&e));
             }
-            return Status { state: State::Error, what: -2, ..Default::default() };
+            return Status {
+                state: State::Error,
+                what: -2,
+                ..Default::default()
+            };
         }
         slot.logged_fail = None;
         if slot.pending.is_some() {
-            return Status { state: State::Loading, buffering: true, ..Default::default() };
+            return Status {
+                state: State::Loading,
+                buffering: true,
+                ..Default::default()
+            };
         }
-        let Some(p) = &slot.player else { return Status::default() };
+        let Some(p) = &slot.player else {
+            return Status::default();
+        };
         read_status(p)
     }
 
@@ -428,7 +532,10 @@ out vec4 o;
 void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
             let program = gl.create_program()?;
             let mut shaders = vec![];
-            for (kind, src) in [(glow::VERTEX_SHADER, vs_src), (glow::FRAGMENT_SHADER, fs_src)] {
+            for (kind, src) in [
+                (glow::VERTEX_SHADER, vs_src),
+                (glow::FRAGMENT_SHADER, fs_src),
+            ] {
                 let sh = gl.create_shader(kind)?;
                 gl.shader_source(sh, src);
                 gl.compile_shader(sh);
@@ -451,31 +558,69 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
             for slot in &mut made {
                 let id = gl.create_texture()?;
                 gl.bind_texture(TEXTURE_EXTERNAL_OES, Some(id));
-                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-                gl.tex_parameter_i32(TEXTURE_EXTERNAL_OES, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(
+                    TEXTURE_EXTERNAL_OES,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    TEXTURE_EXTERNAL_OES,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    TEXTURE_EXTERNAL_OES,
+                    glow::TEXTURE_WRAP_S,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.tex_parameter_i32(
+                    TEXTURE_EXTERNAL_OES,
+                    glow::TEXTURE_WRAP_T,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
                 *slot = Some(id);
             }
-            let tex = [made[0].unwrap(), made[1].unwrap(), made[2].unwrap(), made[3].unwrap()];
+            let tex = [
+                made[0].unwrap(),
+                made[1].unwrap(),
+                made[2].unwrap(),
+                made[3].unwrap(),
+            ];
             gl.bind_texture(TEXTURE_EXTERNAL_OES, None);
             let u_tex = gl.get_uniform_location(program, "u_tex");
             let u_s = gl.get_uniform_location(program, "u_s");
-            Ok(Gl { program, vao, tex, u_tex, u_s })
+            Ok(Gl {
+                program,
+                vao,
+                tex,
+                u_tex,
+                u_s,
+            })
         }
     }
 
     fn player_class<'a>(env: &mut JNIEnv<'a>) -> jni::errors::Result<JClass<'a>> {
-        let activity = unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
+        let activity =
+            unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
         // App classes must come from the app's class loader (this thread is not a Java thread).
-        let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+        let loader = env
+            .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
         let name = env.new_string("tv.lumen.player.VideoPlayer")?;
-        let cls = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
+        let cls = env
+            .call_method(
+                &loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
         Ok(JClass::from(cls))
     }
 
     fn new_player(env: &mut JNIEnv, tex: u32) -> jni::errors::Result<GlobalRef> {
-        let activity = unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
+        let activity =
+            unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
         let cls = player_class(env)?;
         let screen = match ACTIVITY.get() {
             Some(p) if *p != 0 => unsafe { JObject::from_raw(*p as jni::sys::jobject) },
@@ -484,7 +629,11 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
         let obj = env.new_object(
             &cls,
             "(ILandroid/content/Context;Ljava/lang/Object;)V",
-            &[JValue::Int(tex as i32), JValue::Object(&activity), JValue::Object(&screen)],
+            &[
+                JValue::Int(tex as i32),
+                JValue::Object(&activity),
+                JValue::Object(&screen),
+            ],
         )?;
         env.new_global_ref(obj)
     }
@@ -545,7 +694,11 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
                     &player,
                     "open",
                     "(Ljava/lang/String;Ljava/lang/String;J)V",
-                    &[JValue::Object(&u), JValue::Object(&a), JValue::Long(start_ms)],
+                    &[
+                        JValue::Object(&u),
+                        JValue::Object(&a),
+                        JValue::Long(start_ms),
+                    ],
                 )
                 .map(|_| ())
             });
@@ -611,7 +764,9 @@ void main() { o = vec4(texture(u_s, v_uv).rgb, 1.0); }";
     fn surface_callback(slot: usize, rect: egui::Rect, draw: bool) -> egui::PaintCallback {
         egui::PaintCallback {
             rect,
-            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| paint(painter.gl(), slot, draw))),
+            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
+                paint(painter.gl(), slot, draw)
+            })),
         }
     }
 
@@ -644,7 +799,9 @@ mod imp {
     }
     pub fn select_text(_slot: usize, _index: i32) {}
     pub fn subtitles(_slot: usize) -> String {
-        std::env::var("LUMEN_SUBS").unwrap_or_default().replace("\\n", "\n")
+        std::env::var("LUMEN_SUBS")
+            .unwrap_or_default()
+            .replace("\\n", "\n")
     }
     pub fn stream_info(_slot: usize) -> Vec<(String, String)> {
         Vec::new()
@@ -656,10 +813,18 @@ mod imp {
         false
     }
     pub fn status() -> Status {
-        Status { state: State::Error, what: 0, extra: 0, ..Default::default() }
+        Status {
+            state: State::Error,
+            what: 0,
+            extra: 0,
+            ..Default::default()
+        }
     }
     pub fn status_slot(_slot: usize) -> Status {
-        Status { state: State::Idle, ..Default::default() }
+        Status {
+            state: State::Idle,
+            ..Default::default()
+        }
     }
     pub fn callback(rect: egui::Rect) -> egui::PaintCallback {
         callback_slot(0, rect)
@@ -677,12 +842,14 @@ mod imp {
     pub const AVAILABLE: bool = false;
 }
 
-pub use imp::{
-    audio_tracks, select_text, stream_info, subtitles, text_tracks, callback, callback_slot, configure, drain_callback, enter_pip, in_pip, open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, set_offset, set_volume, status,
-    status_slot, stop, stop_slot, AVAILABLE,
-};
 #[cfg(target_os = "android")]
 pub use imp::set_activity;
+pub use imp::{
+    AVAILABLE, audio_tracks, callback, callback_slot, configure, drain_callback, enter_pip, in_pip,
+    open, open_slot, pause, restart, restart_at, resume, seek_by, select_audio, select_text,
+    set_offset, set_volume, status, status_slot, stop, stop_slot, stream_info, subtitles,
+    text_tracks,
+};
 
 /// Largest rectangle with the video's shape that fits `area` (black bars elsewhere).
 /// Settings → Picture size, as chosen in the player's options.
@@ -708,7 +875,11 @@ pub fn fit(area: egui::Rect, w: i32, h: i32) -> egui::Rect {
         return area;
     }
     let a = w as f32 / h as f32;
-    let size = if area.width() / area.height() > a { egui::vec2(area.height() * a, area.height()) } else { egui::vec2(area.width(), area.width() / a) };
+    let size = if area.width() / area.height() > a {
+        egui::vec2(area.height() * a, area.height())
+    } else {
+        egui::vec2(area.width(), area.width() / a)
+    };
     egui::Rect::from_center_size(area.center(), size)
 }
 
@@ -717,12 +888,21 @@ mod tests {
     #[test]
     fn a_failure_is_logged_once_until_it_changes() {
         let mut logged = None;
-        assert!(super::should_log_failure(&mut logged, "could not create the player"));
-        assert!(!super::should_log_failure(&mut logged, "could not create the player"));
+        assert!(super::should_log_failure(
+            &mut logged,
+            "could not create the player"
+        ));
+        assert!(!super::should_log_failure(
+            &mut logged,
+            "could not create the player"
+        ));
         assert!(super::should_log_failure(&mut logged, "a different error"));
         assert!(!super::should_log_failure(&mut logged, "a different error"));
         // A retry that clears the last message logs the same error again.
         logged = None;
-        assert!(super::should_log_failure(&mut logged, "could not create the player"));
+        assert!(super::should_log_failure(
+            &mut logged,
+            "could not create the player"
+        ));
     }
 }

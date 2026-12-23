@@ -16,8 +16,22 @@ const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-const fn p(name: &'static str, bg: u32, dark: u32, light: u32, accent: u32, accent_light: u32) -> Palette {
-    Palette { name, bg: rgb(bg), dark: rgb(dark), light: rgb(light), accent: rgb(accent), accent_light: rgb(accent_light) }
+const fn p(
+    name: &'static str,
+    bg: u32,
+    dark: u32,
+    light: u32,
+    accent: u32,
+    accent_light: u32,
+) -> Palette {
+    Palette {
+        name,
+        bg: rgb(bg),
+        dark: rgb(dark),
+        light: rgb(light),
+        accent: rgb(accent),
+        accent_light: rgb(accent_light),
+    }
 }
 
 // Saved settings store palette indices. Append new entries to keep older selections stable.
@@ -26,10 +40,24 @@ pub const THEMES: [Palette; 18] = [
     p("Amber", 0x58491d, 0x3a3113, 0x756226, 0xffc107, 0xffe082),
     p("Black", 0x000000, 0x000000, 0x161616, 0x9e9e9e, 0xe0e0e0),
     p("Blue", 0x1f415c, 0x142b3d, 0x29577b, 0x2196f3, 0x90caf9),
-    p("Blue grey", 0x2b383e, 0x1c2529, 0x394a53, 0x607d8b, 0xb0bec5),
+    p(
+        "Blue grey",
+        0x2b383e,
+        0x1c2529,
+        0x394a53,
+        0x607d8b,
+        0xb0bec5,
+    ),
     p("Brown", 0x3f312c, 0x2a211d, 0x54413b, 0x795548, 0xbcaaa4),
     p("Cyan", 0x174247, 0x0f2c2f, 0x1f585f, 0x00bcd4, 0x80deea),
-    p("Dark grey", 0x292929, 0x161616, 0x393939, 0x757575, 0xbdbdbd),
+    p(
+        "Dark grey",
+        0x292929,
+        0x161616,
+        0x393939,
+        0x757575,
+        0xbdbdbd,
+    ),
     p("Green", 0x194c1b, 0x103312, 0x216624, 0x4caf50, 0xa5d6a7),
     p("Grey", 0x474747, 0x2f2f2f, 0x5e5e5e, 0x9e9e9e, 0xeeeeee),
     p("Indigo", 0x1f295f, 0x151b3f, 0x2a377f, 0x3f51b5, 0x9fa8da),
@@ -57,13 +85,35 @@ pub fn theme_grid(n: usize, avail: f32) -> (usize, f32, f32, f32) {
     (cols, sw, 56.0, gap)
 }
 
-pub fn theme_cell(i: usize, origin: egui::Pos2, cols: usize, sw: f32, sh: f32, gap: f32) -> egui::Rect {
+pub fn theme_cell(
+    i: usize,
+    origin: egui::Pos2,
+    cols: usize,
+    sw: f32,
+    sh: f32,
+    gap: f32,
+) -> egui::Rect {
     let cols = cols.max(1);
-    egui::Rect::from_min_size(origin + egui::vec2((i % cols) as f32 * (sw + gap), (i / cols) as f32 * (sh + gap)), egui::vec2(sw, sh))
+    egui::Rect::from_min_size(
+        origin
+            + egui::vec2(
+                (i % cols) as f32 * (sw + gap),
+                (i / cols) as f32 * (sh + gap),
+            ),
+        egui::vec2(sw, sh),
+    )
 }
 
 /// Swatch under a press. The gaps between swatches are not a colour.
-pub fn theme_at(pos: egui::Pos2, n: usize, origin: egui::Pos2, cols: usize, sw: f32, sh: f32, gap: f32) -> Option<usize> {
+pub fn theme_at(
+    pos: egui::Pos2,
+    n: usize,
+    origin: egui::Pos2,
+    cols: usize,
+    sw: f32,
+    sh: f32,
+    gap: f32,
+) -> Option<usize> {
     (0..n).find(|&i| theme_cell(i, origin, cols, sw, sh, gap).contains(pos))
 }
 
@@ -100,10 +150,62 @@ pub struct GuideLook {
 }
 
 pub const GUIDE_LOOK: [GuideLook; 4] = [
-    GuideLook { group_text: 15.0, group_row_h: 34.0, channel_row_h: 34.0, channel_text: 13.0, program_title_text: 15.0, program_text: 13.0, program_desc_text: 12.0, program_icons: 14.0, timeline_h: 28.0, timeline_text: 14.0, logo_w: 41.0, logo_h: 27.0 },
-    GuideLook { group_text: 16.0, group_row_h: 36.0, channel_row_h: 41.0, channel_text: 14.0, program_title_text: 16.0, program_text: 15.0, program_desc_text: 13.0, program_icons: 14.0, timeline_h: 28.0, timeline_text: 14.0, logo_w: 47.0, logo_h: 31.0 },
-    GuideLook { group_text: 18.0, group_row_h: 40.0, channel_row_h: 50.0, channel_text: 16.0, program_title_text: 18.0, program_text: 17.0, program_desc_text: 14.0, program_icons: 16.0, timeline_h: 30.0, timeline_text: 16.0, logo_w: 51.0, logo_h: 34.0 },
-    GuideLook { group_text: 20.0, group_row_h: 44.0, channel_row_h: 64.0, channel_text: 18.0, program_title_text: 20.0, program_text: 20.0, program_desc_text: 16.0, program_icons: 17.0, timeline_h: 33.0, timeline_text: 16.0, logo_w: 54.0, logo_h: 36.0 },
+    GuideLook {
+        group_text: 15.0,
+        group_row_h: 34.0,
+        channel_row_h: 34.0,
+        channel_text: 13.0,
+        program_title_text: 15.0,
+        program_text: 13.0,
+        program_desc_text: 12.0,
+        program_icons: 14.0,
+        timeline_h: 28.0,
+        timeline_text: 14.0,
+        logo_w: 41.0,
+        logo_h: 27.0,
+    },
+    GuideLook {
+        group_text: 16.0,
+        group_row_h: 36.0,
+        channel_row_h: 41.0,
+        channel_text: 14.0,
+        program_title_text: 16.0,
+        program_text: 15.0,
+        program_desc_text: 13.0,
+        program_icons: 14.0,
+        timeline_h: 28.0,
+        timeline_text: 14.0,
+        logo_w: 47.0,
+        logo_h: 31.0,
+    },
+    GuideLook {
+        group_text: 18.0,
+        group_row_h: 40.0,
+        channel_row_h: 50.0,
+        channel_text: 16.0,
+        program_title_text: 18.0,
+        program_text: 17.0,
+        program_desc_text: 14.0,
+        program_icons: 16.0,
+        timeline_h: 30.0,
+        timeline_text: 16.0,
+        logo_w: 51.0,
+        logo_h: 34.0,
+    },
+    GuideLook {
+        group_text: 20.0,
+        group_row_h: 44.0,
+        channel_row_h: 64.0,
+        channel_text: 18.0,
+        program_title_text: 20.0,
+        program_text: 20.0,
+        program_desc_text: 16.0,
+        program_icons: 17.0,
+        timeline_h: 33.0,
+        timeline_text: 16.0,
+        logo_w: 54.0,
+        logo_h: 36.0,
+    },
 ];
 
 /// PlayerAppearance (info panel) text sizes by font level, classes3.dex `ʽʾ.ʾˎ.ʻ()` (jadx p056.C2355.m5240).
@@ -139,7 +241,12 @@ pub struct Ui {
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     // Colours are stored premultiplied, so blending every channel (alpha included) is exact.
-    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+    Color32::from_rgba_premultiplied(
+        l(a.r(), b.r()),
+        l(a.g(), b.g()),
+        l(a.b(), b.b()),
+        l(a.a(), b.a()),
+    )
 }
 
 pub fn alpha(c: Color32, a: u8) -> Color32 {
@@ -168,7 +275,12 @@ pub const MEDIUM_FROM: f32 = 17.0;
 pub fn snap(size: f32) -> f32 {
     let size = size.max(MIN_TEXT);
     // Halfway between two steps rounds up: larger is easier to read.
-    TYPE_SCALE.iter().rev().copied().min_by(|a, b| (a - size).abs().total_cmp(&(b - size).abs())).unwrap_or(size)
+    TYPE_SCALE
+        .iter()
+        .rev()
+        .copied()
+        .min_by(|a, b| (a - size).abs().total_cmp(&(b - size).abs()))
+        .unwrap_or(size)
 }
 
 pub fn medium() -> FontFamily {
@@ -184,15 +296,33 @@ pub fn bold() -> FontFamily {
 pub fn install_fonts(ctx: &egui::Context) {
     use std::sync::Arc;
     let mut f = egui::FontDefinitions::default();
-    let fallbacks: Vec<String> = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let fallbacks: Vec<String> = f
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
     for (name, bytes) in [
-        ("roboto", &include_bytes!("../assets/fonts/Roboto-Regular.ttf")[..]),
-        ("roboto-medium", &include_bytes!("../assets/fonts/Roboto-Medium.ttf")[..]),
-        ("roboto-bold", &include_bytes!("../assets/fonts/Roboto-Bold.ttf")[..]),
+        (
+            "roboto",
+            &include_bytes!("../assets/fonts/Roboto-Regular.ttf")[..],
+        ),
+        (
+            "roboto-medium",
+            &include_bytes!("../assets/fonts/Roboto-Medium.ttf")[..],
+        ),
+        (
+            "roboto-bold",
+            &include_bytes!("../assets/fonts/Roboto-Bold.ttf")[..],
+        ),
     ] {
-        f.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
+        f.font_data
+            .insert(name.into(), Arc::new(egui::FontData::from_static(bytes)));
     }
-    let with = |first: &str| std::iter::once(first.to_string()).chain(fallbacks.iter().cloned()).collect::<Vec<_>>();
+    let with = |first: &str| {
+        std::iter::once(first.to_string())
+            .chain(fallbacks.iter().cloned())
+            .collect::<Vec<_>>()
+    };
     f.families.insert(FontFamily::Proportional, with("roboto"));
     f.families.insert(medium(), with("roboto-medium"));
     f.families.insert(bold(), with("roboto-bold"));
@@ -206,7 +336,11 @@ pub const CONTROL_H: f32 = 36.0;
 
 impl Ui {
     pub fn new(theme: usize, font: usize) -> Self {
-        let theme = if theme < THEMES.len() { theme } else { DEFAULT_THEME };
+        let theme = if theme < THEMES.len() {
+            theme
+        } else {
+            DEFAULT_THEME
+        };
         let p = THEMES[theme];
         let black = Color32::from_rgb(6, 8, 11);
         let base = mix(p.dark, black, 0.55);
@@ -247,7 +381,13 @@ impl Ui {
     /// step, sizes from `MEDIUM_FROM` up use Roboto Medium, the rest Roboto Regular.
     pub fn font(&self, size: f32) -> FontId {
         let s = snap(size);
-        let family = if self.aurora && s >= 20.0 { bold() } else if s >= MEDIUM_FROM { medium() } else { FontFamily::Proportional };
+        let family = if self.aurora && s >= 20.0 {
+            bold()
+        } else if s >= MEDIUM_FROM {
+            medium()
+        } else {
+            FontFamily::Proportional
+        };
         FontId::new(s * self.scale, family)
     }
 
@@ -260,11 +400,23 @@ impl Ui {
         let s = self.scale;
         ctx.global_style_mut(|st| {
             st.text_styles = [
-                (TextStyle::Heading, FontId::new(26.0 * s, if self.aurora { bold() } else { medium() })),
-                (TextStyle::Body, FontId::new(15.0 * s, FontFamily::Proportional)),
-                (TextStyle::Monospace, FontId::new(13.0 * s, FontFamily::Monospace)),
+                (
+                    TextStyle::Heading,
+                    FontId::new(26.0 * s, if self.aurora { bold() } else { medium() }),
+                ),
+                (
+                    TextStyle::Body,
+                    FontId::new(15.0 * s, FontFamily::Proportional),
+                ),
+                (
+                    TextStyle::Monospace,
+                    FontId::new(13.0 * s, FontFamily::Monospace),
+                ),
                 (TextStyle::Button, FontId::new(15.0 * s, medium())),
-                (TextStyle::Small, FontId::new(MIN_TEXT * s, FontFamily::Proportional)),
+                (
+                    TextStyle::Small,
+                    FontId::new(MIN_TEXT * s, FontFamily::Proportional),
+                ),
             ]
             .into();
             st.spacing.item_spacing = egui::vec2(SPACE_XS, SPACE_XS);
@@ -284,7 +436,13 @@ impl Ui {
             v.window_stroke = Stroke::new(1.0, self.line);
             v.popup_shadow.color = alpha(Color32::BLACK, 120);
             let r = CornerRadius::same(if self.aurora { 16 } else { RADIUS_CONTROL });
-            for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            for w in [
+                &mut v.widgets.noninteractive,
+                &mut v.widgets.inactive,
+                &mut v.widgets.hovered,
+                &mut v.widgets.active,
+                &mut v.widgets.open,
+            ] {
                 w.corner_radius = r;
             }
             v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.line);
@@ -322,7 +480,7 @@ pub fn hue_color(h: f32, s: f32, v: f32) -> Color32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{step_theme, theme_at, theme_cell, theme_grid, THEMES};
+    use super::{THEMES, step_theme, theme_at, theme_cell, theme_grid};
 
     #[test]
     fn arrows_walk_every_colour_and_stop_at_the_ends() {
@@ -356,7 +514,10 @@ mod tests {
         let origin = eframe::egui::Pos2::ZERO;
         for i in 0..n {
             let cell = theme_cell(i, origin, cols, sw, sh, gap);
-            assert_eq!(theme_at(cell.center(), n, origin, cols, sw, sh, gap), Some(i));
+            assert_eq!(
+                theme_at(cell.center(), n, origin, cols, sw, sh, gap),
+                Some(i)
+            );
         }
         let between = eframe::egui::pos2(sw + gap / 2.0, sh / 2.0);
         assert_eq!(theme_at(between, n, origin, cols, sw, sh, gap), None);
