@@ -23,9 +23,7 @@ jobs:
       - run: cargo test --locked
 
   fmt:
-    # Advisory until the existing formatting backlog is cleared in its own PR, then remove continue-on-error.
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,17 +32,14 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    # Advisory until the existing clippy warnings are fixed in their own PR. Then add -D warnings
-    # and remove continue-on-error.
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --locked --all-targets
+      - run: cargo clippy --locked --all-targets -- -D warnings
 
   android:
     # Compiles the TV library (the Android-only code included) for 64-bit and 32-bit ARM.
