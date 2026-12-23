@@ -5,10 +5,10 @@
 //! The numbers come from the video engine once a second (`video::stream_info`, Java
 //! `VideoPlayer.streamInfo`).
 
-use crate::theme::{self, alpha, Ui};
+use crate::theme::{self, Ui, alpha};
 use crate::video::State;
 use crate::widgets;
-use eframe::egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind};
+use eframe::egui::{Align2, Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind, pos2, vec2};
 use std::collections::VecDeque;
 
 pub const MODES: [&str; 3] = ["Off", "Compact", "Detailed"];
@@ -75,14 +75,26 @@ impl Info {
         if self.height == 0 {
             return String::new();
         }
-        let fps = if self.nominal_fps > 0.0 { self.nominal_fps } else { self.fps };
+        let fps = if self.nominal_fps > 0.0 {
+            self.nominal_fps
+        } else {
+            self.fps
+        };
         let f = fps.round() as u32;
-        if f > 0 { format!("{}p{}", self.height, f) } else { format!("{}p", self.height) }
+        if f > 0 {
+            format!("{}p{}", self.height, f)
+        } else {
+            format!("{}p", self.height)
+        }
     }
 
     pub fn dropped_pct(&self) -> f32 {
         let total = self.dropped + self.shown;
-        if total == 0 { 0.0 } else { self.dropped as f32 * 100.0 / total as f32 }
+        if total == 0 {
+            0.0
+        } else {
+            self.dropped as f32 * 100.0 / total as f32
+        }
     }
 
     /// Software decoders are named by Android's own codec packages; anything else is the chip.
@@ -91,7 +103,9 @@ impl Info {
         if d.is_empty() {
             return None;
         }
-        Some(!(d.starts_with("c2.android.") || d.starts_with("omx.google.") || d.contains("ffmpeg")))
+        Some(
+            !(d.starts_with("c2.android.") || d.starts_with("omx.google.") || d.contains("ffmpeg")),
+        )
     }
 }
 
@@ -126,8 +140,12 @@ impl Health {
     fn colour(self) -> Color32 {
         match self {
             Health::Smooth => Color32::from_rgb(102, 187, 106),
-            Health::LowBuffer | Health::DecoderDrops | Health::PictureSlow => Color32::from_rgb(255, 183, 77),
-            Health::Buffering | Health::DecoderStalled | Health::PictureStalled => Color32::from_rgb(239, 83, 80),
+            Health::LowBuffer | Health::DecoderDrops | Health::PictureSlow => {
+                Color32::from_rgb(255, 183, 77)
+            }
+            Health::Buffering | Health::DecoderStalled | Health::PictureStalled => {
+                Color32::from_rgb(239, 83, 80)
+            }
             Health::Paused | Health::Waiting => Color32::LIGHT_GRAY,
         }
     }
@@ -147,7 +165,10 @@ pub fn health(i: &Info, state: State, buffering: bool) -> Health {
         Health::DecoderDrops
     } else if i.width > 0 && i.fps == 0.0 && i.decoder_fps == Some(0.0) {
         Health::DecoderStalled
-    } else if i.decoder_fps.is_some_and(|fps| fps >= 10.0 && i.fps < fps * 0.8) {
+    } else if i
+        .decoder_fps
+        .is_some_and(|fps| fps >= 10.0 && i.fps < fps * 0.8)
+    {
         Health::PictureSlow
     } else if i.buffer_ms < 2000 {
         Health::LowBuffer
@@ -190,7 +211,16 @@ pub fn sample() -> Info {
 
 /// Draw the panel in the top-right title-safe corner. `compact` forces one line (also used
 /// while an error card is up, so the two never overlap).
-pub fn paint(p: &Painter, screen: Rect, t: &Ui, mode: u8, info: Option<&Info>, hist: &VecDeque<f32>, status: crate::video::Status, compact: bool) {
+pub fn paint(
+    p: &Painter,
+    screen: Rect,
+    t: &Ui,
+    mode: u8,
+    info: Option<&Info>,
+    hist: &VecDeque<f32>,
+    status: crate::video::Status,
+    compact: bool,
+) {
     if mode == 0 {
         return;
     }
@@ -198,7 +228,14 @@ pub fn paint(p: &Painter, screen: Rect, t: &Ui, mode: u8, info: Option<&Info>, h
     // Below the player's clock, which has the top-right corner.
     let top = screen.top() + theme::SAFE_Y + 44.0;
     let Some(i) = info else {
-        pill(p, right, top, t, "Stream info · waiting for the stream…", None);
+        pill(
+            p,
+            right,
+            top,
+            t,
+            "Stream info · waiting for the stream…",
+            None,
+        );
         return;
     };
     let h = health(i, status.state, status.buffering);
@@ -230,7 +267,11 @@ fn pill(p: &Painter, right: f32, top: f32, t: &Ui, text: &str, h: Option<Health>
     if let Some(h) = h {
         p.circle_filled(pos2(r.left() + 20.0, r.center().y), 5.0, h.colour());
     }
-    p.galley(pos2(r.left() + 14.0 + dot, r.center().y - g.size().y / 2.0), g, t.text);
+    p.galley(
+        pos2(r.left() + 14.0 + dot, r.center().y - g.size().y / 2.0),
+        g,
+        t.text,
+    );
 }
 
 fn detailed(p: &Painter, right: f32, top: f32, t: &Ui, i: &Info, hist: &VecDeque<f32>, h: Health) {
@@ -240,12 +281,20 @@ fn detailed(p: &Painter, right: f32, top: f32, t: &Ui, i: &Info, hist: &VecDeque
     let mut rows: Vec<(&str, String)> = vec![];
     if i.width > 0 {
         rows.push(("Video", i.quality()));
-        let fmt = [i.codec.as_str(), i.hdr.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+        let fmt = [i.codec.as_str(), i.hdr.as_str()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" · ");
         if !fmt.is_empty() {
             rows.push(("", fmt));
         }
         if let Some(fps) = i.decoder_fps {
-            rows.push(("Frames", format!("{fps:.0} decoded / {:.0} acquired", i.fps)));
+            rows.push((
+                "Frames",
+                format!("{fps:.0} decoded / {:.0} acquired", i.fps),
+            ));
         }
     }
     if !i.audio.is_empty() {
@@ -254,18 +303,39 @@ fn detailed(p: &Painter, right: f32, top: f32, t: &Ui, i: &Info, hist: &VecDeque
     rows.push(("Bitrate", mbps(i.kbps)));
     rows.push(("Buffer", format!("{:.1} s", i.buffer_ms as f64 / 1000.0)));
     if i.decoder_fps.is_some() {
-        rows.push(("Drops", format!("{} in the last second ({:.1}%)", i.dropped, i.dropped_pct())));
+        rows.push((
+            "Drops",
+            format!("{} in the last second ({:.1}%)", i.dropped, i.dropped_pct()),
+        ));
     }
     if let Some(hw) = i.hardware() {
-        rows.push(("Decoder", if hw { "Hardware".into() } else { "Software".into() }));
+        rows.push((
+            "Decoder",
+            if hw {
+                "Hardware".into()
+            } else {
+                "Software".into()
+            },
+        ));
     }
     let head = 40.0;
     let height = head + rows.len() as f32 * row + 16.0;
     let r = Rect::from_min_size(pos2(right - w, top), vec2(w, height));
     p.rect_filled(r, CornerRadius::same(16), alpha(Color32::BLACK, 217));
-    p.rect_stroke(r, CornerRadius::same(16), Stroke::new(1.0, alpha(Color32::WHITE, 22)), StrokeKind::Inside);
+    p.rect_stroke(
+        r,
+        CornerRadius::same(16),
+        Stroke::new(1.0, alpha(Color32::WHITE, 22)),
+        StrokeKind::Inside,
+    );
     // Header: label left, health right (always the word next to the colour).
-    p.text(pos2(r.left() + 16.0, r.top() + 20.0), Align2::LEFT_CENTER, "STREAM", t.font(13.0), t.faint);
+    p.text(
+        pos2(r.left() + 16.0, r.top() + 20.0),
+        Align2::LEFT_CENTER,
+        "STREAM",
+        t.font(13.0),
+        t.faint,
+    );
     let word = p.layout_no_wrap(h.word().to_string(), t.font(14.0), t.text);
     let wx = r.right() - 16.0 - word.size().x;
     p.circle_filled(pos2(wx - 11.0, r.top() + 20.0), 5.0, h.colour());
@@ -274,7 +344,13 @@ fn detailed(p: &Painter, right: f32, top: f32, t: &Ui, i: &Info, hist: &VecDeque
     for (label, value) in rows {
         let cy = y + row / 2.0;
         if !label.is_empty() {
-            p.text(pos2(r.left() + 16.0, cy), Align2::LEFT_CENTER, label, t.font(13.0), t.faint);
+            p.text(
+                pos2(r.left() + 16.0, cy),
+                Align2::LEFT_CENTER,
+                label,
+                t.font(13.0),
+                t.faint,
+            );
         }
         let vx = r.left() + 16.0 + label_w;
         let g = widgets::fit(p, &value, t.font(15.0), t.text, r.right() - 16.0 - vx);
@@ -307,8 +383,20 @@ fn sparkline(p: &Painter, r: Rect, hist: &VecDeque<f32>, t: &Ui) {
     }
     let max = hist.iter().cloned().fold(1.0f32, f32::max);
     let n = hist.len().max(2) as f32 - 1.0;
-    let pts: Vec<_> = hist.iter().enumerate().map(|(k, v)| pos2(r.left() + r.width() * k as f32 / n, r.bottom() - r.height() * (v / max).clamp(0.0, 1.0))).collect();
-    p.add(eframe::egui::Shape::line(pts, Stroke::new(1.5, t.p.accent_light)));
+    let pts: Vec<_> = hist
+        .iter()
+        .enumerate()
+        .map(|(k, v)| {
+            pos2(
+                r.left() + r.width() * k as f32 / n,
+                r.bottom() - r.height() * (v / max).clamp(0.0, 1.0),
+            )
+        })
+        .collect();
+    p.add(eframe::egui::Shape::line(
+        pts,
+        Stroke::new(1.5, t.p.accent_light),
+    ));
 }
 
 #[cfg(test)]
@@ -316,7 +404,10 @@ mod tests {
     use super::*;
 
     fn pairs(s: &str) -> Vec<(String, String)> {
-        s.lines().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        s.lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -327,25 +418,60 @@ mod tests {
         assert!((i.dropped_pct() - 0.5).abs() < 0.01);
         assert_eq!(health(&i, State::Playing, false), Health::Smooth);
         assert_eq!(health(&i, State::Playing, true), Health::Buffering);
-        let thin = Info { buffer_ms: 1500, ..i.clone() };
+        let thin = Info {
+            buffer_ms: 1500,
+            ..i.clone()
+        };
         assert_eq!(health(&thin, State::Playing, false), Health::LowBuffer);
-        let dropping = Info { dropped: 50, shown: 950, ..i };
-        assert_eq!(health(&dropping, State::Playing, false), Health::DecoderDrops);
+        let dropping = Info {
+            dropped: 50,
+            shown: 950,
+            ..i
+        };
+        assert_eq!(
+            health(&dropping, State::Playing, false),
+            Health::DecoderDrops
+        );
         assert!(Info::parse(&[]).is_none());
-        assert_eq!(Info { video_decoder: "c2.android.avc.decoder".into(), ..Default::default() }.hardware(), Some(false));
+        assert_eq!(
+            Info {
+                video_decoder: "c2.android.avc.decoder".into(),
+                ..Default::default()
+            }
+            .hardware(),
+            Some(false)
+        );
     }
 
     #[test]
     fn a_slow_or_stalled_picture_is_distinct_from_buffering_and_pause() {
-        let stalled = Info::parse(&pairs("fps\t0.0\ndecoder_fps\t50.0\nbuffer_ms\t8000\n")).unwrap();
-        assert_eq!(health(&stalled, State::Playing, false), Health::PictureStalled);
+        let stalled =
+            Info::parse(&pairs("fps\t0.0\ndecoder_fps\t50.0\nbuffer_ms\t8000\n")).unwrap();
+        assert_eq!(
+            health(&stalled, State::Playing, false),
+            Health::PictureStalled
+        );
         assert_eq!(health(&stalled, State::Paused, false), Health::Paused);
         assert_eq!(health(&stalled, State::Playing, true), Health::Buffering);
-        let slow = Info { fps: 12.0, ..stalled };
+        let slow = Info {
+            fps: 12.0,
+            ..stalled
+        };
         assert_eq!(health(&slow, State::Playing, false), Health::PictureSlow);
-        let decoder_stalled = Info { width: 1920, fps: 0.0, decoder_fps: Some(0.0), ..slow };
-        assert_eq!(health(&decoder_stalled, State::Playing, false), Health::DecoderStalled);
-        let audio_only = Info { width: 0, ..decoder_stalled };
+        let decoder_stalled = Info {
+            width: 1920,
+            fps: 0.0,
+            decoder_fps: Some(0.0),
+            ..slow
+        };
+        assert_eq!(
+            health(&decoder_stalled, State::Playing, false),
+            Health::DecoderStalled
+        );
+        let audio_only = Info {
+            width: 0,
+            ..decoder_stalled
+        };
         assert_eq!(health(&audio_only, State::Playing, false), Health::Smooth);
     }
 

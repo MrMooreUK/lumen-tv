@@ -26,7 +26,11 @@ pub struct Want {
 pub fn title_year(name: &str) -> Want {
     let mut s = name.trim().to_string();
     // Language or quality prefixes: "EN - ", "4K| ", "NF: ".
-    if let Some((head, rest)) = s.split_once([' ', '|', ':', '-']).filter(|(h, _)| (2..=4).contains(&h.len()) && h.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())) {
+    if let Some((head, rest)) = s.split_once([' ', '|', ':', '-']).filter(|(h, _)| {
+        (2..=4).contains(&h.len())
+            && h.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    }) {
         let rest = rest.trim_start_matches([' ', '|', ':', '-']).trim();
         if !rest.is_empty() && head.len() < s.len() {
             s = rest.to_string();
@@ -53,7 +57,10 @@ pub fn title_year(name: &str) -> Want {
             }
         }
     }
-    let title = words[..keep].join(" ").trim_end_matches([' ', '-', ':', '|']).to_string();
+    let title = words[..keep]
+        .join(" ")
+        .trim_end_matches([' ', '-', ':', '|'])
+        .to_string();
     Want { title, year }
 }
 
@@ -78,7 +85,13 @@ pub fn query(wants: &[Want]) -> String {
     let rows: Vec<String> = wants
         .iter()
         .enumerate()
-        .map(|(i, w)| format!("({i} {}@en {})", literal(&w.title), w.year.map_or("UNDEF".to_string(), |y| y.to_string())))
+        .map(|(i, w)| {
+            format!(
+                "({i} {}@en {})",
+                literal(&w.title),
+                w.year.map_or("UNDEF".to_string(), |y| y.to_string())
+            )
+        })
         .collect();
     format!(
         "SELECT ?i ?item ?score ?by WHERE {{ VALUES (?i ?q ?y) {{ {} }} ?item rdfs:label ?q . \
@@ -101,7 +114,11 @@ fn out_of_ten(raw: &str, by: &str) -> Option<f64> {
         p.trim().parse::<f64>().ok()? / 10.0
     } else {
         let n: f64 = s.parse().ok()?;
-        if by == METACRITIC || n > 10.0 { n / 10.0 } else { n }
+        if by == METACRITIC || n > 10.0 {
+            n / 10.0
+        } else {
+            n
+        }
     };
     (n > 0.0 && n <= 10.0).then_some(n)
 }
@@ -111,10 +128,22 @@ fn out_of_ten(raw: &str, by: &str) -> Option<f64> {
 pub fn ratings_from(v: &Value, n: usize) -> Vec<Option<String>> {
     // Per want: item id → best (source rank, score). IMDb first, then Metacritic, then RT.
     let mut found: Vec<std::collections::HashMap<String, (u8, f64)>> = vec![Default::default(); n];
-    let rows = v.pointer("/results/bindings").and_then(|b| b.as_array()).cloned().unwrap_or_default();
+    let rows = v
+        .pointer("/results/bindings")
+        .and_then(|b| b.as_array())
+        .cloned()
+        .unwrap_or_default();
     for row in rows {
-        let get = |k: &str| row.pointer(&format!("/{k}/value")).and_then(|x| x.as_str()).map(str::to_string);
-        let (Some(i), Some(item), Some(score), Some(by)) = (get("i"), get("item"), get("score"), get("by")) else { continue };
+        let get = |k: &str| {
+            row.pointer(&format!("/{k}/value"))
+                .and_then(|x| x.as_str())
+                .map(str::to_string)
+        };
+        let (Some(i), Some(item), Some(score), Some(by)) =
+            (get("i"), get("item"), get("score"), get("by"))
+        else {
+            continue;
+        };
         let Ok(i) = i.parse::<usize>() else { continue };
         let by = by.rsplit('/').next().unwrap_or_default().to_string();
         let rank = match by.as_str() {
@@ -122,7 +151,9 @@ pub fn ratings_from(v: &Value, n: usize) -> Vec<Option<String>> {
             METACRITIC => 1,
             _ => 2,
         };
-        let Some(score) = out_of_ten(&score, &by) else { continue };
+        let Some(score) = out_of_ten(&score, &by) else {
+            continue;
+        };
         if let Some(slot) = found.get_mut(i) {
             let e = slot.entry(item).or_insert((rank, score));
             if rank < e.0 {
@@ -157,7 +188,12 @@ pub fn lookup(wants: &[Want]) -> Result<Vec<Option<String>>, String> {
         .build()
         .call()
         .map_err(|e| e.to_string())?;
-    let bytes = resp.into_body().with_config().limit(4 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = resp
+        .into_body()
+        .with_config()
+        .limit(4 << 20)
+        .read_to_vec()
+        .map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     Ok(ratings_from(&v, wants.len()))
 }
@@ -168,11 +204,41 @@ mod tests {
 
     #[test]
     fn names_split_into_title_and_year() {
-        assert_eq!(title_year("Inception (2010)"), Want { title: "Inception".into(), year: Some(2010) });
-        assert_eq!(title_year("Cek Khodam 2026"), Want { title: "Cek Khodam".into(), year: Some(2026) });
-        assert_eq!(title_year("EN - The Matrix [4K] 1999"), Want { title: "The Matrix".into(), year: Some(1999) });
-        assert_eq!(title_year("2012"), Want { title: "2012".into(), year: None });
-        assert_eq!(title_year("Sketch"), Want { title: "Sketch".into(), year: None });
+        assert_eq!(
+            title_year("Inception (2010)"),
+            Want {
+                title: "Inception".into(),
+                year: Some(2010)
+            }
+        );
+        assert_eq!(
+            title_year("Cek Khodam 2026"),
+            Want {
+                title: "Cek Khodam".into(),
+                year: Some(2026)
+            }
+        );
+        assert_eq!(
+            title_year("EN - The Matrix [4K] 1999"),
+            Want {
+                title: "The Matrix".into(),
+                year: Some(1999)
+            }
+        );
+        assert_eq!(
+            title_year("2012"),
+            Want {
+                title: "2012".into(),
+                year: None
+            }
+        );
+        assert_eq!(
+            title_year("Sketch"),
+            Want {
+                title: "Sketch".into(),
+                year: None
+            }
+        );
     }
 
     #[test]
@@ -184,12 +250,18 @@ mod tests {
             {"i": {"value": "2"}, "item": {"value": "http://www.wikidata.org/entity/Q2"}, "score": {"value": "60/100"}, "by": {"value": "http://www.wikidata.org/entity/Q150248"}},
             {"i": {"value": "2"}, "item": {"value": "http://www.wikidata.org/entity/Q3"}, "score": {"value": "70/100"}, "by": {"value": "http://www.wikidata.org/entity/Q150248"}}
         ]}});
-        assert_eq!(ratings_from(&v, 4), vec![Some("8.8".into()), Some("7.4".into()), None, None]);
+        assert_eq!(
+            ratings_from(&v, 4),
+            vec![Some("8.8".into()), Some("7.4".into()), None, None]
+        );
     }
 
     #[test]
     fn query_escapes_titles() {
-        let q = query(&[Want { title: "Say \"Hi\"".into(), year: None }]);
+        let q = query(&[Want {
+            title: "Say \"Hi\"".into(),
+            year: None,
+        }]);
         assert!(q.contains(r#"(0 "Say \"Hi\""@en UNDEF)"#), "{q}");
     }
 }

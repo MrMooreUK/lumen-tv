@@ -1,14 +1,14 @@
 //! Background loading: fetch playlists and guides on worker threads, merge into a Library.
 
-use crate::model::{norm, show_name, Channel, Kind, Library};
+use crate::model::{Channel, Kind, Library, norm, show_name};
 use crate::redact::redact_urls;
 use crate::store::PlaylistSource;
 use crate::{m3u, xmltv, xtream};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -23,12 +23,18 @@ pub enum Msg {
     /// only when guides follow; `Done` then brings the same channels in the same order.
     Channels(u64, Box<Library>),
     /// Rating updates use the channel order shared by Channels and Done.
-    Ratings(u64, u64, Vec<(usize, String)>, Option<Vec<xtream::SeriesHit>>),
+    Ratings(
+        u64,
+        u64,
+        Vec<(usize, String)>,
+        Option<Vec<xtream::SeriesHit>>,
+    ),
 }
 
 /// Guide links found inside each playlist (`url-tvg`) at its last successful load, so a
 /// playlist that fails to update still gets its guide refreshed.
-static HEADER_GUIDES: std::sync::Mutex<Option<HashMap<u64, Vec<String>>>> = std::sync::Mutex::new(None);
+static HEADER_GUIDES: std::sync::Mutex<Option<HashMap<u64, Vec<String>>>> =
+    std::sync::Mutex::new(None);
 
 /// Seconds to look up and connect to a server.
 const CONNECT_S: u64 = 15;
@@ -61,7 +67,11 @@ static RESOLVED: std::sync::Mutex<Option<HashMap<u64, String>>> = std::sync::Mut
 
 /// The address playlist `id` was last downloaded from, after redirects, when it differs.
 pub fn resolved_location(id: u64) -> Option<String> {
-    RESOLVED.lock().unwrap().as_ref().and_then(|m| m.get(&id).cloned())
+    RESOLVED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&id).cloned())
 }
 
 /// Open a playlist and remember where its redirects ended.
@@ -71,7 +81,11 @@ fn open_playlist(id: u64, loc: &str, ua: &str) -> Result<Box<dyn Read + Send>, S
         return open(loc, ua);
     }
     let agent_ua = if ua.is_empty() { "LumenTV/1.0" } else { ua };
-    let resp = http().get(loc).header("User-Agent", agent_ua).call().map_err(|e| e.to_string())?;
+    let resp = http()
+        .get(loc)
+        .header("User-Agent", agent_ua)
+        .call()
+        .map_err(|e| e.to_string())?;
     let end = {
         use ureq::ResponseExt;
         resp.get_uri().to_string()
@@ -90,7 +104,11 @@ fn open_with(agent: &ureq::Agent, loc: &str, ua: &str) -> Result<Box<dyn Read + 
     let loc = loc.trim();
     if loc.starts_with("http://") || loc.starts_with("https://") {
         let ua = if ua.is_empty() { "LumenTV/1.0" } else { ua };
-        let resp = agent.get(loc).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
+        let resp = agent
+            .get(loc)
+            .header("User-Agent", ua)
+            .call()
+            .map_err(|e| e.to_string())?;
         Ok(Box::new(resp.into_body().into_reader()))
     } else {
         let p = loc.strip_prefix("file://").unwrap_or(loc);
@@ -128,7 +146,12 @@ pub(crate) struct Capped<R> {
 
 impl<R: Read> Capped<R> {
     pub(crate) fn new(inner: R, cap: u64) -> Self {
-        Self { inner, left: cap, over: false, hit: Arc::new(AtomicBool::new(false)) }
+        Self {
+            inner,
+            left: cap,
+            over: false,
+            hit: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
@@ -139,7 +162,9 @@ impl<R: Read> Read for Capped<R> {
             return Err(std::io::Error::other("larger than the limit"));
         }
         // Ask for one byte more than is left, so going over is noticed.
-        let want = buf.len().min(usize::try_from(self.left.saturating_add(1)).unwrap_or(usize::MAX));
+        let want = buf
+            .len()
+            .min(usize::try_from(self.left.saturating_add(1)).unwrap_or(usize::MAX));
         let mut n = self.inner.read(&mut buf[..want])?;
         if n as u64 > self.left {
             if self.left == 0 {
@@ -160,8 +185,15 @@ impl<R: Read> Read for Capped<R> {
 /// hands out. The flag is set when the cap was hit.
 fn maybe_gz(r: Box<dyn Read + Send>, cap: u64) -> (Box<dyn BufRead + Send>, Arc<AtomicBool>) {
     let mut br = BufReader::with_capacity(1 << 16, r);
-    let gz = br.fill_buf().map(|b| b.len() >= 2 && b[0] == 0x1f && b[1] == 0x8b).unwrap_or(false);
-    let plain: Box<dyn Read + Send> = if gz { Box::new(flate2::read::MultiGzDecoder::new(br)) } else { Box::new(br) };
+    let gz = br
+        .fill_buf()
+        .map(|b| b.len() >= 2 && b[0] == 0x1f && b[1] == 0x8b)
+        .unwrap_or(false);
+    let plain: Box<dyn Read + Send> = if gz {
+        Box::new(flate2::read::MultiGzDecoder::new(br))
+    } else {
+        Box::new(br)
+    };
     let capped = Capped::new(plain, cap);
     let hit = capped.hit.clone();
     (Box::new(BufReader::with_capacity(1 << 16, capped)), hit)
@@ -189,11 +221,23 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         let mut errors = vec![];
         let mut lib = Library::default();
         let now = chrono::Utc::now().timestamp();
-        let lists: Vec<_> = job.playlists.iter().filter(|p| p.enabled).cloned().collect();
+        let lists: Vec<_> = job
+            .playlists
+            .iter()
+            .filter(|p| p.enabled)
+            .cloned()
+            .collect();
         let gen_ = job.generation;
 
         // Fetch every playlist in parallel.
-        let _ = tx.send(Msg::Status(gen_, if lists.len() == 1 { "Loading playlist…".to_string() } else { format!("Loading {} playlists…", lists.len()) }));
+        let _ = tx.send(Msg::Status(
+            gen_,
+            if lists.len() == 1 {
+                "Loading playlist…".to_string()
+            } else {
+                format!("Loading {} playlists…", lists.len())
+            },
+        ));
         ctx.request_repaint();
         let handles: Vec<_> = lists
             .iter()
@@ -205,7 +249,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         Ok((p.id, Fetch::Live(crate::stalker::load(&p, &ua)?)))
                     } else {
                         let mut s = String::new();
-                        maybe_gz(open_playlist(p.id, &p.playlist_url(), &ua)?, PLAYLIST_MAX).0.read_to_string(&mut s).map_err(|e| e.to_string())?;
+                        maybe_gz(open_playlist(p.id, &p.playlist_url(), &ua)?, PLAYLIST_MAX)
+                            .0
+                            .read_to_string(&mut s)
+                            .map_err(|e| e.to_string())?;
                         Ok((p.id, Fetch::Text(s)))
                     }
                 })
@@ -218,8 +265,17 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                 Ok((id, Fetch::Text(text))) => {
                     let mut parsed = m3u::parse(&text, id, number);
                     apply_catchup_type(&mut parsed.channels, p.catchup);
-                    number = parsed.channels.iter().map(|c| c.number).max().unwrap_or(number);
-                    HEADER_GUIDES.lock().unwrap().get_or_insert_with(HashMap::new).insert(id, parsed.epg_urls.clone());
+                    number = parsed
+                        .channels
+                        .iter()
+                        .map(|c| c.number)
+                        .max()
+                        .unwrap_or(number);
+                    HEADER_GUIDES
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(HashMap::new)
+                        .insert(id, parsed.epg_urls.clone());
                     for u in parsed.epg_urls {
                         if !epg_urls.contains(&u) {
                             epg_urls.push(u);
@@ -239,7 +295,12 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                         errors.push(format!("Playlist \"{}\" could not be updated, so its channels from the last update are shown. {}", p.name, redact_urls(&e)));
                         number = kept.iter().map(|c| c.number).max().unwrap_or(number);
                         lib.channels.extend(kept);
-                        let header = HEADER_GUIDES.lock().unwrap().as_ref().and_then(|m| m.get(&p.id).cloned()).unwrap_or_default();
+                        let header = HEADER_GUIDES
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(|m| m.get(&p.id).cloned())
+                            .unwrap_or_default();
                         for u in header {
                             if !epg_urls.contains(&u) {
                                 epg_urls.push(u);
@@ -254,10 +315,20 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
         renumber(&mut lib.channels);
         // Guides in parallel.
         if !epg_urls.is_empty() {
-            let mut early = Library { channels: lib.channels.clone(), ..Default::default() };
+            let mut early = Library {
+                channels: lib.channels.clone(),
+                ..Default::default()
+            };
             early.finish();
             let _ = tx.send(Msg::Channels(gen_, Box::new(early)));
-            let _ = tx.send(Msg::Status(gen_, if epg_urls.len() == 1 { "Updating TV guide…".to_string() } else { format!("Updating TV guide from {} sources…", epg_urls.len()) }));
+            let _ = tx.send(Msg::Status(
+                gen_,
+                if epg_urls.len() == 1 {
+                    "Updating TV guide…".to_string()
+                } else {
+                    format!("Updating TV guide from {} sources…", epg_urls.len())
+                },
+            ));
             ctx.request_repaint();
         }
         spawn_ratings(&lists, &lib.channels, &job.user_agent, gen_, &tx, &ctx);
@@ -284,7 +355,11 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             match h.join().unwrap_or_else(|_| Err("crashed".into())) {
                 Ok((g, too_big)) => {
                     if too_big {
-                        errors.push(format!("TV guide {}: larger than {} MB, only the first part was read", redact_urls(&short(u)), GUIDE_MAX >> 20));
+                        errors.push(format!(
+                            "TV guide {}: larger than {} MB, only the first part was read",
+                            redact_urls(&short(u)),
+                            GUIDE_MAX >> 20
+                        ));
                     }
                     for (id, progs) in g.programs {
                         if by_id.contains_key(&id) {
@@ -306,7 +381,11 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                 }
                 Err(e) => {
                     guide_failed = true;
-                    errors.push(format!("TV guide {} could not be updated, so its last programmes are kept. {}", redact_urls(&short(u)), redact_urls(&e)));
+                    errors.push(format!(
+                        "TV guide {} could not be updated, so its last programmes are kept. {}",
+                        redact_urls(&short(u)),
+                        redact_urls(&e)
+                    ));
                 }
             }
         }
@@ -317,7 +396,11 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
             let s = (!c.tvg_id.is_empty())
                 .then(|| by_id.get(&c.tvg_id).copied())
                 .flatten()
-                .or_else(|| (!c.tvg_name.is_empty()).then(|| by_name.get(&norm(&c.tvg_name)).copied()).flatten())
+                .or_else(|| {
+                    (!c.tvg_name.is_empty())
+                        .then(|| by_name.get(&norm(&c.tvg_name)).copied())
+                        .flatten()
+                })
                 .or_else(|| by_name.get(&norm(&c.name)).copied());
             c.sched = s;
             if c.logo.is_none() {
@@ -332,15 +415,37 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
     });
 }
 
-fn spawn_ratings(lists: &[PlaylistSource], channels: &[Channel], ua: &str, generation: u64, tx: &Sender<Msg>, ctx: &eframe::egui::Context) {
+fn spawn_ratings(
+    lists: &[PlaylistSource],
+    channels: &[Channel],
+    ua: &str,
+    generation: u64,
+    tx: &Sender<Msg>,
+    ctx: &eframe::egui::Context,
+) {
     let mut by_playlist: HashMap<u64, Vec<(usize, &Channel)>> = HashMap::new();
-    for (i, c) in channels.iter().enumerate().filter(|(_, c)| c.kind != Kind::Live) {
+    for (i, c) in channels
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.kind != Kind::Live)
+    {
         by_playlist.entry(c.playlist).or_default().push((i, c));
     }
     for pl in lists {
-        let Some(chs) = by_playlist.remove(&pl.id) else { continue };
-        let Some((creds, sample)) = chs.iter().find_map(|(_, c)| xtream::creds(pl, &c.url).map(|creds| (creds, *c))) else { continue };
-        let ua = if ua.is_empty() { sample.user_agent.clone().unwrap_or_default() } else { ua.to_string() };
+        let Some(chs) = by_playlist.remove(&pl.id) else {
+            continue;
+        };
+        let Some((creds, sample)) = chs
+            .iter()
+            .find_map(|(_, c)| xtream::creds(pl, &c.url).map(|creds| (creds, *c)))
+        else {
+            continue;
+        };
+        let ua = if ua.is_empty() {
+            sample.user_agent.clone().unwrap_or_default()
+        } else {
+            ua.to_string()
+        };
         let mut movies = Vec::new();
         let mut shows: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, c) in chs.into_iter().filter(|(_, c)| c.rating.is_empty()) {
@@ -360,10 +465,15 @@ fn spawn_ratings(lists: &[PlaylistSource], channels: &[Channel], ua: &str, gener
         thread::spawn(move || {
             if !movies.is_empty() {
                 let ratings = xtream::load_vod_ratings(&creds, &ua);
-                let updates: Vec<_> = movies.into_iter().filter_map(|(i, id)| {
-                    let rating = ratings.get(&id).or_else(|| ratings.get(id.trim_start_matches('0')))?;
-                    Some((i, rating.clone()))
-                }).collect();
+                let updates: Vec<_> = movies
+                    .into_iter()
+                    .filter_map(|(i, id)| {
+                        let rating = ratings
+                            .get(&id)
+                            .or_else(|| ratings.get(id.trim_start_matches('0')))?;
+                        Some((i, rating.clone()))
+                    })
+                    .collect();
                 if !updates.is_empty() {
                     let _ = tx.send(Msg::Ratings(generation, playlist, updates, None));
                     ctx.request_repaint();
@@ -378,7 +488,10 @@ fn spawn_ratings(lists: &[PlaylistSource], channels: &[Channel], ua: &str, gener
                     }
                     let mut updates = Vec::new();
                     for (show, indices) in shows {
-                        let hit = by_name.get(norm(&show).as_str()).copied().or_else(|| xtream::find_hit(&catalog, &show));
+                        let hit = by_name
+                            .get(norm(&show).as_str())
+                            .copied()
+                            .or_else(|| xtream::find_hit(&catalog, &show));
                         if let Some(hit) = hit.filter(|h| !h.rating.is_empty()) {
                             updates.extend(indices.into_iter().map(|i| (i, hit.rating.clone())));
                         }
@@ -393,7 +506,11 @@ fn spawn_ratings(lists: &[PlaylistSource], channels: &[Channel], ua: &str, gener
 
 /// The previously loaded channels of playlist `id`, ready to be merged again: guide links
 /// cleared (the guide is matched afresh) and numbers given in order after `after`.
-fn keep_previous(previous: &[crate::model::Channel], id: u64, after: u32) -> Vec<crate::model::Channel> {
+fn keep_previous(
+    previous: &[crate::model::Channel],
+    id: u64,
+    after: u32,
+) -> Vec<crate::model::Channel> {
     let mut n = after;
     previous
         .iter()
@@ -412,21 +529,36 @@ fn keep_previous(previous: &[crate::model::Channel], id: u64, after: u32) -> Vec
 
 fn short(u: &str) -> String {
     let s = u.split('?').next().unwrap_or(u);
-    if s.chars().count() > 48 { format!("{}…", s.chars().take(48).collect::<String>()) } else { s.to_string() }
+    if s.chars().count() > 48 {
+        format!("{}…", s.chars().take(48).collect::<String>())
+    } else {
+        s.to_string()
+    }
 }
 
 /// Per-playlist catch-up type (store::CatchupType, from the picker in p081.C3112).
 /// Auto keeps what each channel's attributes say; the forced types apply to every live channel.
 fn apply_catchup_type(chs: &mut [crate::model::Channel], ty: crate::store::CatchupType) {
     use crate::store::CatchupType;
-    for c in chs.iter_mut().filter(|c| c.kind == crate::model::Kind::Live) {
+    for c in chs
+        .iter_mut()
+        .filter(|c| c.kind == crate::model::Kind::Live)
+    {
         match ty {
             CatchupType::Auto => {}
             CatchupType::None => c.catchup = None,
             CatchupType::XtreamCodes | CatchupType::Flussonic => {
                 let days = c.catchup.as_ref().map(|x| x.days).unwrap_or(1);
-                let mode = if ty == CatchupType::XtreamCodes { "xc" } else { "flussonic" };
-                c.catchup = Some(crate::model::Catchup { mode: mode.into(), days, source: String::new() });
+                let mode = if ty == CatchupType::XtreamCodes {
+                    "xc"
+                } else {
+                    "flussonic"
+                };
+                c.catchup = Some(crate::model::Catchup {
+                    mode: mode.into(),
+                    days,
+                    source: String::new(),
+                });
             }
         }
     }
@@ -440,13 +572,24 @@ pub fn dedupe(channels: Vec<crate::model::Channel>) -> Vec<crate::model::Channel
     use crate::model::Kind;
     let mut out: Vec<crate::model::Channel> = Vec::with_capacity(channels.len());
     let mut by_url: HashMap<String, usize> = HashMap::with_capacity(channels.len());
-    let mut by_name: HashMap<(Kind, String, String), usize> = HashMap::with_capacity(channels.len());
+    let mut by_name: HashMap<(Kind, String, String), usize> =
+        HashMap::with_capacity(channels.len());
     for c in channels {
         let url = c.url.trim().to_string();
         let name = norm(&c.name);
-        let group = if c.kind == Kind::Live { norm(&c.group) } else { String::new() };
+        let group = if c.kind == Kind::Live {
+            norm(&c.group)
+        } else {
+            String::new()
+        };
         let name_key = (c.kind, name.clone(), group);
-        let hit = by_url.get(&url).copied().or_else(|| if name.is_empty() { None } else { by_name.get(&name_key).copied() });
+        let hit = by_url.get(&url).copied().or_else(|| {
+            if name.is_empty() {
+                None
+            } else {
+                by_name.get(&name_key).copied()
+            }
+        });
         match hit {
             Some(i) => {
                 let k = &mut out[i];
@@ -487,7 +630,10 @@ pub fn dedupe(channels: Vec<crate::model::Channel>) -> Vec<crate::model::Channel
 /// repeats; channels with a number from the playlist keep it.
 pub fn renumber(channels: &mut [crate::model::Channel]) {
     let mut n = 0;
-    for c in channels.iter_mut().filter(|c| c.kind == crate::model::Kind::Live) {
+    for c in channels
+        .iter_mut()
+        .filter(|c| c.kind == crate::model::Kind::Live)
+    {
         if c.auto_number {
             n += 1;
             c.number = n;
@@ -513,8 +659,18 @@ mod tests {
         let mut d = super::dedupe(p.channels);
         super::renumber(&mut d);
         assert_eq!((d[0].number, d[1].number), (1, 2));
-        let names: Vec<_> = d.iter().map(|c| (c.name.as_str(), c.group.as_str())).collect();
-        assert_eq!(names, vec![("News One", "News"), ("News One", "Sport"), ("Quiet Fields (2023)", "Action")]);
+        let names: Vec<_> = d
+            .iter()
+            .map(|c| (c.name.as_str(), c.group.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("News One", "News"),
+                ("News One", "Sport"),
+                ("Quiet Fields (2023)", "Action")
+            ]
+        );
         assert_eq!(d[0].logo.as_deref(), Some("http://l/1.png"));
     }
 
@@ -547,7 +703,12 @@ mod tests {
         let url = silent_server(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n#EXTM3U\n");
         let t = Instant::now();
         let mut text = String::new();
-        let res = super::open_with(&agent, &url, "").and_then(|r| super::maybe_gz(r, super::PLAYLIST_MAX).0.read_to_string(&mut text).map_err(|e| e.to_string()));
+        let res = super::open_with(&agent, &url, "").and_then(|r| {
+            super::maybe_gz(r, super::PLAYLIST_MAX)
+                .0
+                .read_to_string(&mut text)
+                .map_err(|e| e.to_string())
+        });
         assert!(res.is_err());
         assert!(t.elapsed() < Duration::from_secs(10));
     }

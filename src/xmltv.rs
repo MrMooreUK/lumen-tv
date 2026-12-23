@@ -1,8 +1,8 @@
 //! Streaming XMLTV reader (see MECHANICS.md "EPG").
 
 use crate::model::Program;
-use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
 use std::io::BufRead;
 
@@ -23,7 +23,13 @@ pub fn parse_time(s: &str) -> Option<i64> {
         return None;
     }
     let num = |a: usize, b: usize| digits.get(a..b).and_then(|x| x.parse::<u32>().ok());
-    let (y, mo, d, h, mi) = (num(0, 4)? as i32, num(4, 6)?, num(6, 8)?, num(8, 10)?, num(10, 12)?);
+    let (y, mo, d, h, mi) = (
+        num(0, 4)? as i32,
+        num(4, 6)?,
+        num(6, 8)?,
+        num(8, 10)?,
+        num(10, 12)?,
+    );
     let sec = num(12, 14).unwrap_or(0);
     let date = chrono::NaiveDate::from_ymd_opt(y, mo, d)?;
     let t = date.and_hms_opt(h, mi, sec)?.and_utc().timestamp();
@@ -32,7 +38,11 @@ pub fn parse_time(s: &str) -> Option<i64> {
     // (multibyte characters, "UTC") cannot panic and just means no offset.
     let off = match rest.as_bytes().first() {
         Some(&sign @ (b'+' | b'-')) => {
-            let tz: String = rest[1..].chars().filter(|c| c.is_ascii_digit()).take(4).collect();
+            let tz: String = rest[1..]
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .take(4)
+                .collect();
             let hh: i64 = tz.get(0..2).and_then(|x| x.parse().ok()).unwrap_or(0);
             let mm: i64 = tz.get(2..4).and_then(|x| x.parse().ok()).unwrap_or(0);
             (if sign == b'-' { -1 } else { 1 }) * (hh * 3600 + mm * 60)
@@ -45,7 +55,10 @@ pub fn parse_time(s: &str) -> Option<i64> {
 fn get_attr(e: &BytesStart, key: &str) -> Option<String> {
     for a in e.attributes().flatten() {
         if a.key.as_ref() == key {
-            return a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned());
+            return a
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .ok()
+                .map(|v| v.into_owned());
         }
     }
     None
@@ -90,14 +103,38 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
             Err(_) => break,
         };
         match ev {
-            Event::Start(ref e) | Event::Empty(ref e) if field != Field::None && !matches!(e.name().as_ref(), "title" | "desc" | "category" | "display-name" | "programme" | "channel" | "tv") => {
+            Event::Start(ref e) | Event::Empty(ref e)
+                if field != Field::None
+                    && !matches!(
+                        e.name().as_ref(),
+                        "title"
+                            | "desc"
+                            | "category"
+                            | "display-name"
+                            | "programme"
+                            | "channel"
+                            | "tv"
+                    ) =>
+            {
                 // Markup inside a text field (<br/>, <p>, <i>): a word break, never glue
                 // ("Episode 5<br/>Michael" read as "Episode 5Michael") or a reset.
                 if !text.is_empty() && !text.ends_with(char::is_whitespace) {
                     text.push(' ');
                 }
             }
-            Event::End(ref e) if field != Field::None && !matches!(e.name().as_ref(), "title" | "desc" | "category" | "display-name" | "programme" | "channel" | "tv") => {
+            Event::End(ref e)
+                if field != Field::None
+                    && !matches!(
+                        e.name().as_ref(),
+                        "title"
+                            | "desc"
+                            | "category"
+                            | "display-name"
+                            | "programme"
+                            | "channel"
+                            | "tv"
+                    ) =>
+            {
                 if !text.is_empty() && !text.ends_with(char::is_whitespace) {
                     text.push(' ');
                 }
@@ -110,10 +147,21 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
                         let stop = get_attr(e, "stop").and_then(|s| parse_time(&s));
                         let ch = get_attr(e, "channel");
                         cur = match (start, stop, ch) {
-                            (Some(s), Some(t), Some(ch)) if t + shift >= keep_from && s + shift <= keep_to => Some((
-                                ch,
-                                Program { start: s + shift, stop: t + shift, title: String::new(), desc: String::new(), category: String::new(), icon: None },
-                            )),
+                            (Some(s), Some(t), Some(ch))
+                                if t + shift >= keep_from && s + shift <= keep_to =>
+                            {
+                                Some((
+                                    ch,
+                                    Program {
+                                        start: s + shift,
+                                        stop: t + shift,
+                                        title: String::new(),
+                                        desc: String::new(),
+                                        category: String::new(),
+                                        icon: None,
+                                    },
+                                ))
+                            }
                             _ => None,
                         };
                     }
@@ -127,7 +175,8 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
                             if p.icon.is_none() {
                                 p.icon = get_attr(e, "src").filter(|s| !s.is_empty());
                             }
-                        } else if let (Some(id), Some(src)) = (cur_ch.as_ref(), get_attr(e, "src")) {
+                        } else if let (Some(id), Some(src)) = (cur_ch.as_ref(), get_attr(e, "src"))
+                        {
                             g.icons.insert(id.clone(), src);
                         }
                     }
@@ -156,51 +205,49 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
                     }
                 }
             }
-            Event::End(e) => {
-                match e.name().as_ref() {
-                    "programme" => {
-                        if let Some((ch, p)) = cur.take() {
-                            g.programs.entry(ch).or_default().push(p);
-                        }
+            Event::End(e) => match e.name().as_ref() {
+                "programme" => {
+                    if let Some((ch, p)) = cur.take() {
+                        g.programs.entry(ch).or_default().push(p);
                     }
-                    "channel" => cur_ch = None,
-                    "title" | "desc" | "category" | "display-name" => {
-                        let v = text.trim().to_string();
-                        match field {
-                            Field::Title => {
-                                if let Some((_, p)) = cur.as_mut() {
-                                    if p.title.is_empty() {
-                                        p.title = v;
-                                    }
-                                }
-                            }
-                            Field::Desc => {
-                                if let Some((_, p)) = cur.as_mut() {
-                                    if p.desc.is_empty() {
-                                        p.desc = v.split_whitespace().collect::<Vec<_>>().join(" ");
-                                    }
-                                }
-                            }
-                            Field::Category => {
-                                if let Some((_, p)) = cur.as_mut() {
-                                    if p.category.is_empty() {
-                                        p.category = v;
-                                    }
-                                }
-                            }
-                            Field::DisplayName => {
-                                if let Some(id) = cur_ch.as_ref() {
-                                    g.names.entry(id.clone()).or_default().push(v);
-                                }
-                            }
-                            Field::None => {}
-                        }
-                        field = Field::None;
-                        text.clear();
-                    }
-                    _ => {}
                 }
-            }
+                "channel" => cur_ch = None,
+                "title" | "desc" | "category" | "display-name" => {
+                    let v = text.trim().to_string();
+                    match field {
+                        Field::Title => {
+                            if let Some((_, p)) = cur.as_mut() {
+                                if p.title.is_empty() {
+                                    p.title = v;
+                                }
+                            }
+                        }
+                        Field::Desc => {
+                            if let Some((_, p)) = cur.as_mut() {
+                                if p.desc.is_empty() {
+                                    p.desc = v.split_whitespace().collect::<Vec<_>>().join(" ");
+                                }
+                            }
+                        }
+                        Field::Category => {
+                            if let Some((_, p)) = cur.as_mut() {
+                                if p.category.is_empty() {
+                                    p.category = v;
+                                }
+                            }
+                        }
+                        Field::DisplayName => {
+                            if let Some(id) = cur_ch.as_ref() {
+                                g.names.entry(id.clone()).or_default().push(v);
+                            }
+                        }
+                        Field::None => {}
+                    }
+                    field = Field::None;
+                    text.clear();
+                }
+                _ => {}
+            },
             Event::Eof => break,
             _ => {}
         }
@@ -233,7 +280,10 @@ mod tests {
     fn markup_inside_a_description_separates_words() {
         let x = r#"<tv><programme start="20261128100000 +0000" stop="20261128110000 +0000" channel="b"><title>The Wheel</title><desc>S7 E5 — Episode 5<br/>Michael hosts<br>his <i>hit</i> show</desc></programme></tv>"#;
         let g = super::parse(x.as_bytes(), 0, i64::MAX, 0);
-        assert_eq!(g.programs["b"][0].desc, "S7 E5 — Episode 5 Michael hosts his hit show");
+        assert_eq!(
+            g.programs["b"][0].desc,
+            "S7 E5 — Episode 5 Michael hosts his hit show"
+        );
     }
 
     #[test]
@@ -252,14 +302,32 @@ mod tests {
     fn time_zone_offsets_keep_their_minutes_and_odd_text_is_safe() {
         let base = super::parse_time("20261128100000 +0000").unwrap();
         assert_eq!(super::parse_time("20261128100000 +0100"), Some(base - 3600));
-        assert_eq!(super::parse_time("20261128100000 +01:00"), Some(base - 3600));
-        assert_eq!(super::parse_time("20261128100000 +0530"), Some(base - (5 * 3600 + 1800)));
-        assert_eq!(super::parse_time("20261128100000 +05:30"), Some(base - (5 * 3600 + 1800)));
-        assert_eq!(super::parse_time("20261128100000 -0330"), Some(base + 3 * 3600 + 1800));
+        assert_eq!(
+            super::parse_time("20261128100000 +01:00"),
+            Some(base - 3600)
+        );
+        assert_eq!(
+            super::parse_time("20261128100000 +0530"),
+            Some(base - (5 * 3600 + 1800))
+        );
+        assert_eq!(
+            super::parse_time("20261128100000 +05:30"),
+            Some(base - (5 * 3600 + 1800))
+        );
+        assert_eq!(
+            super::parse_time("20261128100000 -0330"),
+            Some(base + 3 * 3600 + 1800)
+        );
         assert_eq!(super::parse_time("20261128100000 +01"), Some(base - 3600));
         assert_eq!(super::parse_time("20261128100000"), Some(base));
         // Used to panic: a multibyte character where the offset digits should be.
-        for odd in ["20261128100000 +a\u{e9}b", "20261128100000 +\u{e9}\u{e9}\u{e9}", "20261128100000 -\u{1F4FA}00", "20261128100000 +0\u{e9}0", "20261128100000 \u{e9}"] {
+        for odd in [
+            "20261128100000 +a\u{e9}b",
+            "20261128100000 +\u{e9}\u{e9}\u{e9}",
+            "20261128100000 -\u{1F4FA}00",
+            "20261128100000 +0\u{e9}0",
+            "20261128100000 \u{e9}",
+        ] {
             assert_eq!(super::parse_time(odd), Some(base), "{odd}");
         }
     }

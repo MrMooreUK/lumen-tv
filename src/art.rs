@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 /// Downloads running at once.
@@ -33,7 +33,9 @@ fn texture_budget() -> usize {
 /// `MemTotal` from /proc/meminfo (Android and Linux); None elsewhere.
 fn total_memory_kb() -> Option<u64> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-    info.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+    info.lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
 }
 /// A picture drawn within this many seconds is on screen and is never let go.
 const KEEP_RECENT_S: f64 = 2.0;
@@ -44,7 +46,12 @@ enum Slot {
     Pending,
     /// Texture, the time (egui seconds) it arrived for the fade-in, when it was last drawn,
     /// and its size in bytes.
-    Ready { tex: TextureHandle, at: f64, used: f64, bytes: usize },
+    Ready {
+        tex: TextureHandle,
+        at: f64,
+        used: f64,
+        bytes: usize,
+    },
     Failed,
 }
 
@@ -87,7 +94,20 @@ impl Art {
             .user_agent("LumenTV/1.0")
             .build()
             .into();
-        Art { inner: RefCell::new(Inner { slots: HashMap::new(), queue: VecDeque::new(), running: 0, last_arrival: f64::NEG_INFINITY, texture_bytes: 0, last_trim: 0.0, tx, rx, agent }), ctx: ctx.clone() }
+        Art {
+            inner: RefCell::new(Inner {
+                slots: HashMap::new(),
+                queue: VecDeque::new(),
+                running: 0,
+                last_arrival: f64::NEG_INFINITY,
+                texture_bytes: 0,
+                last_trim: 0.0,
+                tx,
+                rx,
+                agent,
+            }),
+            ctx: ctx.clone(),
+        }
     }
 
     /// The picture for a link, if it has arrived, fading in over the logo time.
@@ -101,14 +121,23 @@ impl Art {
         let mut s = self.inner.borrow_mut();
         let now = self.ctx.input(|i| i.time);
         match s.slots.get_mut(url) {
-            Some(Slot::Ready { tex: t, at, used, .. }) => {
+            Some(Slot::Ready {
+                tex: t, at, used, ..
+            }) => {
                 *used = now;
                 let age = now - *at;
-                let opacity = if fade_s <= 0.0 { 1.0 } else { (age / fade_s).clamp(0.0, 1.0) as f32 };
+                let opacity = if fade_s <= 0.0 {
+                    1.0
+                } else {
+                    (age / fade_s).clamp(0.0, 1.0) as f32
+                };
                 if opacity < 1.0 {
                     self.ctx.request_repaint();
                 }
-                return Some(Pic { tex: t.clone(), opacity });
+                return Some(Pic {
+                    tex: t.clone(),
+                    opacity,
+                });
             }
             Some(_) => return None,
             None => {}
@@ -142,7 +171,16 @@ impl Art {
                 Some(img) => {
                     let bytes = img.width() * img.height() * 4;
                     s.texture_bytes += bytes;
-                    Slot::Ready { tex: self.ctx.load_texture(format!("art:{url}"), img, TextureOptions::LINEAR), at: now, used: now, bytes }
+                    Slot::Ready {
+                        tex: self.ctx.load_texture(
+                            format!("art:{url}"),
+                            img,
+                            TextureOptions::LINEAR,
+                        ),
+                        at: now,
+                        used: now,
+                        bytes,
+                    }
                 }
                 None => Slot::Failed,
             };
@@ -156,7 +194,9 @@ impl Art {
             trim(&mut s, now, texture_budget());
         }
         while s.running < MAX_PARALLEL {
-            let Some(url) = s.queue.pop_front() else { break };
+            let Some(url) = s.queue.pop_front() else {
+                break;
+            };
             s.running += 1;
             let tx = s.tx.clone();
             let agent = s.agent.clone();
@@ -198,7 +238,11 @@ fn trim(s: &mut Inner, now: f64, budget: usize) {
 fn cache_path(url: &str) -> Option<PathBuf> {
     let mut h = std::hash::DefaultHasher::new();
     url.hash(&mut h);
-    Some(crate::platform::cache_dir()?.join("art").join(format!("{:016x}", h.finish())))
+    Some(
+        crate::platform::cache_dir()?
+            .join("art")
+            .join(format!("{:016x}", h.finish())),
+    )
 }
 
 fn fetch(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
@@ -209,7 +253,11 @@ fn fetch(agent: &ureq::Agent, url: &str) -> Option<Vec<u8>> {
         }
         let resp = agent.get(url).call().ok()?;
         let mut b = Vec::new();
-        resp.into_body().into_reader().take(MAX_BYTES).read_to_end(&mut b).ok()?;
+        resp.into_body()
+            .into_reader()
+            .take(MAX_BYTES)
+            .read_to_end(&mut b)
+            .ok()?;
         if let Some(p) = cache {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
@@ -229,9 +277,16 @@ pub fn load(agent: &ureq::Agent, url: &str) -> Option<ColorImage> {
 
 fn decode(bytes: &[u8]) -> Option<ColorImage> {
     let img = image::load_from_memory(bytes).ok()?;
-    let img = if img.width() > MAX_SIDE || img.height() > MAX_SIDE { img.thumbnail(MAX_SIDE, MAX_SIDE) } else { img };
+    let img = if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
+        img.thumbnail(MAX_SIDE, MAX_SIDE)
+    } else {
+        img
+    };
     let rgba = img.to_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    Some(ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
 }
 
 #[cfg(test)]
@@ -241,7 +296,9 @@ mod tests {
         let dir = std::env::temp_dir().join("lumen-art-test");
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("poster.png");
-        image::RgbaImage::from_pixel(1000, 1500, image::Rgba([200, 40, 40, 255])).save(&f).unwrap();
+        image::RgbaImage::from_pixel(1000, 1500, image::Rgba([200, 40, 40, 255]))
+            .save(&f)
+            .unwrap();
         let agent: ureq::Agent = ureq::Agent::config_builder().build().into();
         let img = super::load(&agent, &format!("file://{}", f.display())).unwrap();
         assert_eq!(img.size, [373, 560]);
@@ -257,7 +314,15 @@ mod tests {
         // used at: a=1, b=5, c=9 (on screen), each 400 bytes.
         for (u, used) in [("a", 1.0), ("b", 5.0), ("c", 9.0)] {
             let tex = ctx.load_texture(u, img(), Default::default());
-            s.slots.insert(u.into(), super::Slot::Ready { tex, at: 0.0, used, bytes: 400 });
+            s.slots.insert(
+                u.into(),
+                super::Slot::Ready {
+                    tex,
+                    at: 0.0,
+                    used,
+                    bytes: 400,
+                },
+            );
             s.texture_bytes += 400;
         }
         super::trim(&mut s, 10.0, 800);

@@ -23,8 +23,12 @@ pub enum CatchupType {
     Flussonic,
 }
 
-pub const CATCHUP_TYPES: [(CatchupType, &str); 4] =
-    [(CatchupType::None, "None"), (CatchupType::Auto, "Auto"), (CatchupType::XtreamCodes, "Xtream Codes"), (CatchupType::Flussonic, "Flussonic")];
+pub const CATCHUP_TYPES: [(CatchupType, &str); 4] = [
+    (CatchupType::None, "None"),
+    (CatchupType::Auto, "Auto"),
+    (CatchupType::XtreamCodes, "Xtream Codes"),
+    (CatchupType::Flussonic, "Flussonic"),
+];
 
 /// Guide address for an Xtream-style playlist link: cut everything from "&type=" and swap
 /// "get.php?" for "xmltv.php?" — the rule in classes3.dex `ʾˋ.ʻ` case 7 (jadx p079.C3048, lines 389-403).
@@ -195,12 +199,18 @@ pub const PANEL_TIMEOUTS: [i64; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25
 /// 3 / 4 "Turn on previous / next channel" and 11 / 12 "Show info panel for previous / next
 /// channel" with "Press OK to turn on channel" (p083.C3193). The original never offers channel
 /// actions for OK, hold OK or Back.
-pub const UP_DOWN_ACTIONS: [&str; 2] = ["Turn on previous / next channel", "Show info panel for previous / next channel"];
+pub const UP_DOWN_ACTIONS: [&str; 2] = [
+    "Turn on previous / next channel",
+    "Show info panel for previous / next channel",
+];
 /// Sleep timer. -1 waits until the programme being watched ends.
 pub const SLEEP_MINUTES: [i64; 8] = [0, 15, 30, 45, 60, 90, 120, -1];
 pub const AUDIO_DECODERS: [&str; 3] = ["Device, then FFmpeg", "Device only", "FFmpeg first"];
 /// Default sound sync choices in Settings, in milliseconds. A single stream can be nudged further.
-pub const AUDIO_OFFSETS: [i64; 21] = [-500, -450, -400, -350, -300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
+pub const AUDIO_OFFSETS: [i64; 21] = [
+    -500, -450, -400, -350, -300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, 300, 350,
+    400, 450, 500,
+];
 /// How far one press moves a stream's sound sync.
 pub const SYNC_STEP_MS: i64 = 50;
 /// Furthest a single stream's sound can sit from its picture.
@@ -223,7 +233,11 @@ pub fn nudge_sync(ms: i64, delta: i64) -> i64 {
 /// Saved offset for `key`, or `default_ms` when this stream has none. Always inside ±2 s.
 pub fn stream_sync_ms(rows: &[StreamSync], key: Option<&str>, default_ms: i64) -> i64 {
     let ms = match key {
-        Some(k) if !k.is_empty() => rows.iter().find(|r| r.key == k).map(|r| r.ms).unwrap_or(default_ms),
+        Some(k) if !k.is_empty() => rows
+            .iter()
+            .find(|r| r.key == k)
+            .map(|r| r.ms)
+            .unwrap_or(default_ms),
         _ => default_ms,
     };
     ms.clamp(-SYNC_LIMIT_MS, SYNC_LIMIT_MS)
@@ -236,7 +250,13 @@ pub fn remember_sync(rows: &mut Vec<StreamSync>, key: &str, ms: i64) {
     }
     let ms = ms.clamp(-SYNC_LIMIT_MS, SYNC_LIMIT_MS);
     rows.retain(|r| r.key != key);
-    rows.insert(0, StreamSync { key: key.to_string(), ms });
+    rows.insert(
+        0,
+        StreamSync {
+            key: key.to_string(),
+            ms,
+        },
+    );
     rows.truncate(SYNC_KEEP);
 }
 
@@ -278,7 +298,15 @@ pub const REC_OFFSETS: [i64; 10] = [0, 1, 2, 3, 4, 5, 10, 15, 20, 30];
 /// "Update interval, hours", 0 = Manually (`ʾˆ.ᵎ` / p084.C3240).
 pub const EPG_INTERVALS: [i64; 8] = [0, 2, 4, 8, 16, 24, 48, 72];
 /// "Don't require PIN after unlocking" modes, ruled by `ʽʾ.ʻˋ.ˎ` (p056.C2302.m5147).
-pub const PIN_MODES: [&str; 7] = ["Always require", "Until switching to not blocked channel", "Until next app start", "During 10 min", "During 30 min", "During 1 h", "During 2 h"];
+pub const PIN_MODES: [&str; 7] = [
+    "Always require",
+    "Until switching to not blocked channel",
+    "Until next app start",
+    "During 10 min",
+    "During 30 min",
+    "During 1 h",
+    "During 2 h",
+];
 /// Channels sorting choices (`ʽʾ.ʻˋ` / p056.C2302.m5139).
 pub const SORTS: [&str; 3] = ["By order in playlist", "By name", "By watch time"];
 /// PIN dialog (`ʽʾ.ˉˉ` / p056.C2345): 4 digits, 5 wrong tries, then 60 s wait.
@@ -311,7 +339,9 @@ impl Default for Settings {
             last_update_check: 0,
             rec_before_min: 0,
             rec_after_min: 0,
-            recordings_dir: crate::platform::recordings_dir().to_string_lossy().into_owned(),
+            recordings_dir: crate::platform::recordings_dir()
+                .to_string_lossy()
+                .into_owned(),
             recent_count: 10,
             pin: String::new(),
             sort: 0,
@@ -405,7 +435,6 @@ pub fn dir() -> PathBuf {
     crate::platform::data_dir()
 }
 
-
 /// The saved state, plus a message when it could not be read as it was.
 ///
 /// `save` keeps the previous good copy as `state.json.prev`, so a damaged or missing
@@ -447,9 +476,21 @@ pub fn migrate(mut s: Saved) -> Saved {
     use crate::m3u::migrate_key as m;
     fn list(v: &mut Vec<String>) {
         let mut seen = std::collections::HashSet::new();
-        *v = std::mem::take(v).into_iter().map(|k| crate::m3u::migrate_key(&k)).filter(|k| seen.insert(k.clone())).collect();
+        *v = std::mem::take(v)
+            .into_iter()
+            .map(|k| crate::m3u::migrate_key(&k))
+            .filter(|k| seen.insert(k.clone()))
+            .collect();
     }
-    for v in [&mut s.favorites, &mut s.history, &mut s.hidden, &mut s.blocked, &mut s.my_list, &mut s.watch_later, &mut s.watched] {
+    for v in [
+        &mut s.favorites,
+        &mut s.history,
+        &mut s.hidden,
+        &mut s.blocked,
+        &mut s.my_list,
+        &mut s.watch_later,
+        &mut s.watched,
+    ] {
         list(v);
     }
     for (k, _) in s.watch_seconds.iter_mut() {
@@ -485,7 +526,9 @@ fn load_raw(d: &std::path::Path) -> (Saved, Option<String>) {
             SAVE_BLOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
             return (
                 Saved::default(),
-                Some(format!("Saved playlists and settings could not be opened ({e}). They are left as they are, and changes are not saved until Lumen TV is restarted.")),
+                Some(format!(
+                    "Saved playlists and settings could not be opened ({e}). They are left as they are, and changes are not saved until Lumen TV is restarted."
+                )),
             );
         }
         Read::Missing => false,
@@ -493,7 +536,9 @@ fn load_raw(d: &std::path::Path) -> (Saved, Option<String>) {
     };
     let aside = if damaged {
         let bad = d.join(format!("state.json.bad-{}", chrono::Utc::now().timestamp()));
-        std::fs::rename(&main, &bad).ok().and_then(|_| bad.file_name().map(|n| n.to_string_lossy().into_owned()))
+        std::fs::rename(&main, &bad)
+            .ok()
+            .and_then(|_| bad.file_name().map(|n| n.to_string_lossy().into_owned()))
     } else {
         None
     };
@@ -504,8 +549,15 @@ fn load_raw(d: &std::path::Path) -> (Saved, Option<String>) {
         }
         _ if !damaged => (Saved::default(), None),
         _ => {
-            let kept = aside.map(|n| format!(" The old file is kept as {n}.")).unwrap_or_default();
-            (Saved::default(), Some(format!("Saved playlists and settings were damaged. Starting fresh.{kept}")))
+            let kept = aside
+                .map(|n| format!(" The old file is kept as {n}."))
+                .unwrap_or_default();
+            (
+                Saved::default(),
+                Some(format!(
+                    "Saved playlists and settings were damaged. Starting fresh.{kept}"
+                )),
+            )
         }
     }
 }
@@ -524,7 +576,7 @@ static SAVE_WRITE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 /// a large fraction of a second on a TV) run on a background thread, so playback and scrolling
 /// don't hitch. If saves pile up, only the newest is written.
 pub fn save_in_background(s: &Saved) {
-    use std::sync::mpsc::{channel, Sender};
+    use std::sync::mpsc::{Sender, channel};
     static TX: std::sync::Mutex<Option<Sender<(u64, Vec<u8>)>>> = std::sync::Mutex::new(None);
     if SAVE_BLOCKED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
@@ -586,7 +638,10 @@ mod tests {
     #[test]
     fn xtream_guide_link_rule() {
         assert_eq!(
-            super::xtream_epg_from_playlist("http://h:8080/get.php?username=u&password=p&type=m3u_plus&output=ts").as_deref(),
+            super::xtream_epg_from_playlist(
+                "http://h:8080/get.php?username=u&password=p&type=m3u_plus&output=ts"
+            )
+            .as_deref(),
             Some("http://h:8080/xmltv.php?username=u&password=p")
         );
         assert_eq!(super::xtream_epg_from_playlist("http://h/list.m3u"), None);
@@ -605,18 +660,38 @@ mod tests {
             epg: vec![],
             catchup: super::CatchupType::Auto,
         };
-        assert_eq!(pl.playlist_url(), "http://h:8080/get.php?username=me%40home&password=p%26x%231%20%2B%3D&type=m3u_plus&output=ts");
-        assert_eq!(pl.epg_urls(), vec!["http://h:8080/xmltv.php?username=me%40home&password=p%26x%231%20%2B%3D".to_string()]);
+        assert_eq!(
+            pl.playlist_url(),
+            "http://h:8080/get.php?username=me%40home&password=p%26x%231%20%2B%3D&type=m3u_plus&output=ts"
+        );
+        assert_eq!(
+            pl.epg_urls(),
+            vec![
+                "http://h:8080/xmltv.php?username=me%40home&password=p%26x%231%20%2B%3D"
+                    .to_string()
+            ]
+        );
         // Plain logins are unchanged.
-        let plain = super::PlaylistSource { username: "u".into(), password: "p".into(), location: "http://h".into(), ..pl };
-        assert_eq!(plain.playlist_url(), "http://h/get.php?username=u&password=p&type=m3u_plus&output=ts");
+        let plain = super::PlaylistSource {
+            username: "u".into(),
+            password: "p".into(),
+            location: "http://h".into(),
+            ..pl
+        };
+        assert_eq!(
+            plain.playlist_url(),
+            "http://h/get.php?username=u&password=p&type=m3u_plus&output=ts"
+        );
     }
 
     #[test]
     fn progress_keeps_the_middle_of_a_film() {
         assert_eq!(super::kept_position(0, 0), None);
         assert_eq!(super::kept_position(10_000, 3_600_000), None);
-        assert_eq!(super::kept_position(30 * 60 * 1000, 2 * 3_600_000), Some(30 * 60 * 1000));
+        assert_eq!(
+            super::kept_position(30 * 60 * 1000, 2 * 3_600_000),
+            Some(30 * 60 * 1000)
+        );
         assert_eq!(super::kept_position(96 * 60 * 1000, 100 * 60 * 1000), None);
     }
 
@@ -662,7 +737,8 @@ mod tests {
 
     #[test]
     fn old_state_without_sync_still_loads() {
-        let s: super::Saved = serde_json::from_str(r#"{"settings":{"audio_offset_ms":50}}"#).unwrap();
+        let s: super::Saved =
+            serde_json::from_str(r#"{"settings":{"audio_offset_ms":50}}"#).unwrap();
         assert!(s.sync.is_empty());
         assert_eq!(s.settings.audio_offset_ms, 50);
     }
@@ -687,7 +763,15 @@ mod tests {
         let (got, msg) = super::load_from(&d);
         assert_eq!(got.favorites, vec!["one".to_string()]);
         assert!(msg.unwrap().contains("previous saved copy"));
-        let bad: Vec<_> = std::fs::read_dir(&d).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("state.json.bad-")).collect();
+        let bad: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("state.json.bad-")
+            })
+            .collect();
         assert_eq!(bad.len(), 1);
         // Damaged with no previous copy: fresh start with a message naming the kept file.
         std::fs::remove_file(d.join("state.json.prev")).unwrap();

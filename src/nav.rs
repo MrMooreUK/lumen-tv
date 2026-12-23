@@ -11,7 +11,7 @@
 //! * Digit keys (7-16) type a channel number on Live TV or while watching; it tunes after a
 //!   short pause, on OK, or at the fourth digit (see `NumEntry`).
 
-use crate::app::{App, Cat, Moving, Screen, NAV};
+use crate::app::{App, Cat, Moving, NAV, Screen};
 use crate::model::Kind;
 use eframe::egui::{self, Event, Key, RawInput};
 
@@ -39,9 +39,20 @@ pub struct NumEntry {
 impl NumEntry {
     /// Add a digit to the number being typed (or start a new one).
     pub fn push(prev: Option<NumEntry>, d: u8, now: f64) -> NumEntry {
-        let p = prev.unwrap_or(NumEntry { value: 0, digits: 0, last: now });
+        let p = prev.unwrap_or(NumEntry {
+            value: 0,
+            digits: 0,
+            last: now,
+        });
         // Saturating, so a burst of digits can never overflow (the caller also tunes at the cap).
-        NumEntry { value: p.value.saturating_mul(10).saturating_add(u32::from(d.min(9))), digits: p.digits.saturating_add(1), last: now }
+        NumEntry {
+            value: p
+                .value
+                .saturating_mul(10)
+                .saturating_add(u32::from(d.min(9))),
+            digits: p.digits.saturating_add(1),
+            last: now,
+        }
     }
 
     /// Ready to tune: enough digits, or the pause after the last one has passed.
@@ -51,7 +62,12 @@ impl NumEntry {
 }
 
 /// First live channel with this number that is not hidden.
-fn channel_by_number(lib: &crate::model::Library, hidden: &std::collections::HashSet<String>, hidden_groups: &[String], n: u32) -> Option<usize> {
+fn channel_by_number(
+    lib: &crate::model::Library,
+    hidden: &std::collections::HashSet<String>,
+    hidden_groups: &[String],
+    n: u32,
+) -> Option<usize> {
     lib.live.iter().copied().find(|&i| {
         let c = &lib.channels[i];
         c.number == n && !hidden.contains(&c.key) && !hidden_groups.contains(&c.group)
@@ -152,11 +168,43 @@ pub struct Osk {
 pub fn osk_rows(upper: bool) -> Vec<Vec<(&'static str, u8)>> {
     let one = |s: &'static str| (s, 1u8);
     vec![
-        if upper { ["!", "@", "#", "$", "%", "^", "*", "(", ")", "+"] } else { ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] }.map(one).to_vec(),
-        if upper { ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"] } else { ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"] }.map(one).to_vec(),
-        if upper { ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";"] } else { ["a", "s", "d", "f", "g", "h", "j", "k", "l", ":"] }.map(one).to_vec(),
-        if upper { ["Z", "X", "C", "V", "B", "N", "M", ",", "|", "~"] } else { ["z", "x", "c", "v", "b", "n", "m", ".", "/", "-"] }.map(one).to_vec(),
-        vec![("http://", 2), ("https://", 2), (".m3u", 2), ("?", 1), ("=", 1), ("&", 1), ("_", 1)],
+        if upper {
+            ["!", "@", "#", "$", "%", "^", "*", "(", ")", "+"]
+        } else {
+            ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+        }
+        .map(one)
+        .to_vec(),
+        if upper {
+            ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"]
+        } else {
+            ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"]
+        }
+        .map(one)
+        .to_vec(),
+        if upper {
+            ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";"]
+        } else {
+            ["a", "s", "d", "f", "g", "h", "j", "k", "l", ":"]
+        }
+        .map(one)
+        .to_vec(),
+        if upper {
+            ["Z", "X", "C", "V", "B", "N", "M", ",", "|", "~"]
+        } else {
+            ["z", "x", "c", "v", "b", "n", "m", ".", "/", "-"]
+        }
+        .map(one)
+        .to_vec(),
+        vec![
+            ("http://", 2),
+            ("https://", 2),
+            (".m3u", 2),
+            ("?", 1),
+            ("=", 1),
+            ("&", 1),
+            ("_", 1),
+        ],
         vec![("ABC", 2), ("Space", 3), ("Delete", 2), ("Done", 3)],
     ]
 }
@@ -234,7 +282,13 @@ fn pick_req_id() -> egui::Id {
 /// A settings value picker for the remote: a button showing the current value; OK opens the
 /// options list (the same pop-up as long-press OK) with the current value in focus.
 /// Returns the newly chosen index.
-pub fn choice(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, title: &str, cur: usize, labels: &[&str]) -> Option<usize> {
+pub fn choice(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    cur: usize,
+    labels: &[&str],
+) -> Option<usize> {
     let id = ui.scope_id().with(("choice", salt));
     let cur = cur.min(labels.len().saturating_sub(1));
     let text = format!("{}        ", labels.get(cur).copied().unwrap_or(""));
@@ -242,13 +296,27 @@ pub fn choice(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, t
     // Down-pointing chevron on the right.
     let c = egui::pos2(r.rect.right() - 16.0, r.rect.center().y);
     let col = ui.visuals().text_color();
-    ui.painter().line_segment([c + egui::vec2(-4.5, -2.0), c + egui::vec2(0.0, 2.5)], egui::Stroke::new(1.6, col));
-    ui.painter().line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(4.5, -2.0)], egui::Stroke::new(1.6, col));
+    ui.painter().line_segment(
+        [c + egui::vec2(-4.5, -2.0), c + egui::vec2(0.0, 2.5)],
+        egui::Stroke::new(1.6, col),
+    );
+    ui.painter().line_segment(
+        [c + egui::vec2(0.0, 2.5), c + egui::vec2(4.5, -2.0)],
+        egui::Stroke::new(1.6, col),
+    );
     if r.clicked() {
-        let req = PickReq { id, title: title.to_string(), labels: labels.iter().map(|s| s.to_string()).collect(), cur };
-        ui.ctx().data_mut(|d| d.insert_temp(pick_req_id(), Some(req)));
+        let req = PickReq {
+            id,
+            title: title.to_string(),
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            cur,
+        };
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(pick_req_id(), Some(req)));
     }
-    ui.ctx().data_mut(|d| d.remove_temp::<usize>(id.with("picked"))).filter(|i| *i != cur && *i < labels.len())
+    ui.ctx()
+        .data_mut(|d| d.remove_temp::<usize>(id.with("picked")))
+        .filter(|i| *i != cur && *i < labels.len())
 }
 
 pub struct Menu {
@@ -384,7 +452,14 @@ impl Nav {
     }
 
     /// Take the remote's keys out of egui's input and queue them as buttons.
-    pub fn capture(&mut self, raw: &mut RawInput, mode: Capture, popup_open: bool, nothing_focused: bool, focused: Option<egui::Id>) {
+    pub fn capture(
+        &mut self,
+        raw: &mut RawInput,
+        mode: Capture,
+        popup_open: bool,
+        nothing_focused: bool,
+        focused: Option<egui::Id>,
+    ) {
         if let Some(t) = raw.time {
             self.time = t;
         }
@@ -392,12 +467,25 @@ impl Nav {
         let mut out = Vec::with_capacity(raw.events.len());
         for ev in raw.events.drain(..) {
             match &ev {
-                Event::Key { key, pressed, repeat, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt => {
-                    let back_key = matches!(key, Key::BrowserBack | Key::Escape) || (*key == Key::Backspace && mode != Capture::Typing);
+                Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } if !modifiers.command && !modifiers.ctrl && !modifiers.alt => {
+                    let back_key = matches!(key, Key::BrowserBack | Key::Escape)
+                        || (*key == Key::Backspace && mode != Capture::Typing);
                     if back_key {
                         if mode == Capture::Typing || (mode == Capture::BackOnly && popup_open) {
                             // Let egui close the text box / popup.
-                            out.push(Event::Key { key: Key::Escape, physical_key: None, pressed: *pressed, repeat: *repeat, modifiers: *modifiers });
+                            out.push(Event::Key {
+                                key: Key::Escape,
+                                physical_key: None,
+                                pressed: *pressed,
+                                repeat: *repeat,
+                                modifiers: *modifiers,
+                            });
                             continue;
                         }
                         self.active = true;
@@ -446,7 +534,10 @@ impl Nav {
                         // The colour grid is one stop. Left / Right must not reach egui: its spatial
                         // move runs before the grid can lock the keys, so the first Left jumps to the
                         // settings tabs (they sit to the left of the swatches). Up / Down still move on.
-                        if focused.is_some() && focused == self.theme_focus && matches!(key, Key::ArrowLeft | Key::ArrowRight) {
+                        if focused.is_some()
+                            && focused == self.theme_focus
+                            && matches!(key, Key::ArrowLeft | Key::ArrowRight)
+                        {
                             if *pressed {
                                 self.theme_nudge = if *key == Key::ArrowRight { 1 } else { -1 };
                             }
@@ -455,7 +546,10 @@ impl Nav {
                         // Arrows move focus to the nearest item in that direction (egui's own
                         // spatial focus), which stops at the edges instead of wrapping around;
                         // page_wrap handles leaving the page at its top / left edge.
-                        if matches!(key, Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft) && !popup_open && *pressed {
+                        if matches!(key, Key::ArrowDown | Key::ArrowUp | Key::ArrowLeft)
+                            && !popup_open
+                            && *pressed
+                        {
                             self.page_step = dir.map(|b| (b, None, u8::MAX));
                         }
                         // Up/Down step through the page in reading order (egui's spatial move
@@ -464,7 +558,13 @@ impl Nav {
                         if matches!(key, Key::ArrowDown | Key::ArrowUp) && !popup_open {
                             let mut m = *modifiers;
                             m.shift = *key == Key::ArrowUp;
-                            out.push(Event::Key { key: Key::Tab, physical_key: None, pressed: *pressed, repeat: *repeat, modifiers: m });
+                            out.push(Event::Key {
+                                key: Key::Tab,
+                                physical_key: None,
+                                pressed: *pressed,
+                                repeat: *repeat,
+                                modifiers: m,
+                            });
                             continue;
                         }
                         out.push(ev);
@@ -499,11 +599,24 @@ impl Nav {
                                 self.pending.push(Btn::PlayPause);
                             }
                         }
-                        Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9 => {
+                        Key::Num0
+                        | Key::Num1
+                        | Key::Num2
+                        | Key::Num3
+                        | Key::Num4
+                        | Key::Num5
+                        | Key::Num6
+                        | Key::Num7
+                        | Key::Num8
+                        | Key::Num9 => {
                             if *pressed && !*repeat {
                                 self.active = true;
                                 // Key names are "0" to "9".
-                                let d = key.name().bytes().last().map_or(0, |b| b.saturating_sub(b'0'));
+                                let d = key
+                                    .name()
+                                    .bytes()
+                                    .last()
+                                    .map_or(0, |b| b.saturating_sub(b'0'));
                                 self.pending.push(Btn::Digit(d));
                             }
                         }
@@ -543,7 +656,12 @@ impl Nav {
 }
 
 /// Scroll offset that brings row `pos` into view, given the rows drawn last frame.
-pub fn follow_offset(pos: usize, step: f32, vis: &std::ops::Range<usize>, view_h: f32) -> Option<f32> {
+pub fn follow_offset(
+    pos: usize,
+    step: f32,
+    vis: &std::ops::Range<usize>,
+    view_h: f32,
+) -> Option<f32> {
     if vis.is_empty() || pos + 2 < vis.start || pos > vis.end + 1 {
         return Some((pos as f32 * step - view_h / 2.0 + step / 2.0).max(0.0));
     }
@@ -617,7 +735,11 @@ impl App {
             self.cat = if self.s.settings.show_all_cat {
                 Cat::All
             } else {
-                self.lib.groups.iter().position(|g| g.channels.contains(&ci)).map_or(Cat::All, Cat::Group)
+                self.lib
+                    .groups
+                    .iter()
+                    .position(|g| g.channels.contains(&ci))
+                    .map_or(Cat::All, Cat::Group)
             };
             self.pending_offset = None;
         }
@@ -628,7 +750,8 @@ impl App {
 
     /// Live TV with the list, the groups, or the rail in front. Nothing else is open.
     fn on_tv_home(&self) -> bool {
-        self.screen == Screen::Tv && matches!(self.nav.zone, Zone::Rail | Zone::Groups | Zone::Channels)
+        self.screen == Screen::Tv
+            && matches!(self.nav.zone, Zone::Rail | Zone::Groups | Zone::Channels)
     }
 
     /// Remember this Back and show the hint. A second press inside the window leaves.
@@ -638,11 +761,13 @@ impl App {
         if let Some(t) = self.toasts.iter_mut().find(|t| t.text == text) {
             t.until = now + BACK_TWICE_S;
         } else {
-            self.toasts.push(crate::app::Toast { text: text.into(), until: now + BACK_TWICE_S, action: None });
+            self.toasts.push(crate::app::Toast {
+                text: text.into(),
+                until: now + BACK_TWICE_S,
+                action: None,
+            });
         }
     }
-
-
 
     /// Group order on the TV screen (same as drawn).
     pub fn tv_cats(&self) -> Vec<Cat> {
@@ -671,21 +796,47 @@ impl App {
     /// groups never moved keep their playlist order after the moved ones.
     pub fn shown_groups(&self) -> Vec<usize> {
         let groups = &self.lib.groups;
-        let rank: std::collections::HashMap<&str, usize> = self.s.group_order.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
-        let mut v: Vec<usize> = (0..groups.len()).filter(|g| !self.s.hidden_groups.contains(&groups[*g].name)).collect();
-        v.sort_by_key(|g| rank.get(groups[*g].name.as_str()).copied().unwrap_or(usize::MAX));
+        let rank: std::collections::HashMap<&str, usize> = self
+            .s
+            .group_order
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.as_str(), i))
+            .collect();
+        let mut v: Vec<usize> = (0..groups.len())
+            .filter(|g| !self.s.hidden_groups.contains(&groups[*g].name))
+            .collect();
+        v.sort_by_key(|g| {
+            rank.get(groups[*g].name.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         v
     }
 
     /// How many channels a category shows in the groups column.
     pub fn cat_count(&self, cat: Cat) -> usize {
-        let present = |keys: &[String]| keys.iter().filter(|k| self.lib.by_key.contains_key(*k)).count();
+        let present = |keys: &[String]| {
+            keys.iter()
+                .filter(|k| self.lib.by_key.contains_key(*k))
+                .count()
+        };
         match cat {
             Cat::All => self.lib.live.len(),
             Cat::Favorites => present(&self.s.favorites),
-            Cat::List(l) => self.s.fav_lists.get(l).map(|l| present(&l.keys)).unwrap_or(0),
+            Cat::List(l) => self
+                .s
+                .fav_lists
+                .get(l)
+                .map(|l| present(&l.keys))
+                .unwrap_or(0),
             Cat::History => self.s.history.len(),
-            Cat::Group(g) => self.lib.groups.get(g).map(|g| g.channels.len()).unwrap_or(0),
+            Cat::Group(g) => self
+                .lib
+                .groups
+                .get(g)
+                .map(|g| g.channels.len())
+                .unwrap_or(0),
         }
     }
 
@@ -696,7 +847,11 @@ impl App {
     fn start_move(&mut self, m: Moving, now: f64) {
         self.moving = Some(m);
         self.toasts.retain(|t| t.text != Self::MOVE_HINT);
-        self.toasts.push(crate::app::Toast { text: Self::MOVE_HINT.into(), until: now + 3600.0, action: None });
+        self.toasts.push(crate::app::Toast {
+            text: Self::MOVE_HINT.into(),
+            until: now + 3600.0,
+            action: None,
+        });
     }
 
     fn end_move(&mut self) {
@@ -716,8 +871,14 @@ impl App {
                 }
             }
             Cat::Group(g) => {
-                let mut names: Vec<String> = self.shown_groups().into_iter().map(|i| self.lib.groups[i].name.clone()).collect();
-                let Some(pos) = names.iter().position(|n| *n == self.lib.groups[g].name) else { return };
+                let mut names: Vec<String> = self
+                    .shown_groups()
+                    .into_iter()
+                    .map(|i| self.lib.groups[i].name.clone())
+                    .collect();
+                let Some(pos) = names.iter().position(|n| *n == self.lib.groups[g].name) else {
+                    return;
+                };
                 let to = pos as i32 + d;
                 if to >= 0 && (to as usize) < names.len() {
                     names.swap(pos, to as usize);
@@ -734,12 +895,17 @@ impl App {
     fn move_channel(&mut self, d: i32) {
         let list = self.cat_list(self.cat);
         let Some(sel) = self.sel else { return };
-        let Some(pos) = list.iter().position(|x| *x == sel) else { return };
+        let Some(pos) = list.iter().position(|x| *x == sel) else {
+            return;
+        };
         let to = pos as i32 + d;
         if to < 0 || to as usize >= list.len() {
             return;
         }
-        let (a, b) = (self.lib.channels[sel].key.clone(), self.lib.channels[list[to as usize]].key.clone());
+        let (a, b) = (
+            self.lib.channels[sel].key.clone(),
+            self.lib.channels[list[to as usize]].key.clone(),
+        );
         let keys = match self.cat {
             Cat::Favorites => &mut self.s.favorites,
             Cat::List(l) => match self.s.fav_lists.get_mut(l) {
@@ -748,7 +914,10 @@ impl App {
             },
             _ => return,
         };
-        if let (Some(i), Some(j)) = (keys.iter().position(|k| *k == a), keys.iter().position(|k| *k == b)) {
+        if let (Some(i), Some(j)) = (
+            keys.iter().position(|k| *k == a),
+            keys.iter().position(|k| *k == b),
+        ) {
             keys.swap(i, j);
         }
         self.version += 1;
@@ -765,9 +934,22 @@ impl App {
                 self.toast("List renamed", now);
             }
         } else {
-            let name = if typed.is_empty() { format!("List {}", self.s.fav_lists.len() + 2) } else { typed };
-            let keys = self.list_for.take().and_then(|ci| self.lib.channels.get(ci)).map(|c| vec![c.key.clone()]).unwrap_or_default();
-            let msg = if keys.is_empty() { format!("Made “{name}”") } else { format!("Added to “{name}”") };
+            let name = if typed.is_empty() {
+                format!("List {}", self.s.fav_lists.len() + 2)
+            } else {
+                typed
+            };
+            let keys = self
+                .list_for
+                .take()
+                .and_then(|ci| self.lib.channels.get(ci))
+                .map(|c| vec![c.key.clone()])
+                .unwrap_or_default();
+            let msg = if keys.is_empty() {
+                format!("Made “{name}”")
+            } else {
+                format!("Added to “{name}”")
+            };
             self.s.fav_lists.push(crate::store::FavList { name, keys });
             self.toast(msg, now);
         }
@@ -786,7 +968,10 @@ impl App {
                     vec![
                         ("Move".into(), MenuAct::MoveCat),
                         ("Hide group".into(), MenuAct::HideGroup(name.clone())),
-                        (if bl { "Unblock group" } else { "Block group" }.into(), MenuAct::BlockGroup(name)),
+                        (
+                            if bl { "Unblock group" } else { "Block group" }.into(),
+                            MenuAct::BlockGroup(name),
+                        ),
                     ],
                 );
             }
@@ -802,7 +987,9 @@ impl App {
                     ],
                 );
             }
-            Cat::Favorites | Cat::All | Cat::History => self.open_menu("Lists", vec![("New list".into(), MenuAct::NewList(None))]),
+            Cat::Favorites | Cat::All | Cat::History => {
+                self.open_menu("Lists", vec![("New list".into(), MenuAct::NewList(None))])
+            }
         }
     }
 
@@ -814,7 +1001,20 @@ impl App {
             .fav_lists
             .iter()
             .enumerate()
-            .map(|(l, list)| (format!("{}{}", list.name, if list.keys.contains(&key) { "  · added" } else { "" }), MenuAct::ToggleInList(l, ci)))
+            .map(|(l, list)| {
+                (
+                    format!(
+                        "{}{}",
+                        list.name,
+                        if list.keys.contains(&key) {
+                            "  · added"
+                        } else {
+                            ""
+                        }
+                    ),
+                    MenuAct::ToggleInList(l, ci),
+                )
+            })
             .collect();
         items.push(("New list…".into(), MenuAct::NewList(Some(ci))));
         let title = self.lib.channels[ci].name.clone();
@@ -828,9 +1028,24 @@ impl App {
             ctx.data_mut(|d| d.insert_temp(id.with("picked"), i));
             self.dirty = true;
         }
-        if let Some(req) = ctx.data_mut(|d| d.remove_temp::<Option<PickReq>>(pick_req_id())).flatten() {
-            let items = req.labels.iter().enumerate().map(|(i, l)| (l.clone(), MenuAct::Pick(req.id, i))).collect();
-            self.menu = Some(Menu { title: req.title, items, idx: req.cur, until: f64::INFINITY, check: Some(req.cur), armed_at: 0.0 });
+        if let Some(req) = ctx
+            .data_mut(|d| d.remove_temp::<Option<PickReq>>(pick_req_id()))
+            .flatten()
+        {
+            let items = req
+                .labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (l.clone(), MenuAct::Pick(req.id, i)))
+                .collect();
+            self.menu = Some(Menu {
+                title: req.title,
+                items,
+                idx: req.cur,
+                until: f64::INFINITY,
+                check: Some(req.cur),
+                armed_at: 0.0,
+            });
         }
     }
 
@@ -846,7 +1061,11 @@ impl App {
                 continue;
             }
             if let Btn::Digit(d) = b {
-                if self.osk.is_none() && self.menu.is_none() && self.pin.is_none() && self.numbers_allowed() {
+                if self.osk.is_none()
+                    && self.menu.is_none()
+                    && self.pin.is_none()
+                    && self.numbers_allowed()
+                {
                     let e = NumEntry::push(self.num_entry, d, now);
                     self.num_entry = Some(e);
                     if e.digits >= NUM_MAX_DIGITS {
@@ -854,8 +1073,13 @@ impl App {
                         // run past it. Any further digit starts a new number.
                         self.num_commit(now);
                     } else {
-                        self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
-                        self.toasts.push(crate::app::Toast { text: format!("Go to channel {}", e.value), until: now + NUM_WAIT_S + 0.5, action: None });
+                        self.toasts
+                            .retain(|t| !t.text.starts_with("Go to channel "));
+                        self.toasts.push(crate::app::Toast {
+                            text: format!("Go to channel {}", e.value),
+                            until: now + NUM_WAIT_S + 0.5,
+                            action: None,
+                        });
                     }
                 }
                 continue;
@@ -866,7 +1090,8 @@ impl App {
                     self.num_commit(now);
                 } else {
                     self.num_entry = None;
-                    self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
+                    self.toasts
+                        .retain(|t| !t.text.starts_with("Go to channel "));
                 }
                 continue;
             }
@@ -895,7 +1120,9 @@ impl App {
         self.num_drop_behind_overlay();
         match self.num_entry {
             Some(e) if e.due(now) => self.num_commit(now),
-            Some(e) => ctx.request_repaint_after(std::time::Duration::from_secs_f64((e.last + NUM_WAIT_S - now).max(0.0))),
+            Some(e) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                (e.last + NUM_WAIT_S - now).max(0.0),
+            )),
             None => {}
         }
     }
@@ -911,16 +1138,22 @@ impl App {
 
     /// Forget a half-typed channel number when an overlay (keyboard, menu, PIN pad) is open.
     fn num_drop_behind_overlay(&mut self) {
-        if self.num_entry.is_some() && (self.osk.is_some() || self.menu.is_some() || self.pin.is_some()) {
+        if self.num_entry.is_some()
+            && (self.osk.is_some() || self.menu.is_some() || self.pin.is_some())
+        {
             self.num_entry = None;
-            self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
+            self.toasts
+                .retain(|t| !t.text.starts_with("Go to channel "));
         }
     }
 
     /// Tune the typed channel number, or say there is no such channel.
     fn num_commit(&mut self, now: f64) {
-        let Some(e) = self.num_entry.take() else { return };
-        self.toasts.retain(|t| !t.text.starts_with("Go to channel "));
+        let Some(e) = self.num_entry.take() else {
+            return;
+        };
+        self.toasts
+            .retain(|t| !t.text.starts_with("Go to channel "));
         match channel_by_number(&self.lib, &self.hidden, &self.s.hidden_groups, e.value) {
             Some(ci) => {
                 self.sel = Some(ci);
@@ -946,7 +1179,11 @@ impl App {
                 Zone::GuideGrid => self.guide_sel.map(|g| g.0),
                 Zone::VodGrid | Zone::VodDetail => self.vod_sel,
                 Zone::VodResume => {
-                    let kind = if self.screen == Screen::Movies { Kind::Movie } else { Kind::Series };
+                    let kind = if self.screen == Screen::Movies {
+                        Kind::Movie
+                    } else {
+                        Kind::Series
+                    };
                     let rows = self.continue_for(kind);
                     if let Some(p) = rows.get(self.nav.resume_i.min(rows.len().saturating_sub(1))) {
                         self.play_resume(&p.key, now);
@@ -963,7 +1200,10 @@ impl App {
         // A double tap leaves from any screen. On Live TV a slower second press does too.
         // Left still moves between the rail, groups and the channel list.
         if b == Back {
-            if self.moving.is_none() && self.on_tv_home() && self.playing.as_ref().is_some_and(|p| p.mini) {
+            if self.moving.is_none()
+                && self.on_tv_home()
+                && self.playing.as_ref().is_some_and(|p| p.mini)
+            {
                 self.close_player();
                 self.nav.last_back = f64::NEG_INFINITY;
                 self.toasts.retain(|t| t.text != "Press Back again to exit");
@@ -984,7 +1224,10 @@ impl App {
             }
         }
         // Welcome screen (no playlist yet): one button. Back is handled above.
-        if self.screen == Screen::Tv && self.s.playlists.is_empty() && matches!(z, Zone::Groups | Zone::Channels) {
+        if self.screen == Screen::Tv
+            && self.s.playlists.is_empty()
+            && matches!(z, Zone::Groups | Zone::Channels)
+        {
             match b {
                 Ok => self.open_add_playlist(),
                 Left => self.to_rail(),
@@ -994,7 +1237,9 @@ impl App {
         }
         match z {
             Zone::Rail => match b {
-                Up | Down => self.nav.rail = step(self.nav.rail, NAV.len(), if b == Up { -1 } else { 1 }),
+                Up | Down => {
+                    self.nav.rail = step(self.nav.rail, NAV.len(), if b == Up { -1 } else { 1 })
+                }
                 Ok | Right => self.go_screen(NAV[self.nav.rail].0),
                 // Any other section: Back returns to Live TV and counts as the first press.
                 Back => {
@@ -1016,7 +1261,9 @@ impl App {
                 let pos = cats.iter().position(|c| *c == self.cat).unwrap_or(0);
                 match b {
                     Up | Down => {
-                        if let Some(c) = cats.get(step(pos, cats.len(), if b == Up { -1 } else { 1 })) {
+                        if let Some(c) =
+                            cats.get(step(pos, cats.len(), if b == Up { -1 } else { 1 }))
+                        {
                             self.cat = *c;
                             self.scroll_to_sel = true;
                         }
@@ -1081,7 +1328,9 @@ impl App {
                 let n = self.nav.counts[0].max(1);
                 match b {
                     Left if self.nav.idx == 0 => self.nav.zone = Zone::Channels,
-                    Left | Right => self.nav.idx = step(self.nav.idx, n, if b == Left { -1 } else { 1 }),
+                    Left | Right => {
+                        self.nav.idx = step(self.nav.idx, n, if b == Left { -1 } else { 1 })
+                    }
                     Down if self.nav.counts[1] > 0 => {
                         self.nav.zone = Zone::UpNext;
                         self.nav.idx = 0;
@@ -1098,11 +1347,22 @@ impl App {
             }
             Zone::UpNext => match b {
                 Up if self.nav.idx == 0 => self.nav.zone = Zone::Actions,
-                Up | Down => self.nav.idx = step(self.nav.idx, self.nav.counts[1], if b == Up { -1 } else { 1 }),
+                Up | Down => {
+                    self.nav.idx = step(
+                        self.nav.idx,
+                        self.nav.counts[1],
+                        if b == Up { -1 } else { 1 },
+                    )
+                }
                 Ok => self.nav.fire = Some((Zone::UpNext, self.nav.idx)),
                 LongOk => {
                     if let Some(ci) = self.sel {
-                        let st = self.lib.upcoming(ci, self.now, 6).into_iter().nth(self.nav.idx + 1).map(|p| p.start);
+                        let st = self
+                            .lib
+                            .upcoming(ci, self.now, 6)
+                            .into_iter()
+                            .nth(self.nav.idx + 1)
+                            .map(|p| p.start);
                         if let Some(st) = st {
                             self.programme_menu(ci, st);
                         }
@@ -1125,7 +1385,8 @@ impl App {
                     Right if on_btn => self.nav.idx = (self.nav.idx + 1).min(4),
                     Left if on_btn => self.nav.idx -= 1,
                     Left | Right => {
-                        self.guide_cat = cats[step(pos, cats.len(), if b == Left { -1 } else { 1 })];
+                        self.guide_cat =
+                            cats[step(pos, cats.len(), if b == Left { -1 } else { 1 })];
                         self.guide_sel = None;
                     }
                     Ok if on_btn => self.nav.fire = Some((Zone::GuideCats, self.nav.idx)),
@@ -1141,7 +1402,9 @@ impl App {
             Zone::GuideGrid => match b {
                 Up => {
                     let list = self.guide_list(self.guide_cat);
-                    let at_top = self.guide_sel.map_or(true, |(ci, _)| list.first() == Some(&ci));
+                    let at_top = self
+                        .guide_sel
+                        .map_or(true, |(ci, _)| list.first() == Some(&ci));
                     if at_top {
                         self.nav.zone = Zone::GuideCats;
                         self.nav.idx = 0;
@@ -1167,8 +1430,16 @@ impl App {
             },
             // ---------------- Movies & shows
             Zone::VodCats => {
-                let kind = if self.screen == Screen::Movies { Kind::Movie } else { Kind::Series };
-                let n = if kind == Kind::Movie { self.lib.movie_groups.len() } else { self.lib.series_groups.len() };
+                let kind = if self.screen == Screen::Movies {
+                    Kind::Movie
+                } else {
+                    Kind::Series
+                };
+                let n = if kind == Kind::Movie {
+                    self.lib.movie_groups.len()
+                } else {
+                    self.lib.series_groups.len()
+                };
                 let pos = self.vod_cat.map_or(0, |g| g + 1);
                 match b {
                     Up | Down => {
@@ -1306,9 +1577,20 @@ impl App {
                     _ => 2,
                 };
                 let n = self.nav.search_n[col];
-                let cols = [Zone::SearchTitles, Zone::SearchChannels, Zone::SearchPrograms];
-                let prev = cols[..col].iter().rev().find(|c| self.nav.search_n[search_col(**c)] > 0).copied();
-                let next = cols[col + 1..].iter().find(|c| self.nav.search_n[search_col(**c)] > 0).copied();
+                let cols = [
+                    Zone::SearchTitles,
+                    Zone::SearchChannels,
+                    Zone::SearchPrograms,
+                ];
+                let prev = cols[..col]
+                    .iter()
+                    .rev()
+                    .find(|c| self.nav.search_n[search_col(**c)] > 0)
+                    .copied();
+                let next = cols[col + 1..]
+                    .iter()
+                    .find(|c| self.nav.search_n[search_col(**c)] > 0)
+                    .copied();
                 match b {
                     Up if self.nav.idx == 0 => self.nav.zone = Zone::SearchBox,
                     Up | Down => self.nav.idx = step(self.nav.idx, n, if b == Up { -1 } else { 1 }),
@@ -1334,9 +1616,21 @@ impl App {
             }
             // ---------------- Library / Settings
             Zone::Tabs => {
-                let (n, vertical) = if self.screen == Screen::Settings { (crate::pages::SETTINGS_TABS.len(), true) } else { (crate::pages::LIB_TABS, false) };
-                let cur = if self.screen == Screen::Settings { &mut self.settings_tab } else { &mut self.lib_tab };
-                let (prev, next, enter) = if vertical { (Up, Down, Right) } else { (Left, Right, Down) };
+                let (n, vertical) = if self.screen == Screen::Settings {
+                    (crate::pages::SETTINGS_TABS.len(), true)
+                } else {
+                    (crate::pages::LIB_TABS, false)
+                };
+                let cur = if self.screen == Screen::Settings {
+                    &mut self.settings_tab
+                } else {
+                    &mut self.lib_tab
+                };
+                let (prev, next, enter) = if vertical {
+                    (Up, Down, Right)
+                } else {
+                    (Left, Right, Down)
+                };
                 if b == prev || b == next {
                     *cur = step(*cur, n, if b == prev { -1 } else { 1 });
                 } else if b == Ok || b == enter {
@@ -1365,11 +1659,31 @@ impl App {
             // Keep the focused programme if it is still on screen (the toolbar's Earlier / Later /
             // Next day move the time window); otherwise land on what is showing in the window.
             let (t0, t1) = (self.guide_t0, self.guide_t0 + self.nav.guide_span.max(3600));
-            let anchor = if self.now >= t0 && self.now < t1 { self.now } else { t0 + 60 };
-            let ci = self.guide_sel.map(|(c, _)| c).filter(|c| list.contains(c)).unwrap_or(first);
-            let on_screen = self.guide_sel.filter(|(c, _)| *c == ci).is_some_and(|(_, st)| self.lib.schedule(ci).iter().any(|p| p.start == st && p.stop > t0 && p.start < t1));
+            let anchor = if self.now >= t0 && self.now < t1 {
+                self.now
+            } else {
+                t0 + 60
+            };
+            let ci = self
+                .guide_sel
+                .map(|(c, _)| c)
+                .filter(|c| list.contains(c))
+                .unwrap_or(first);
+            let on_screen = self
+                .guide_sel
+                .filter(|(c, _)| *c == ci)
+                .is_some_and(|(_, st)| {
+                    self.lib
+                        .schedule(ci)
+                        .iter()
+                        .any(|p| p.start == st && p.stop > t0 && p.start < t1)
+                });
             if !on_screen {
-                let st = self.lib.program_at(ci, anchor).map(|p| p.start).unwrap_or(i64::MIN);
+                let st = self
+                    .lib
+                    .program_at(ci, anchor)
+                    .map(|p| p.start)
+                    .unwrap_or(i64::MIN);
                 self.guide_sel = Some((ci, st));
             }
         }
@@ -1382,12 +1696,23 @@ impl App {
         if list.is_empty() {
             return;
         }
-        let (ci, start) = self.guide_sel.filter(|(c, _)| list.contains(c)).unwrap_or((list[0], i64::MIN));
-        let anchor = if start == i64::MIN { self.guide_t0.max(self.now.min(self.guide_t0 + 3600)) } else { start.max(self.guide_t0) };
+        let (ci, start) = self
+            .guide_sel
+            .filter(|(c, _)| list.contains(c))
+            .unwrap_or((list[0], i64::MIN));
+        let anchor = if start == i64::MIN {
+            self.guide_t0.max(self.now.min(self.guide_t0 + 3600))
+        } else {
+            start.max(self.guide_t0)
+        };
         if dch != 0 {
             let pos = list.iter().position(|x| *x == ci).unwrap_or(0);
             let nci = list[step(pos, list.len(), dch)];
-            let st = self.lib.program_at(nci, anchor).map(|p| p.start).unwrap_or(i64::MIN);
+            let st = self
+                .lib
+                .program_at(nci, anchor)
+                .map(|p| p.start)
+                .unwrap_or(i64::MIN);
             self.guide_sel = Some((nci, st));
             self.nav.guide_scroll = true;
             return;
@@ -1397,7 +1722,14 @@ impl App {
             self.guide_t0 += 1800 * dpg as i64;
             return;
         }
-        let k = sched.iter().position(|p| p.start == start).unwrap_or_else(|| sched.partition_point(|p| p.stop <= anchor).min(sched.len() - 1));
+        let k = sched
+            .iter()
+            .position(|p| p.start == start)
+            .unwrap_or_else(|| {
+                sched
+                    .partition_point(|p| p.stop <= anchor)
+                    .min(sched.len() - 1)
+            });
         let nk = step(k, sched.len(), dpg);
         let pg = &sched[nk];
         self.guide_sel = Some((ci, pg.start));
@@ -1414,7 +1746,14 @@ impl App {
 
     pub fn open_menu(&mut self, title: &str, items: Vec<(String, MenuAct)>) {
         if !items.is_empty() {
-            self.menu = Some(Menu { title: title.to_string(), items, idx: 0, until: f64::INFINITY, check: None, armed_at: 0.0 });
+            self.menu = Some(Menu {
+                title: title.to_string(),
+                items,
+                idx: 0,
+                until: f64::INFINITY,
+                check: None,
+                armed_at: 0.0,
+            });
         }
     }
 
@@ -1424,23 +1763,63 @@ impl App {
         let bl = self.blocked.contains(&c.key);
         let mut items = vec![
             ("Watch".to_string(), MenuAct::Play(ci)),
-            (if fav { "Remove from Favorites" } else { "Add to Favorites" }.to_string(), MenuAct::Fav(ci)),
+            (
+                if fav {
+                    "Remove from Favorites"
+                } else {
+                    "Add to Favorites"
+                }
+                .to_string(),
+                MenuAct::Fav(ci),
+            ),
             ("Add to list…".to_string(), MenuAct::ListsFor(ci)),
-            ("TV guide for this channel".to_string(), MenuAct::OpenGuide(ci)),
-            (if self.recording_at(ci, self.now).is_some() { "Stop recording" } else { "Record current program" }.to_string(), MenuAct::RecordNow(ci)),
+            (
+                "TV guide for this channel".to_string(),
+                MenuAct::OpenGuide(ci),
+            ),
+            (
+                if self.recording_at(ci, self.now).is_some() {
+                    "Stop recording"
+                } else {
+                    "Record current program"
+                }
+                .to_string(),
+                MenuAct::RecordNow(ci),
+            ),
         ];
         if c.catchup.is_some() {
             if let Some(pg) = self.lib.program_at(ci, self.now) {
-                items.insert(1, ("Watch from start".to_string(), MenuAct::FromStart(ci, pg.start, pg.stop)));
+                items.insert(
+                    1,
+                    (
+                        "Watch from start".to_string(),
+                        MenuAct::FromStart(ci, pg.start, pg.stop),
+                    ),
+                );
             }
         }
         // In Favorites or a list on Live TV, channels can be put in order.
-        if self.screen == Screen::Tv && self.nav.zone == Zone::Channels && !self.fullscreen() && matches!(self.cat, Cat::Favorites | Cat::List(_)) {
+        if self.screen == Screen::Tv
+            && self.nav.zone == Zone::Channels
+            && !self.fullscreen()
+            && matches!(self.cat, Cat::Favorites | Cat::List(_))
+        {
             items.insert(1, ("Move".to_string(), MenuAct::MoveChannel));
         }
-        items.push((if bl { "Unblock channel" } else { "Block channel" }.to_string(), MenuAct::Block(ci)));
+        items.push((
+            if bl {
+                "Unblock channel"
+            } else {
+                "Block channel"
+            }
+            .to_string(),
+            MenuAct::Block(ci),
+        ));
         items.push(("Hide channel".to_string(), MenuAct::Hide(ci)));
-        let watching = self.playing.as_ref().is_some_and(|p| !p.mini && (p.channel == Some(ci) || p.pane_ch.contains(&ci)));
+        let watching = self
+            .playing
+            .as_ref()
+            .is_some_and(|p| !p.mini && (p.channel == Some(ci) || p.pane_ch.contains(&ci)));
         if watching {
             items.push(("Sleep timer".into(), MenuAct::SleepList));
             items.push(("Audio track".into(), MenuAct::AudioList));
@@ -1455,9 +1834,25 @@ impl App {
         }
         if c.kind != Kind::Live {
             let on = self.s.watch_later.contains(&c.key);
-            items.push((if on { "Remove from Watch later" } else { "Watch later" }.into(), MenuAct::WatchLater(ci)));
+            items.push((
+                if on {
+                    "Remove from Watch later"
+                } else {
+                    "Watch later"
+                }
+                .into(),
+                MenuAct::WatchLater(ci),
+            ));
             let seen = self.s.watched.contains(&c.key);
-            items.push((if seen { "Mark as unwatched" } else { "Mark as watched" }.into(), MenuAct::Watched(ci)));
+            items.push((
+                if seen {
+                    "Mark as unwatched"
+                } else {
+                    "Mark as watched"
+                }
+                .into(),
+                MenuAct::Watched(ci),
+            ));
         }
         let title = c.name.clone();
         self.open_menu(&title, items);
@@ -1465,7 +1860,9 @@ impl App {
 
     /// Hold OK on a movie or episode.
     pub fn vod_item_menu(&mut self, ci: usize) {
-        let Some(kind) = self.lib.channels.get(ci).map(|c| c.kind) else { return };
+        let Some(kind) = self.lib.channels.get(ci).map(|c| c.kind) else {
+            return;
+        };
         if kind == Kind::Live {
             self.channel_menu(ci);
             return;
@@ -1479,16 +1876,43 @@ impl App {
             &name,
             vec![
                 ("Play".into(), MenuAct::Play(ci)),
-                (if inlist { "Remove from My list" } else { "Add to My list" }.into(), MenuAct::MyList(ci)),
-                (if later { "Remove from Watch later" } else { "Watch later" }.into(), MenuAct::WatchLater(ci)),
-                (if seen { "Mark as unwatched" } else { "Mark as watched" }.into(), MenuAct::Watched(ci)),
+                (
+                    if inlist {
+                        "Remove from My list"
+                    } else {
+                        "Add to My list"
+                    }
+                    .into(),
+                    MenuAct::MyList(ci),
+                ),
+                (
+                    if later {
+                        "Remove from Watch later"
+                    } else {
+                        "Watch later"
+                    }
+                    .into(),
+                    MenuAct::WatchLater(ci),
+                ),
+                (
+                    if seen {
+                        "Mark as unwatched"
+                    } else {
+                        "Mark as watched"
+                    }
+                    .into(),
+                    MenuAct::Watched(ci),
+                ),
             ],
         );
     }
 
     /// "Stream info: Off" — the item names the current setting; OK moves to the next.
     fn stream_info_menu_label(&self) -> String {
-        format!("Stream info: {}", crate::stream_info::MODES[(self.s.settings.stream_info as usize).min(2)])
+        format!(
+            "Stream info: {}",
+            crate::stream_info::MODES[(self.s.settings.stream_info as usize).min(2)]
+        )
     }
 
     /// Hold OK while a film or episode is playing.
@@ -1506,11 +1930,32 @@ impl App {
             items.push(("Multi-view".into(), MenuAct::MultiList));
         }
         if let Some(ci) = self.playing.as_ref().and_then(|p| p.item) {
-            if self.lib.channels.get(ci).is_some_and(|c| c.kind != Kind::Live) {
+            if self
+                .lib
+                .channels
+                .get(ci)
+                .is_some_and(|c| c.kind != Kind::Live)
+            {
                 let on = self.s.watch_later.contains(&self.lib.channels[ci].key);
-                items.push((if on { "Remove from Watch later" } else { "Watch later" }.into(), MenuAct::WatchLater(ci)));
+                items.push((
+                    if on {
+                        "Remove from Watch later"
+                    } else {
+                        "Watch later"
+                    }
+                    .into(),
+                    MenuAct::WatchLater(ci),
+                ));
                 let seen = self.s.watched.contains(&self.lib.channels[ci].key);
-                items.push((if seen { "Mark as unwatched" } else { "Mark as watched" }.into(), MenuAct::Watched(ci)));
+                items.push((
+                    if seen {
+                        "Mark as unwatched"
+                    } else {
+                        "Mark as watched"
+                    }
+                    .into(),
+                    MenuAct::Watched(ci),
+                ));
             }
         }
         self.open_menu("Player", items);
@@ -1521,7 +1966,14 @@ impl App {
             return;
         }
         let cur = cur.min(items.len() - 1);
-        self.menu = Some(Menu { title: title.to_string(), items, idx: cur, until: f64::INFINITY, check: Some(cur), armed_at: 0.0 });
+        self.menu = Some(Menu {
+            title: title.to_string(),
+            items,
+            idx: cur,
+            until: f64::INFINITY,
+            check: Some(cur),
+            armed_at: 0.0,
+        });
     }
 
     fn audio_menu(&mut self) {
@@ -1557,20 +2009,41 @@ impl App {
     }
 
     fn picture_menu(&mut self) {
-        let items = crate::video::PICTURE_SIZES.iter().enumerate().map(|(i, n)| (n.to_string(), MenuAct::SetPicture(i))).collect();
-        let cur = self.s.settings.picture_size.min(crate::video::PICTURE_SIZES.len() - 1);
+        let items = crate::video::PICTURE_SIZES
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.to_string(), MenuAct::SetPicture(i)))
+            .collect();
+        let cur = self
+            .s
+            .settings
+            .picture_size
+            .min(crate::video::PICTURE_SIZES.len() - 1);
         self.open_checked("Picture size", items, cur);
     }
 
     /// "Picture size: Fit" — names the current setting.
     fn picture_menu_label(&self) -> String {
-        format!("Picture size: {}", crate::video::PICTURE_SIZES[self.s.settings.picture_size.min(crate::video::PICTURE_SIZES.len() - 1)])
+        format!(
+            "Picture size: {}",
+            crate::video::PICTURE_SIZES[self
+                .s
+                .settings
+                .picture_size
+                .min(crate::video::PICTURE_SIZES.len() - 1)]
+        )
     }
 
     fn sleep_menu(&mut self) {
         let cur_v = self.s.settings.sleep_min;
-        let items = crate::store::SLEEP_MINUTES.iter().map(|m| (crate::store::sleep_name(*m), MenuAct::SleepMin(*m))).collect();
-        let cur = crate::store::SLEEP_MINUTES.iter().position(|m| *m == cur_v).unwrap_or(0);
+        let items = crate::store::SLEEP_MINUTES
+            .iter()
+            .map(|m| (crate::store::sleep_name(*m), MenuAct::SleepMin(*m)))
+            .collect();
+        let cur = crate::store::SLEEP_MINUTES
+            .iter()
+            .position(|m| *m == cur_v)
+            .unwrap_or(0);
         self.open_checked("Sleep timer", items, cur);
     }
 
@@ -1591,36 +2064,67 @@ impl App {
 
     pub fn programme_menu(&mut self, ci: usize, start: i64) {
         let c = self.lib.channels[ci].clone();
-        let Some(pg) = self.lib.schedule(ci).iter().find(|p| p.start == start).cloned() else {
+        let Some(pg) = self
+            .lib
+            .schedule(ci)
+            .iter()
+            .find(|p| p.start == start)
+            .cloned()
+        else {
             return self.channel_menu(ci);
         };
         let mut items = vec![];
         if pg.stop <= self.now {
             if c.catchup.is_some() {
-                items.push(("Watch (catch-up)".to_string(), MenuAct::CatchUp(ci, pg.start)));
+                items.push((
+                    "Watch (catch-up)".to_string(),
+                    MenuAct::CatchUp(ci, pg.start),
+                ));
             }
         } else if pg.start > self.now {
             let on = self.has_reminder(ci, pg.start);
-            items.push((if on { "Delete reminder" } else { "Remind me" }.to_string(), MenuAct::Remind(ci, pg.start, pg.stop, pg.title.clone())));
+            items.push((
+                if on { "Delete reminder" } else { "Remind me" }.to_string(),
+                MenuAct::Remind(ci, pg.start, pg.stop, pg.title.clone()),
+            ));
             let rec = self.recording_at(ci, pg.start).is_some();
-            items.push((if rec { "Cancel recording" } else { "Record" }.to_string(), MenuAct::Record(ci, pg.start, pg.stop, pg.title.clone())));
+            items.push((
+                if rec { "Cancel recording" } else { "Record" }.to_string(),
+                MenuAct::Record(ci, pg.start, pg.stop, pg.title.clone()),
+            ));
         } else {
             items.push(("Watch".to_string(), MenuAct::Play(ci)));
             if c.catchup.is_some() {
-                items.push(("Watch from start".to_string(), MenuAct::FromStart(ci, pg.start, pg.stop)));
+                items.push((
+                    "Watch from start".to_string(),
+                    MenuAct::FromStart(ci, pg.start, pg.stop),
+                ));
             }
             let rec = self.recording_at(ci, self.now).is_some();
-            items.push((if rec { "Stop recording" } else { "Record" }.to_string(), MenuAct::Record(ci, self.now, pg.stop, pg.title.clone())));
+            items.push((
+                if rec { "Stop recording" } else { "Record" }.to_string(),
+                MenuAct::Record(ci, self.now, pg.stop, pg.title.clone()),
+            ));
         }
         let fav = self.fav.contains(&c.key);
-        items.push((if fav { "Remove channel from Favorites" } else { "Add channel to Favorites" }.to_string(), MenuAct::Fav(ci)));
+        items.push((
+            if fav {
+                "Remove channel from Favorites"
+            } else {
+                "Add channel to Favorites"
+            }
+            .to_string(),
+            MenuAct::Fav(ci),
+        ));
         self.open_menu(&pg.title, items);
     }
 
     fn menu_btn(&mut self, b: Btn, now: f64) {
         let Some(m) = self.menu.as_mut() else { return };
         match b {
-            Btn::Up | Btn::Down => m.idx = step(m.idx, m.items.len(), if b == Btn::Up { -1 } else { 1 }),
+            Btn::Up | Btn::Down => {
+                m.idx = step(m.idx, m.items.len(), if b == Btn::Up { -1 } else { 1 })
+            }
             Btn::Ok if now < m.armed_at => {}
             Btn::Ok => {
                 let act = m.items[m.idx].1.clone();
@@ -1641,14 +2145,24 @@ impl App {
                 App::toggle_in(&mut self.s.hidden, &k);
                 self.sync_sets();
                 self.dirty = true;
-                self.toast("Channel hidden · Settings > Parental controls to show it again", now);
+                self.toast(
+                    "Channel hidden · Settings > Parental controls to show it again",
+                    now,
+                );
             }
             MenuAct::Block(i) => {
                 let k = self.lib.channels[i].key.clone();
                 let on = App::toggle_in(&mut self.s.blocked, &k);
                 self.sync_sets();
                 self.dirty = true;
-                self.toast(if on { "Channel blocked" } else { "Channel unblocked" }, now);
+                self.toast(
+                    if on {
+                        "Channel blocked"
+                    } else {
+                        "Channel unblocked"
+                    },
+                    now,
+                );
             }
             MenuAct::MoveCat => self.start_move(Moving::Cat, now),
             MenuAct::MoveChannel => self.start_move(Moving::Channel, now),
@@ -1656,10 +2170,17 @@ impl App {
                 if !self.s.hidden_groups.contains(&g) {
                     self.s.hidden_groups.push(g.clone());
                 }
-                self.cat = if self.s.settings.show_all_cat { Cat::All } else { Cat::History };
+                self.cat = if self.s.settings.show_all_cat {
+                    Cat::All
+                } else {
+                    Cat::History
+                };
                 self.version += 1;
                 self.dirty = true;
-                self.toast(format!("“{g}” hidden · Settings > General shows it again"), now);
+                self.toast(
+                    format!("“{g}” hidden · Settings > General shows it again"),
+                    now,
+                );
             }
             MenuAct::ListsFor(ci) => self.lists_menu(ci),
             MenuAct::ToggleInList(l, ci) => {
@@ -1694,7 +2215,13 @@ impl App {
             MenuAct::DeleteListAsk(l) => {
                 if let Some(list) = self.s.fav_lists.get(l) {
                     let title = format!("Delete “{}”?", list.name);
-                    self.open_menu(&title, vec![("Delete".into(), MenuAct::DeleteList(l)), ("Cancel".into(), MenuAct::Close)]);
+                    self.open_menu(
+                        &title,
+                        vec![
+                            ("Delete".into(), MenuAct::DeleteList(l)),
+                            ("Cancel".into(), MenuAct::Close),
+                        ],
+                    );
                 }
             }
             MenuAct::DeleteList(l) => {
@@ -1702,7 +2229,13 @@ impl App {
                     let name = self.s.fav_lists.remove(l).name;
                     for c in [&mut self.cat, &mut self.guide_cat] {
                         if let Cat::List(k) = *c {
-                            *c = if k == l { Cat::Favorites } else if k > l { Cat::List(k - 1) } else { *c };
+                            *c = if k == l {
+                                Cat::Favorites
+                            } else if k > l {
+                                Cat::List(k - 1)
+                            } else {
+                                *c
+                            };
                         }
                     }
                     self.version += 1;
@@ -1713,10 +2246,21 @@ impl App {
             MenuAct::BlockGroup(g) => {
                 let on = App::toggle_in(&mut self.s.blocked_groups, &g);
                 self.dirty = true;
-                self.toast(if on { "Group blocked" } else { "Group unblocked" }, now);
+                self.toast(
+                    if on {
+                        "Group blocked"
+                    } else {
+                        "Group unblocked"
+                    },
+                    now,
+                );
             }
             MenuAct::RecordNow(i) => {
-                let (stop, title) = self.lib.program_at(i, self.now).map(|p| (p.stop, p.title.clone())).unwrap_or((self.now + 3600, self.lib.channels[i].name.clone()));
+                let (stop, title) = self
+                    .lib
+                    .program_at(i, self.now)
+                    .map(|p| (p.stop, p.title.clone()))
+                    .unwrap_or((self.now + 3600, self.lib.channels[i].name.clone()));
                 self.schedule_recording(i, self.now, stop, &title, now);
             }
             MenuAct::Record(i, s, e, t) => self.schedule_recording(i, s, e, &t, now),
@@ -1732,7 +2276,11 @@ impl App {
             MenuAct::OpenGuide(i) => {
                 self.go_screen(Screen::Guide);
                 self.guide_cat = Cat::All;
-                let st = self.lib.program_at(i, self.now).map(|p| p.start).unwrap_or(i64::MIN);
+                let st = self
+                    .lib
+                    .program_at(i, self.now)
+                    .map(|p| p.start)
+                    .unwrap_or(i64::MIN);
                 self.guide_sel = Some((i, st));
                 self.guide_t0 = self.now - self.now.rem_euclid(1800);
                 self.nav.guide_scroll = true;
@@ -1744,7 +2292,10 @@ impl App {
                 self.s.settings.stream_info = m;
                 self.reset_stream_info();
                 self.dirty = true;
-                self.toast(format!("Stream info: {}", crate::stream_info::MODES[m as usize]), now);
+                self.toast(
+                    format!("Stream info: {}", crate::stream_info::MODES[m as usize]),
+                    now,
+                );
             }
             MenuAct::SkipUpdate(v) => {
                 self.s.settings.skipped_update = v;
@@ -1757,7 +2308,11 @@ impl App {
                 self.nav.zone = Zone::Page;
                 self.nav.seed_page = true;
                 self.nav.page_last = None;
-                if let Some(ctx) = self.ui_ctx.clone().filter(|_| crate::platform::installs_here()) {
+                if let Some(ctx) = self
+                    .ui_ctx
+                    .clone()
+                    .filter(|_| crate::platform::installs_here())
+                {
                     self.update.download(&ctx);
                 }
             }
@@ -1765,18 +2320,35 @@ impl App {
                 let k = self.lib.channels[i].key.clone();
                 let added = App::toggle_in(&mut self.s.my_list, &k);
                 self.dirty = true;
-                self.toast(if added { "Added to My list" } else { "Removed from My list" }, now);
+                self.toast(
+                    if added {
+                        "Added to My list"
+                    } else {
+                        "Removed from My list"
+                    },
+                    now,
+                );
             }
             MenuAct::SelectAudio(i) => {
                 let slot = self.playing.as_ref().map(|p| p.pane).unwrap_or(0);
                 crate::video::select_audio(slot, i);
-                self.toast(if i < 0 { "Audio track · Auto" } else { "Audio track changed" }, now);
+                self.toast(
+                    if i < 0 {
+                        "Audio track · Auto"
+                    } else {
+                        "Audio track changed"
+                    },
+                    now,
+                );
             }
             MenuAct::SleepMin(m) => {
                 self.s.settings.sleep_min = m;
                 self.arm_sleep();
                 self.dirty = true;
-                self.toast(format!("Sleep timer · {}", crate::store::sleep_name(m)), now);
+                self.toast(
+                    format!("Sleep timer · {}", crate::store::sleep_name(m)),
+                    now,
+                );
             }
             MenuAct::SetPanes(n) => self.set_panes(n, now),
             MenuAct::Pip => {
@@ -1789,7 +2361,11 @@ impl App {
             }
             MenuAct::WatchLater(i) => self.toggle_later(i, now),
             MenuAct::Watched(i) => {
-                let on = self.lib.channels.get(i).is_some_and(|c| self.s.watched.contains(&c.key));
+                let on = self
+                    .lib
+                    .channels
+                    .get(i)
+                    .is_some_and(|c| self.s.watched.contains(&c.key));
                 self.set_watched(i, !on, now);
             }
             MenuAct::AudioList => self.audio_menu(),
@@ -1798,12 +2374,25 @@ impl App {
             MenuAct::SelectSubtitle(i) => {
                 let slot = self.playing.as_ref().map(|p| p.pane).unwrap_or(0);
                 crate::video::select_text(slot, i);
-                self.toast(if i < 0 { "Subtitles off" } else { "Subtitles on" }, now);
+                self.toast(
+                    if i < 0 {
+                        "Subtitles off"
+                    } else {
+                        "Subtitles on"
+                    },
+                    now,
+                );
             }
             MenuAct::SetPicture(i) => {
                 self.s.settings.picture_size = i;
                 self.dirty = true;
-                self.toast(format!("Picture size: {}", crate::video::PICTURE_SIZES[i.min(crate::video::PICTURE_SIZES.len() - 1)]), now);
+                self.toast(
+                    format!(
+                        "Picture size: {}",
+                        crate::video::PICTURE_SIZES[i.min(crate::video::PICTURE_SIZES.len() - 1)]
+                    ),
+                    now,
+                );
             }
             MenuAct::SleepList => self.sleep_menu(),
             MenuAct::OffsetList => {
@@ -1818,7 +2407,9 @@ impl App {
     // ---------------- PIN pad (remote has no number keys)
 
     /// Pad layout: 1 2 3 / 4 5 6 / 7 8 9 / Cancel 0 Delete.
-    pub const PIN_PAD: [&'static str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Cancel", "0", "Delete"];
+    pub const PIN_PAD: [&'static str; 12] = [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "Cancel", "0", "Delete",
+    ];
 
     fn pin_btn(&mut self, b: Btn, now: f64) {
         let k = self.nav.pin_key;
@@ -1848,7 +2439,11 @@ impl App {
                     }
                 }
                 // The original checks the PIN as soon as 4 digits are in (C2345.m5231).
-                if self.pin.as_ref().map_or(false, |(_, c)| c.len() == crate::store::PIN_DIGITS) {
+                if self
+                    .pin
+                    .as_ref()
+                    .map_or(false, |(_, c)| c.len() == crate::store::PIN_DIGITS)
+                {
                     self.pin_submit(now);
                 }
             }
@@ -1894,22 +2489,44 @@ impl App {
         let text = self.osk_value(target).clone();
         // A PIN starts on the number row; everything else on the letters.
         let row = if target == OskTarget::PinNew { 0 } else { 1 };
-        self.osk = Some(Osk { target, title: title.into(), text, password, row, key: 0, upper: false });
+        self.osk = Some(Osk {
+            target,
+            title: title.into(),
+            text,
+            password,
+            row,
+            key: 0,
+            upper: false,
+        });
     }
 
     fn osk_btn(&mut self, b: Btn) {
         let Some(o) = self.osk.as_mut() else { return };
         let rows = osk_rows(o.upper);
-        let centre = |row: &[(&str, u8)], k: usize| -> u32 { row[..k].iter().map(|x| x.1 as u32).sum::<u32>() * 2 + row[k].1 as u32 };
+        let centre = |row: &[(&str, u8)], k: usize| -> u32 {
+            row[..k].iter().map(|x| x.1 as u32).sum::<u32>() * 2 + row[k].1 as u32
+        };
         match b {
-            Btn::Left => o.key = if o.key == 0 { rows[o.row].len() - 1 } else { o.key - 1 },
+            Btn::Left => {
+                o.key = if o.key == 0 {
+                    rows[o.row].len() - 1
+                } else {
+                    o.key - 1
+                }
+            }
             Btn::Right => o.key = (o.key + 1) % rows[o.row].len(),
             Btn::Up | Btn::Down => {
                 let c = centre(&rows[o.row], o.key);
-                let nr = if b == Btn::Up { o.row.checked_sub(1) } else { (o.row + 1 < rows.len()).then_some(o.row + 1) };
+                let nr = if b == Btn::Up {
+                    o.row.checked_sub(1)
+                } else {
+                    (o.row + 1 < rows.len()).then_some(o.row + 1)
+                };
                 if let Some(nr) = nr {
                     let r = &rows[nr];
-                    o.key = (0..r.len()).min_by_key(|&k| (centre(r, k) as i32 - c as i32).abs()).unwrap_or(0);
+                    o.key = (0..r.len())
+                        .min_by_key(|&k| (centre(r, k) as i32 - c as i32).abs())
+                        .unwrap_or(0);
                     o.row = nr;
                 }
             }
@@ -1926,7 +2543,12 @@ impl App {
         let Some(o) = self.osk.as_mut() else { return };
         // PINs: digits only, at most 4.
         let pin = o.target == OskTarget::PinNew;
-        if pin && !matches!(label, "Delete" | "Done") && !(label.len() == 1 && label.chars().all(|c| c.is_ascii_digit()) && o.text.chars().count() < 4) {
+        if pin
+            && !matches!(label, "Delete" | "Done")
+            && !(label.len() == 1
+                && label.chars().all(|c| c.is_ascii_digit())
+                && o.text.chars().count() < 4)
+        {
             return;
         }
         match label {
@@ -1968,11 +2590,17 @@ impl App {
         if closed {
             // Pop-up closed: back to the item that opened it.
             self.nav.seed_page = true;
-        } else if self.nav.zone == Zone::Page && !ov && self.nav.page_last.is_some() && self.nav.page_step.is_none() && focused.is_none() {
+        } else if self.nav.zone == Zone::Page
+            && !ov
+            && self.nav.page_last.is_some()
+            && self.nav.page_step.is_none()
+            && focused.is_none()
+        {
             // The focused item went away (deleted / removed): land on the first item still there.
             self.nav.page_last = None;
             self.nav.seed_page = true;
-        } else if self.nav.osk_advance && !ov && focused.is_some() && focused == self.nav.page_last {
+        } else if self.nav.osk_advance && !ov && focused.is_some() && focused == self.nav.page_last
+        {
             // Keyboard closed with Done: move on to the next item (e.g. name → address → Add).
             self.nav.osk_advance = false;
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
@@ -1994,21 +2622,34 @@ impl App {
         if self.nav.zone != Zone::Page || self.nav.page_step.is_some() {
             return;
         }
-        let Some(id) = ui.memory(|m| m.focused()) else { return };
+        let Some(id) = ui.memory(|m| m.focused()) else {
+            return;
+        };
         if self.nav.page_last == Some(id) {
             return;
         }
         self.nav.page_last = Some(id);
-        let Some(r) = ui.ctx().read_response(id) else { return };
+        let Some(r) = ui.ctx().read_response(id) else {
+            return;
+        };
         let clip = ui.clip_rect();
         // Everything above the focused item fits on one screen (e.g. the QR card above the first
         // button): scroll right back to the top so it is visible again.
         let content_top = ui.min_rect().top();
         if self.nav.page_tail == Some(id) {
             let bottom = ui.min_rect().bottom();
-            ui.scroll_to_rect(egui::Rect::from_min_max(egui::pos2(r.rect.left(), bottom - 1.0), egui::pos2(r.rect.right(), bottom)), Some(egui::Align::Max));
+            ui.scroll_to_rect(
+                egui::Rect::from_min_max(
+                    egui::pos2(r.rect.left(), bottom - 1.0),
+                    egui::pos2(r.rect.right(), bottom),
+                ),
+                Some(egui::Align::Max),
+            );
         } else if r.rect.bottom() - content_top < clip.height() - 16.0 {
-            ui.scroll_to_rect(egui::Rect::from_min_max(egui::pos2(r.rect.left(), content_top), r.rect.max), Some(egui::Align::Min));
+            ui.scroll_to_rect(
+                egui::Rect::from_min_max(egui::pos2(r.rect.left(), content_top), r.rect.max),
+                Some(egui::Align::Min),
+            );
         } else if !clip.shrink2(egui::vec2(0.0, 8.0)).contains_rect(r.rect) {
             ui.scroll_to_rect(r.rect.expand(24.0), None);
         }
@@ -2018,11 +2659,18 @@ impl App {
     /// feels broken, so: Down on the last item stays put, Up on the first item goes back up to the
     /// tabs (Library) or stays (Settings), and Left on the leftmost item goes to the Settings tabs.
     pub fn page_wrap(&mut self, ctx: &egui::Context) {
-        let Some((b, prev, frames)) = self.nav.page_step else { return };
+        let Some((b, prev, frames)) = self.nav.page_step else {
+            return;
+        };
         if frames == u8::MAX {
             return;
         }
-        if self.nav.zone != Zone::Page || self.osk.is_some() || self.menu.is_some() || self.pin.is_some() || egui::Popup::is_any_open(ctx) {
+        if self.nav.zone != Zone::Page
+            || self.osk.is_some()
+            || self.menu.is_some()
+            || self.pin.is_some()
+            || egui::Popup::is_any_open(ctx)
+        {
             self.nav.page_step = None;
             return;
         }
@@ -2035,8 +2683,13 @@ impl App {
         }
         self.nav.page_step = None;
         let Some(p) = prev else { return };
-        let Some(pr) = ctx.read_response(p).map(|r| r.rect) else { return };
-        let to = cur.filter(|c| *c != p).and_then(|c| ctx.read_response(c)).map(|r| r.rect);
+        let Some(pr) = ctx.read_response(p).map(|r| r.rect) else {
+            return;
+        };
+        let to = cur
+            .filter(|c| *c != p)
+            .and_then(|c| ctx.read_response(c))
+            .map(|r| r.rect);
         let settings = self.screen == Screen::Settings;
         let leave = |s: &mut Self| {
             s.nav.zone = Zone::Tabs;
@@ -2056,7 +2709,9 @@ impl App {
                     leave(self);
                 }
             }
-            Btn::Down if to.is_some_and(|r| r.top() < pr.top() - 4.0) => ctx.memory_mut(|m| m.request_focus(p)),
+            Btn::Down if to.is_some_and(|r| r.top() < pr.top() - 4.0) => {
+                ctx.memory_mut(|m| m.request_focus(p))
+            }
             Btn::Left if settings && cur == Some(p) => leave(self),
             _ => {}
         }
@@ -2065,32 +2720,69 @@ impl App {
 
     /// Ring around the widget egui has focused while the remote is on a page.
     pub fn page_ring(&mut self, ctx: &egui::Context) {
-        if self.nav.zone != Zone::Page || !self.nav.show_focus() || self.osk.is_some() || self.menu.is_some() || self.pin.is_some() {
+        if self.nav.zone != Zone::Page
+            || !self.nav.show_focus()
+            || self.osk.is_some()
+            || self.menu.is_some()
+            || self.pin.is_some()
+        {
             return;
         }
-        let Some(id) = ctx.memory(|m| m.focused()) else { return };
+        let Some(id) = ctx.memory(|m| m.focused()) else {
+            return;
+        };
         // The palette paints its own ring on the current swatch, not the outer grid.
         if self.nav.theme_focus == Some(id) {
             return;
         }
-        let Some(r) = ctx.read_response(id) else { return };
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("page_ring")));
+        let Some(r) = ctx.read_response(id) else {
+            return;
+        };
+        let p = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("page_ring"),
+        ));
         if r.interact_rect.height() > 2.0 {
-            crate::widgets::focus_ring(&p.with_clip_rect(r.interact_rect.expand(8.0)), r.rect, 6.0, &self.t);
+            crate::widgets::focus_ring(
+                &p.with_clip_rect(r.interact_rect.expand(8.0)),
+                r.rect,
+                6.0,
+                &self.t,
+            );
         }
     }
 }
 
 /// A text box that works with the remote: a button that opens the on-screen keyboard (returns
 /// the target to open).
-pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, password: bool, target: OskTarget, t: &crate::theme::Ui) -> Option<OskTarget> {
+pub fn field(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    password: bool,
+    target: OskTarget,
+    t: &crate::theme::Ui,
+) -> Option<OskTarget> {
     let width = width.min(ui.available_width());
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(width, crate::theme::CONTROL_H), egui::Sense::click());
+    let (r, resp) = ui.allocate_exact_size(
+        egui::vec2(width, crate::theme::CONTROL_H),
+        egui::Sense::click(),
+    );
     let p = ui.painter();
-    let fill = if resp.has_focus() { t.sel_strong } else { crate::theme::mix(t.base, egui::Color32::BLACK, 0.25) };
+    let fill = if resp.has_focus() {
+        t.sel_strong
+    } else {
+        crate::theme::mix(t.base, egui::Color32::BLACK, 0.25)
+    };
     let rad = egui::CornerRadius::same(crate::theme::RADIUS_CONTROL);
     p.rect_filled(r, rad, fill);
-    p.rect_stroke(r, rad, egui::Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+    p.rect_stroke(
+        r,
+        rad,
+        egui::Stroke::new(1.0, t.line),
+        egui::StrokeKind::Inside,
+    );
     let (text, col) = if value.is_empty() {
         (hint.to_string(), t.faint)
     } else if password {
@@ -2099,30 +2791,54 @@ pub fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, pass
         (value.clone(), t.text)
     };
     let g = crate::widgets::fit(p, &text, t.font(14.0), col, r.width() - 20.0);
-    p.galley(egui::pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, col);
+    p.galley(
+        egui::pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0),
+        g,
+        col,
+    );
     resp.clicked().then_some(target)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_by_number, exit_step, Btn, Capture, ExitStep, Nav, NumEntry, BACK_TWICE_S, DOUBLE_TAP_S, NUM_WAIT_S};
+    use super::{
+        BACK_TWICE_S, Btn, Capture, DOUBLE_TAP_S, ExitStep, NUM_WAIT_S, Nav, NumEntry,
+        channel_by_number, exit_step,
+    };
     use crate::app::{App, PinAction};
     use eframe::egui::{self, Event, Key};
 
     fn press(key: Key) -> Event {
-        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
     }
 
     fn raw_press(key: Key) -> egui::RawInput {
-        egui::RawInput { events: vec![press(key)], ..Default::default() }
+        egui::RawInput {
+            events: vec![press(key)],
+            ..Default::default()
+        }
     }
 
     /// Settings tabs on the left, colour grid on the right. Returns (tab id, palette id).
     fn draw_palette(ui: &mut egui::Ui) -> (egui::Id, egui::Id) {
         let tab_r = egui::Rect::from_min_size(egui::pos2(16.0, 80.0), egui::vec2(160.0, 40.0));
         let pal_r = egui::Rect::from_min_size(egui::pos2(280.0, 40.0), egui::vec2(560.0, 180.0));
-        let tab = ui.interact(tab_r, ui.scope_id().with("settings-tab"), egui::Sense::click());
-        let pal = ui.interact(pal_r, ui.scope_id().with("theme-palette"), egui::Sense::click());
+        let tab = ui.interact(
+            tab_r,
+            ui.scope_id().with("settings-tab"),
+            egui::Sense::click(),
+        );
+        let pal = ui.interact(
+            pal_r,
+            ui.scope_id().with("theme-palette"),
+            egui::Sense::click(),
+        );
         if ui.memory(|m| m.focused()).is_none() {
             pal.request_focus();
         }
@@ -2131,13 +2847,17 @@ mod tests {
 
     fn frame(ctx: &egui::Context, events: Vec<Event>, time: f64) -> (egui::Id, egui::Id) {
         let mut ids = (egui::Id::NULL, egui::Id::NULL);
-        ctx.run_ui(input(events, time), |ui| ids = draw_palette(ui)).drop_without_applying_deltas();
+        ctx.run_ui(input(events, time), |ui| ids = draw_palette(ui))
+            .drop_without_applying_deltas();
         ids
     }
 
     fn input(events: Vec<Event>, time: f64) -> egui::RawInput {
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 540.0),
+            )),
             time: Some(time),
             events,
             ..Default::default()
@@ -2160,8 +2880,15 @@ mod tests {
             time += 0.05;
             let mut raw = input(key.map(press).into_iter().collect(), time);
             let focused = ctx.memory(|m| m.focused());
-            app.nav.capture(&mut raw, Capture::BackOnly, false, focused.is_none(), focused);
-            ctx.run_ui(raw, |ui| app.ui(ui, &mut frame)).drop_without_applying_deltas();
+            app.nav.capture(
+                &mut raw,
+                Capture::BackOnly,
+                false,
+                focused.is_none(),
+                focused,
+            );
+            ctx.run_ui(raw, |ui| app.ui(ui, &mut frame))
+                .drop_without_applying_deltas();
         };
         for _ in 0..4 {
             render(&mut app, None);
@@ -2191,10 +2918,18 @@ mod tests {
         let mut leaked = input(vec![press(Key::ArrowLeft)], 0.1);
         let mut open = Nav::default();
         open.capture(&mut leaked, Capture::BackOnly, false, false, Some(pal));
-        assert!(leaked.events.iter().any(|e| matches!(e, Event::Key { key: Key::ArrowLeft, pressed: true, .. })));
+        assert!(leaked.events.iter().any(|e| matches!(
+            e,
+            Event::Key {
+                key: Key::ArrowLeft,
+                pressed: true,
+                ..
+            }
+        )));
         assert!(open.page_step.is_some());
         let mut tab = egui::Id::NULL;
-        ctx.run_ui(leaked, |ui| tab = draw_palette(ui).0).drop_without_applying_deltas();
+        ctx.run_ui(leaked, |ui| tab = draw_palette(ui).0)
+            .drop_without_applying_deltas();
         assert_eq!(ctx.memory(|m| m.focused()), Some(tab));
 
         // The fix: Left and Right never reach egui, so focus stays on the grid. The last
@@ -2238,7 +2973,11 @@ mod tests {
         nav.capture(&mut raw, Capture::BackOnly, false, false, Some(pal));
         assert_eq!(nav.theme_nudge, 0);
         assert!(matches!(nav.page_step, Some((super::Btn::Up, _, _))));
-        assert!(raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::Tab, .. })));
+        assert!(
+            raw.events
+                .iter()
+                .any(|e| matches!(e, Event::Key { key: Key::Tab, .. }))
+        );
     }
 
     #[test]
@@ -2246,9 +2985,21 @@ mod tests {
         let mut nav = Nav::default();
         nav.theme_focus = Some(egui::Id::NULL.with("palette"));
         let mut raw = raw_press(Key::ArrowLeft);
-        nav.capture(&mut raw, Capture::BackOnly, false, false, Some(egui::Id::NULL.with("font-size")));
+        nav.capture(
+            &mut raw,
+            Capture::BackOnly,
+            false,
+            false,
+            Some(egui::Id::NULL.with("font-size")),
+        );
         assert_eq!(nav.theme_nudge, 0);
-        assert!(raw.events.iter().any(|e| matches!(e, Event::Key { key: Key::ArrowLeft, .. })));
+        assert!(raw.events.iter().any(|e| matches!(
+            e,
+            Event::Key {
+                key: Key::ArrowLeft,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -2258,7 +3009,10 @@ mod tests {
         // A double tap can land both presses in one frame, so the clock does not move.
         let (step, last) = exit_step(true, last, 10.0);
         assert_eq!((step, last), (ExitStep::Leave, f64::NEG_INFINITY));
-        assert_eq!(exit_step(true, 10.0, 10.0 + BACK_TWICE_S - 0.01).0, ExitStep::Leave);
+        assert_eq!(
+            exit_step(true, 10.0, 10.0 + BACK_TWICE_S - 0.01).0,
+            ExitStep::Leave
+        );
         assert_eq!(exit_step(true, 10.0, 10.0 + BACK_TWICE_S).0, ExitStep::Ask);
     }
 
@@ -2266,7 +3020,10 @@ mod tests {
     fn double_tap_leaves_from_any_screen() {
         let (step, last) = exit_step(false, f64::NEG_INFINITY, 10.0);
         assert_eq!((step, last), (ExitStep::Pass, 10.0));
-        assert_eq!(exit_step(false, last, 10.0 + DOUBLE_TAP_S - 0.01).0, ExitStep::Leave);
+        assert_eq!(
+            exit_step(false, last, 10.0 + DOUBLE_TAP_S - 0.01).0,
+            ExitStep::Leave
+        );
         // A slower second press still walks back a step.
         let (step, last) = exit_step(false, 10.0, 11.0);
         assert_eq!((step, last), (ExitStep::Pass, 11.0));
@@ -2275,9 +3032,15 @@ mod tests {
     #[test]
     fn digit_keys_become_digit_buttons() {
         let mut nav = Nav::default();
-        let mut raw = egui::RawInput { events: vec![press(Key::Num1), press(Key::Num0), press(Key::Num9)], ..Default::default() };
+        let mut raw = egui::RawInput {
+            events: vec![press(Key::Num1), press(Key::Num0), press(Key::Num9)],
+            ..Default::default()
+        };
         nav.capture(&mut raw, Capture::All, false, true, None);
-        assert_eq!(nav.pending, vec![Btn::Digit(1), Btn::Digit(0), Btn::Digit(9)]);
+        assert_eq!(
+            nav.pending,
+            vec![Btn::Digit(1), Btn::Digit(0), Btn::Digit(9)]
+        );
         assert!(raw.events.is_empty());
         // Typing in a text box: digits go to the text box.
         let mut nav = Nav::default();
@@ -2294,7 +3057,10 @@ mod tests {
         assert_eq!((e.value, e.digits), (10, 2));
         assert!(!e.due(10.5 + NUM_WAIT_S - 0.1));
         assert!(e.due(10.5 + NUM_WAIT_S));
-        let e = [2, 0, 2, 6].iter().fold(None, |e, d| Some(NumEntry::push(e, *d, 1.0))).unwrap();
+        let e = [2, 0, 2, 6]
+            .iter()
+            .fold(None, |e, d| Some(NumEntry::push(e, *d, 1.0)))
+            .unwrap();
         assert_eq!(e.value, 2026);
         assert!(e.due(1.0));
     }
@@ -2306,20 +3072,33 @@ mod tests {
         lib.channels = crate::m3u::parse(text, 1, 0).channels;
         lib.finish();
         let mut hidden = std::collections::HashSet::new();
-        assert_eq!(channel_by_number(&lib, &hidden, &[], 1).map(|i| lib.channels[i].name.as_str()), Some("One"));
-        assert_eq!(channel_by_number(&lib, &hidden, &[], 7).map(|i| lib.channels[i].name.as_str()), Some("Seven"));
+        assert_eq!(
+            channel_by_number(&lib, &hidden, &[], 1).map(|i| lib.channels[i].name.as_str()),
+            Some("One")
+        );
+        assert_eq!(
+            channel_by_number(&lib, &hidden, &[], 7).map(|i| lib.channels[i].name.as_str()),
+            Some("Seven")
+        );
         hidden.insert(lib.channels[1].key.clone());
-        assert_eq!(channel_by_number(&lib, &hidden, &[], 7).map(|i| lib.channels[i].name.as_str()), Some("Other seven"));
+        assert_eq!(
+            channel_by_number(&lib, &hidden, &[], 7).map(|i| lib.channels[i].name.as_str()),
+            Some("Other seven")
+        );
         assert_eq!(channel_by_number(&lib, &hidden, &[], 99), None);
     }
 
     #[test]
     fn a_burst_of_digits_cannot_overflow() {
         // Direct pushes far past the cap saturate instead of wrapping or panicking.
-        let e = (0..40).fold(None, |e, _| Some(NumEntry::push(e, 9, 1.0))).unwrap();
+        let e = (0..40)
+            .fold(None, |e, _| Some(NumEntry::push(e, 9, 1.0)))
+            .unwrap();
         assert_eq!(e.value, u32::MAX);
         assert_eq!(e.digits, 40);
-        let e = (0..300).fold(None, |e, _| Some(NumEntry::push(e, 9, 1.0))).unwrap();
+        let e = (0..300)
+            .fold(None, |e, _| Some(NumEntry::push(e, 9, 1.0)))
+            .unwrap();
         assert_eq!(e.digits, 255);
     }
 
@@ -2353,7 +3132,9 @@ mod tests {
         let mut app = App::build(&ctx, Some("unused.png".into()));
         let mut text = String::from("#EXTM3U\n");
         for (i, g) in ["A", "A", "B", "C", "C"].iter().enumerate() {
-            text.push_str(&format!("#EXTINF:-1 group-title=\"{g}\",Ch{i}\nhttp://a/{i}.ts\n"));
+            text.push_str(&format!(
+                "#EXTINF:-1 group-title=\"{g}\",Ch{i}\nhttp://a/{i}.ts\n"
+            ));
         }
         app.lib.channels = crate::m3u::parse(&text, 1, 0).channels;
         app.lib.finish();
@@ -2362,7 +3143,10 @@ mod tests {
     }
 
     fn group_names(app: &App) -> Vec<String> {
-        app.shown_groups().into_iter().map(|g| app.lib.groups[g].name.clone()).collect()
+        app.shown_groups()
+            .into_iter()
+            .map(|g| app.lib.groups[g].name.clone())
+            .collect()
     }
 
     #[test]
@@ -2427,11 +3211,19 @@ mod tests {
         app.cat = crate::app::Cat::Group(0);
         app.nav.zone = super::Zone::Groups;
         app.s.hidden_groups.push("B".into());
-        app.num_entry = Some(NumEntry { value: three, digits: 1, last: 0.0 });
+        app.num_entry = Some(NumEntry {
+            value: three,
+            digits: 1,
+            last: 0.0,
+        });
         app.num_commit(1.0);
         assert!(app.sel.is_none());
         app.cat = crate::app::Cat::Group(2);
-        app.num_entry = Some(NumEntry { value: one, digits: 1, last: 1.0 });
+        app.num_entry = Some(NumEntry {
+            value: one,
+            digits: 1,
+            last: 1.0,
+        });
         app.num_commit(2.0);
         assert_eq!(app.cat, crate::app::Cat::All);
         assert_eq!(app.sel, Some(0));
@@ -2460,6 +3252,10 @@ mod tests {
         app.pin = Some((PinAction::Play(0), String::new()));
         app.nav_step(&ctx);
         assert!(app.num_entry.is_none());
-        assert!(!app.toasts.iter().any(|t| t.text.starts_with("Go to channel ")));
+        assert!(
+            !app.toasts
+                .iter()
+                .any(|t| t.text.starts_with("Go to channel "))
+        );
     }
 }

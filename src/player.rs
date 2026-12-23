@@ -6,16 +6,26 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Settings → Player choices (index stored in `Settings::player`). 0 is the built-in player
 /// (src/video.rs); the rest hand the stream to another app on the TV.
-pub const PLAYERS: [&str; 5] = ["Built-in player (fastest)", "Just Player", "MX Player", "VLC", "Ask every time"];
+pub const PLAYERS: [&str; 5] = [
+    "Built-in player (fastest)",
+    "Just Player",
+    "MX Player",
+    "VLC",
+    "Ask every time",
+];
 
 /// Android package names, in the order "Automatic" tries them: Just Player (ExoPlayer, quickest to
 /// start HLS/TS), MX Player, VLC.
-pub const PACKAGES: [&[&str]; 3] = [&["com.brouken.player"], &["com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro"], &["org.videolan.vlc"]];
+pub const PACKAGES: [&[&str]; 3] = [
+    &["com.brouken.player"],
+    &["com.mxtech.videoplayer.ad", "com.mxtech.videoplayer.pro"],
+    &["org.videolan.vlc"],
+];
 
 /// Which player apps to try, in order, for a Settings → Player choice. Empty = let the TV ask.
 pub fn candidates(choice: usize) -> Vec<&'static str> {
@@ -43,7 +53,11 @@ pub fn mime_for(url: &str) -> &'static str {
         "application/dash+xml"
     } else if path.ends_with(".ism") || path.ends_with(".isml") || path.contains(".ism/manifest") {
         "application/vnd.ms-sstr+xml"
-    } else if path.ends_with(".ts") || path.ends_with(".m2ts") || path.ends_with(".mts") || path.contains("/live/") {
+    } else if path.ends_with(".ts")
+        || path.ends_with(".m2ts")
+        || path.ends_with(".mts")
+        || path.contains("/live/")
+    {
         "video/mp2t"
     } else if path.ends_with(".mp4") || path.ends_with(".m4v") || path.ends_with(".mov") {
         "video/mp4"
@@ -66,7 +80,14 @@ pub fn mime_for(url: &str) -> &'static str {
 
 /// Open the stream in the TV's player app. Returns the name of the app used.
 pub fn play(url: &str, title: &str, ua: Option<&str>, choice: usize) -> Result<String, String> {
-    crate::platform::open_video(url, title, ua, mime_for(url), &candidates(choice), matches!(choice, 0 | 4))
+    crate::platform::open_video(
+        url,
+        title,
+        ua,
+        mime_for(url),
+        &candidates(choice),
+        matches!(choice, 0 | 4),
+    )
 }
 
 pub struct RecHandle {
@@ -75,7 +96,6 @@ pub struct RecHandle {
     pub done: Arc<AtomicBool>,
     pub error: Arc<std::sync::Mutex<Option<String>>>,
 }
-
 
 /// Most bytes a single recording may write, including a file resumed after the app restarts.
 /// About 2 to 4 hours of a typical IPTV stream (4-8 Mbps), or about an hour of a high-bitrate
@@ -90,7 +110,10 @@ pub(crate) fn record_cap_message(cap: u64) -> String {
 
 fn hls_read_err(e: std::io::Error) -> String {
     if e.to_string().contains("larger than the limit") {
-        format!("The stream playlist is larger than {} MB", crate::loader::HLS_MAX >> 20)
+        format!(
+            "The stream playlist is larger than {} MB",
+            crate::loader::HLS_MAX >> 20
+        )
     } else {
         e.to_string()
     }
@@ -98,7 +121,12 @@ fn hls_read_err(e: std::io::Error) -> String {
 
 /// Write `data` until `cap` (counting bytes already in the file). Errors when the cap is hit;
 /// any bytes up to the cap are kept, so the partial file can be played.
-fn write_capped(f: &mut impl Write, data: &[u8], bytes: &AtomicU64, cap: u64) -> Result<(), String> {
+fn write_capped(
+    f: &mut impl Write,
+    data: &[u8],
+    bytes: &AtomicU64,
+    cap: u64,
+) -> Result<(), String> {
     let used = bytes.load(Ordering::Relaxed);
     if used >= cap {
         return Err(record_cap_message(cap));
@@ -132,10 +160,26 @@ pub fn record(url: String, file: String, stop_at: i64, ua: String) -> RecHandle 
     record_with_cap(h, url, file, stop_at, ua, RECORD_MAX)
 }
 
-fn record_with_cap(h: RecHandle, url: String, file: String, stop_at: i64, ua: String, cap: u64) -> RecHandle {
-    let (stop, bytes, done, err) = (h.stop.clone(), h.bytes.clone(), h.done.clone(), h.error.clone());
+fn record_with_cap(
+    h: RecHandle,
+    url: String,
+    file: String,
+    stop_at: i64,
+    ua: String,
+    cap: u64,
+) -> RecHandle {
+    let (stop, bytes, done, err) = (
+        h.stop.clone(),
+        h.bytes.clone(),
+        h.done.clone(),
+        h.error.clone(),
+    );
     std::thread::spawn(move || {
-        let ua = if ua.is_empty() { "LumenTV/1.0".to_string() } else { ua };
+        let ua = if ua.is_empty() {
+            "LumenTV/1.0".to_string()
+        } else {
+            ua
+        };
         let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
         // Live streams drop now and then. Reconnect and keep appending to the same file until the
         // programme ends or the recording is stopped, instead of ending at the first hiccup.
@@ -190,21 +234,45 @@ enum Ended {
 }
 
 /// One connection's worth of recording, appended to `file`.
-fn record_once(url: &str, file: &str, stop_at: i64, ua: &str, stop: &AtomicBool, bytes: &AtomicU64, cap: u64) -> Result<Ended, String> {
+fn record_once(
+    url: &str,
+    file: &str,
+    stop_at: i64,
+    ua: &str,
+    stop: &AtomicBool,
+    bytes: &AtomicU64,
+    cap: u64,
+) -> Result<Ended, String> {
     let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
     if let Some(p) = Path::new(file).parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    let resp = crate::loader::http().get(url).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
+    let resp = crate::loader::http()
+        .get(url)
+        .header("User-Agent", ua)
+        .call()
+        .map_err(|e| e.to_string())?;
     let base = {
         use ureq::ResponseExt;
         resp.get_uri().to_string()
     };
-    let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let ctype = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let mut body = resp.into_body().into_reader();
     // Append, so a recording resumed after a drop or an app restart keeps what it already has.
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file).map_err(|e| e.to_string())?;
-    bytes.store(f.metadata().map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .map_err(|e| e.to_string())?;
+    bytes.store(
+        f.metadata().map(|m| m.len()).unwrap_or(0),
+        Ordering::Relaxed,
+    );
     if bytes.load(Ordering::Relaxed) >= cap {
         finalise(f)?;
         return Ok(Ended::Capped);
@@ -281,22 +349,45 @@ fn join(base: &str, rel: &str) -> String {
 }
 
 fn fetch_text(url: &str, ua: &str) -> Result<(String, String), String> {
-    let resp = crate::loader::http().get(url).header("User-Agent", ua).call().map_err(|e| e.to_string())?;
-    let base = { use ureq::ResponseExt; resp.get_uri().to_string() };
-    let text = resp.into_body().read_to_string().map_err(|e| e.to_string())?;
+    let resp = crate::loader::http()
+        .get(url)
+        .header("User-Agent", ua)
+        .call()
+        .map_err(|e| e.to_string())?;
+    let base = {
+        use ureq::ResponseExt;
+        resp.get_uri().to_string()
+    };
+    let text = resp
+        .into_body()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
     Ok((text, base))
 }
 
 /// Record an HLS stream: pick the best quality, then keep fetching the playlist and appending
 /// each new piece until `stop_at`, the stop button, or the end of the stream.
-fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at: i64, ua: &str, stop: &AtomicBool, bytes: &AtomicU64, cap: u64) -> Result<Ended, String> {
+fn record_hls(
+    mut text: String,
+    mut base: String,
+    f: &mut std::fs::File,
+    stop_at: i64,
+    ua: &str,
+    stop: &AtomicBool,
+    bytes: &AtomicU64,
+    cap: u64,
+) -> Result<Ended, String> {
     let stopped = || stop.load(Ordering::Relaxed) || chrono::Utc::now().timestamp() >= stop_at;
     if text.contains("#EXT-X-STREAM-INF") {
         let mut best: Option<(u64, String)> = None;
         let mut bw = 0u64;
         for l in text.lines().map(str::trim) {
             if let Some(a) = l.strip_prefix("#EXT-X-STREAM-INF:") {
-                bw = a.split(',').find_map(|kv| kv.trim().strip_prefix("BANDWIDTH=")).and_then(|v| v.parse().ok()).unwrap_or(0);
+                bw = a
+                    .split(',')
+                    .find_map(|kv| kv.trim().strip_prefix("BANDWIDTH="))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
             } else if !l.is_empty() && !l.starts_with('#') {
                 if best.as_ref().is_none_or(|b| bw > b.0) {
                     best = Some((bw, l.to_string()));
@@ -312,7 +403,11 @@ fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at
     let mut prev: std::collections::HashSet<String> = Default::default();
     let mut wrote_map = false;
     loop {
-        let target = text.lines().find_map(|l| l.strip_prefix("#EXT-X-TARGETDURATION:")).and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(6.0);
+        let target = text
+            .lines()
+            .find_map(|l| l.strip_prefix("#EXT-X-TARGETDURATION:"))
+            .and_then(|v| v.trim().parse::<f64>().ok())
+            .unwrap_or(6.0);
         let (map, segs) = pieces(&text, &base);
         if !wrote_map {
             // fMP4 streams start with an init piece.
@@ -339,7 +434,8 @@ fn record_hls(mut text: String, mut base: String, f: &mut std::fs::File, stop_at
         }
         prev = segs.iter().map(Piece::key).collect();
         // Wait about half a piece before asking for the playlist again.
-        let until = std::time::Instant::now() + std::time::Duration::from_secs_f64((target / 2.0).clamp(1.0, 10.0));
+        let until = std::time::Instant::now()
+            + std::time::Duration::from_secs_f64((target / 2.0).clamp(1.0, 10.0));
         while std::time::Instant::now() < until {
             if stopped() {
                 return Ok(Ended::Finished);
@@ -369,7 +465,11 @@ impl Piece {
 }
 
 /// "len[@offset]"; without an offset the range follows the previous one in the same file.
-fn byterange(v: &str, last_end: &std::collections::HashMap<String, u64>, url: &str) -> Option<(u64, u64)> {
+fn byterange(
+    v: &str,
+    last_end: &std::collections::HashMap<String, u64>,
+    url: &str,
+) -> Option<(u64, u64)> {
     let v = v.trim().trim_matches('"');
     let (n, o) = match v.split_once('@') {
         Some((n, o)) => (n.trim().parse().ok()?, o.trim().parse().ok()?),
@@ -386,7 +486,12 @@ fn pieces(text: &str, base: &str) -> (Option<Piece>, Vec<Piece>) {
     let mut last_end: std::collections::HashMap<String, u64> = Default::default();
     for l in text.lines().map(str::trim) {
         if let Some(a) = l.strip_prefix("#EXT-X-MAP:") {
-            let attr = |k: &str| a.split(&format!("{k}=\"")).nth(1).and_then(|s| s.split('"').next()).map(str::to_string);
+            let attr = |k: &str| {
+                a.split(&format!("{k}=\""))
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .map(str::to_string)
+            };
             if let Some(u) = attr("URI") {
                 let url = join(base, &u);
                 let range = attr("BYTERANGE").and_then(|r| byterange(&r, &last_end, &url));
@@ -416,7 +521,14 @@ enum PieceEnd {
 }
 
 /// Append one piece to the file.
-fn fetch_piece(p: &Piece, f: &mut std::fs::File, ua: &str, stopped: &dyn Fn() -> bool, bytes: &AtomicU64, cap: u64) -> Result<PieceEnd, String> {
+fn fetch_piece(
+    p: &Piece,
+    f: &mut std::fs::File,
+    ua: &str,
+    stopped: &dyn Fn() -> bool,
+    bytes: &AtomicU64,
+    cap: u64,
+) -> Result<PieceEnd, String> {
     if stopped() {
         return Ok(PieceEnd::Stopped);
     }
@@ -463,19 +575,31 @@ mod tests {
     #[test]
     fn stream_types() {
         assert_eq!(mime_for("http://x/live/u/p/1.ts"), "video/mp2t");
-        assert_eq!(mime_for("https://x/a/index.m3u8?token=1"), "application/x-mpegURL");
+        assert_eq!(
+            mime_for("https://x/a/index.m3u8?token=1"),
+            "application/x-mpegURL"
+        );
         assert_eq!(mime_for("http://x/movie/u/p/9.mkv"), "video/x-matroska");
         assert_eq!(mime_for("http://x/stream"), "video/*");
         assert_eq!(mime_for("http://x/live/u/p/12"), "video/mp2t");
-        assert_eq!(mime_for("https://x/manifest.mpd?t=1"), "application/dash+xml");
+        assert_eq!(
+            mime_for("https://x/manifest.mpd?t=1"),
+            "application/dash+xml"
+        );
         assert_eq!(mime_for("rtsp://cam/stream"), "application/x-rtsp");
         assert_eq!(mime_for("udp://@239.1.1.1:1234"), "video/mp2t");
         assert_eq!(mime_for("http://x/film.webm"), "video/webm");
         assert_eq!(candidates(3), vec!["org.videolan.vlc"]);
         assert!(candidates(4).is_empty());
         assert_eq!(candidates(0).len(), 4);
-        assert_eq!(join("http://h:8/a/b/index.m3u8?t=1", "seg1.ts"), "http://h:8/a/b/seg1.ts");
-        assert_eq!(join("http://h:8/a/b/index.m3u8", "/x/seg1.ts"), "http://h:8/x/seg1.ts");
+        assert_eq!(
+            join("http://h:8/a/b/index.m3u8?t=1", "seg1.ts"),
+            "http://h:8/a/b/seg1.ts"
+        );
+        assert_eq!(
+            join("http://h:8/a/b/index.m3u8", "/x/seg1.ts"),
+            "http://h:8/x/seg1.ts"
+        );
         assert_eq!(join("https://h/a/i.m3u8", "//cdn/s.ts"), "https://cdn/s.ts");
         let pl = "#EXTM3U\n#EXT-X-MAP:URI=\"main.mp4\",BYTERANGE=\"721@0\"\n#EXTINF:6,\n#EXT-X-BYTERANGE:100@721\nmain.mp4\n#EXTINF:6,\n#EXT-X-BYTERANGE:50\nmain.mp4\n";
         let (m, p) = pieces(pl, "http://h/v/prog.m3u8");
@@ -484,7 +608,6 @@ mod tests {
         assert_eq!(p[1].range, Some((50, 821)));
         assert_eq!(p[1].url, "http://h/v/main.mp4");
     }
-
 
     #[test]
     fn a_huge_hls_playlist_errors_instead_of_being_cut_short() {
@@ -500,7 +623,10 @@ mod tests {
         let err = r.read_to_end(&mut text).unwrap_err();
         assert!(err.to_string().contains("larger than the limit"), "{err}");
         assert_eq!(text.len() as u64, cap);
-        assert_eq!(hls_read_err(err), "The stream playlist is larger than 10 MB");
+        assert_eq!(
+            hls_read_err(err),
+            "The stream playlist is larger than 10 MB"
+        );
     }
 
     #[test]
@@ -519,13 +645,19 @@ mod tests {
         drop(f);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), cap);
         // A file already at the cap (a resume) does not grow.
-        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         let bytes = AtomicU64::new(cap);
         assert!(write_capped(&mut f, &[3; 10], &bytes, cap).is_err());
         drop(f);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), cap);
         let _ = std::fs::remove_file(&path);
-        assert_eq!(record_cap_message(RECORD_MAX), "Stopped at 8 GB; the file can be played");
+        assert_eq!(
+            record_cap_message(RECORD_MAX),
+            "Stopped at 8 GB; the file can be played"
+        );
         assert!(record_cap_message(RECORD_MAX).chars().count() <= 40);
     }
 
@@ -541,7 +673,9 @@ mod tests {
                 let (mut c, _) = listener.accept().unwrap();
                 let mut req = [0u8; 1024];
                 let _ = c.read(&mut req);
-                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n");
+                let _ = c.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                );
                 let _ = c.write_all(chunk);
             }
         });
@@ -549,21 +683,36 @@ mod tests {
         let file = dir.join("rec.ts");
         let _ = std::fs::remove_file(&file);
         let stop_at = chrono::Utc::now().timestamp() + 30;
-        let h = super::record(format!("http://127.0.0.1:{port}/live/1.ts"), file.to_string_lossy().into_owned(), stop_at, String::new());
+        let h = super::record(
+            format!("http://127.0.0.1:{port}/live/1.ts"),
+            file.to_string_lossy().into_owned(),
+            stop_at,
+            String::new(),
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while h.bytes.load(std::sync::atomic::Ordering::Relaxed) < 12 && std::time::Instant::now() < deadline {
+        while h.bytes.load(std::sync::atomic::Ordering::Relaxed) < 12
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         h.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        while !h.done.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < deadline {
+        while !h.done.load(std::sync::atomic::Ordering::Relaxed)
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(std::fs::read(&file).unwrap(), b"FIRST-SECOND");
-        assert!(h.done.load(std::sync::atomic::Ordering::Relaxed), "a stopped recording finishes");
+        assert!(
+            h.done.load(std::sync::atomic::Ordering::Relaxed),
+            "a stopped recording finishes"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
     /// Counts connections and answers each with `body`, then hangs up.
-    fn counting_server(content_type: &'static str, body: Vec<u8>) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    fn counting_server(
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -575,7 +724,10 @@ mod tests {
                 h.fetch_add(1, Ordering::Relaxed);
                 let mut req = [0u8; 1024];
                 let _ = c.read(&mut req);
-                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n");
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
+                );
                 let _ = c.write_all(&body);
             }
         });
@@ -593,7 +745,14 @@ mod tests {
     /// True if this process still has `path` open.
     fn still_open(path: &std::path::Path) -> bool {
         let want = std::fs::canonicalize(path).unwrap();
-        std::fs::read_dir("/proc/self/fd").unwrap().filter_map(|e| e.ok()).any(|e| std::fs::read_link(e.path()).map(|p| p == want).unwrap_or(false))
+        std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                std::fs::read_link(e.path())
+                    .map(|p| p == want)
+                    .unwrap_or(false)
+            })
     }
 
     #[test]
@@ -610,16 +769,34 @@ mod tests {
             done: Arc::new(AtomicBool::new(false)),
             error: Arc::new(std::sync::Mutex::new(None)),
         };
-        let h = record_with_cap(h, format!("http://127.0.0.1:{port}/live/1.ts"), file.to_string_lossy().into_owned(), stop_at, String::new(), cap);
+        let h = record_with_cap(
+            h,
+            format!("http://127.0.0.1:{port}/live/1.ts"),
+            file.to_string_lossy().into_owned(),
+            stop_at,
+            String::new(),
+            cap,
+        );
         wait_done(&h);
         // Longer than the reconnect wait, so a retry would have connected again.
         std::thread::sleep(RECONNECT_WAIT + std::time::Duration::from_secs(1));
-        assert_eq!(hits.load(Ordering::Relaxed), 1, "the cap is not retried as a dropped connection");
-        assert_eq!(std::fs::metadata(&file).unwrap().len(), cap, "bytes up to the cap are kept");
+        assert_eq!(
+            hits.load(Ordering::Relaxed),
+            1,
+            "the cap is not retried as a dropped connection"
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len(),
+            cap,
+            "bytes up to the cap are kept"
+        );
         assert_eq!(h.bytes.load(Ordering::Relaxed), cap);
         let msg = h.error.lock().unwrap().clone();
         assert_eq!(msg, Some(record_cap_message(cap)));
-        assert!(matches!(crate::app::recording_finish(cap, msg), crate::store::RecState::Failed(_)));
+        assert!(matches!(
+            crate::app::recording_finish(cap, msg),
+            crate::store::RecState::Failed(_)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -637,15 +814,28 @@ mod tests {
             done: Arc::new(AtomicBool::new(false)),
             error: Arc::new(std::sync::Mutex::new(None)),
         };
-        let h = record_with_cap(h, format!("http://127.0.0.1:{port}/live/1.ts"), file.to_string_lossy().into_owned(), stop_at, String::new(), cap);
+        let h = record_with_cap(
+            h,
+            format!("http://127.0.0.1:{port}/live/1.ts"),
+            file.to_string_lossy().into_owned(),
+            stop_at,
+            String::new(),
+            cap,
+        );
         wait_done(&h);
-        assert!(!still_open(&file), "the file is closed once the recording is done");
+        assert!(
+            !still_open(&file),
+            "the file is closed once the recording is done"
+        );
         let data = std::fs::read(&file).unwrap();
         assert_eq!(data.len() as u64, cap);
         assert!(data.iter().all(|&b| b == 9), "what was written is intact");
         let msg = h.error.lock().unwrap().clone().unwrap();
         let state = crate::app::recording_finish(data.len() as u64, Some(msg));
-        assert!(crate::app::App::can_play_recording(&state, data.len() as u64), "the partial file can still be played");
+        assert!(
+            crate::app::App::can_play_recording(&state, data.len() as u64),
+            "the partial file can still be played"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
@@ -662,13 +852,20 @@ mod tests {
                 let n = c.read(&mut req).unwrap_or(0);
                 let req = String::from_utf8_lossy(&req[..n]).into_owned();
                 if req.starts_with("GET /live/seg") {
-                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n");
+                    let _ = c.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n",
+                    );
                     let _ = c.write_all(&vec![5u8; 30_000]);
                 } else {
                     let k = pl.fetch_add(1, Ordering::Relaxed);
                     // A live playlist with no ENDLIST, with one new piece each time it is asked for.
-                    let body = format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{k}\n#EXTINF:2,\nseg{k}.ts\n");
-                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nConnection: close\r\n\r\n{body}");
+                    let body = format!(
+                        "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{k}\n#EXTINF:2,\nseg{k}.ts\n"
+                    );
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nConnection: close\r\n\r\n{body}"
+                    );
                 }
             }
         });
@@ -683,14 +880,31 @@ mod tests {
             done: Arc::new(AtomicBool::new(false)),
             error: Arc::new(std::sync::Mutex::new(None)),
         };
-        let h = record_with_cap(h, format!("http://127.0.0.1:{port}/live/index.m3u8"), file.to_string_lossy().into_owned(), stop_at, String::new(), cap);
+        let h = record_with_cap(
+            h,
+            format!("http://127.0.0.1:{port}/live/index.m3u8"),
+            file.to_string_lossy().into_owned(),
+            stop_at,
+            String::new(),
+            cap,
+        );
         wait_done(&h);
         let asked = playlists.load(Ordering::Relaxed);
         std::thread::sleep(RECONNECT_WAIT + std::time::Duration::from_secs(1));
-        assert_eq!(playlists.load(Ordering::Relaxed), asked, "the cap is not retried");
+        assert_eq!(
+            playlists.load(Ordering::Relaxed),
+            asked,
+            "the cap is not retried"
+        );
         assert_eq!(std::fs::metadata(&file).unwrap().len(), cap);
-        assert!(!still_open(&file), "the file is closed once the recording is done");
-        assert_eq!(h.error.lock().unwrap().clone(), Some(record_cap_message(cap)));
+        assert!(
+            !still_open(&file),
+            "the file is closed once the recording is done"
+        );
+        assert_eq!(
+            h.error.lock().unwrap().clone(),
+            Some(record_cap_message(cap))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

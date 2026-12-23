@@ -86,7 +86,12 @@ fn playlist_creds(pl: &PlaylistSource, sample_url: &str) -> Option<Creds> {
             if base.is_empty() || pl.username.is_empty() {
                 None
             } else {
-                Some(Creds { base, user: pl.username.clone(), pass: pl.password.clone(), fallback: None })
+                Some(Creds {
+                    base,
+                    user: pl.username.clone(),
+                    pass: pl.password.clone(),
+                    fallback: None,
+                })
             }
         }
         // A short link to the playlist: the server it redirected to has the API.
@@ -115,36 +120,56 @@ pub fn load_vod(creds: &Creds, ua: &str, id: &str) -> Option<VodDetail> {
 }
 
 pub fn load_vod_ratings(creds: &Creds, ua: &str) -> HashMap<String, String> {
-    get_api(creds, ua, "get_vod_streams", &[], false).map(|v| vod_ratings_from(&v)).unwrap_or_default()
+    get_api(creds, ua, "get_vod_streams", &[], false)
+        .map(|v| vod_ratings_from(&v))
+        .unwrap_or_default()
 }
 
 pub fn load_series_catalog(creds: &Creds, ua: &str) -> Vec<SeriesHit> {
-    get_api(creds, ua, "get_series", &[], false).map(|v| hits_from(&v)).unwrap_or_default()
+    get_api(creds, ua, "get_series", &[], false)
+        .map(|v| hits_from(&v))
+        .unwrap_or_default()
 }
 
 fn vod_ratings_from(v: &Value) -> HashMap<String, String> {
-    rows_of(v).into_iter().filter_map(|row| {
-        let id = text(row.get("stream_id"))?;
-        let rating = rating_from(row.as_object()?)?;
-        Some((id, rating))
-    }).collect()
+    rows_of(v)
+        .into_iter()
+        .filter_map(|row| {
+            let id = text(row.get("stream_id"))?;
+            let rating = rating_from(row.as_object()?)?;
+            Some((id, rating))
+        })
+        .collect()
 }
 
 fn vod_detail_from(v: &Value) -> Option<VodDetail> {
     let info = v.get("info")?.as_object()?;
-    let display = |key| text(info.get(key)).map(|s| {
-        // Free-form metadata can contain stream links. Keep them out of the detail panel.
-        s.split_whitespace().filter(|word| !word.contains("://")).collect::<Vec<_>>().join(" ")
-    }).filter(|s| !s.is_empty());
-    let year = ["releasedate", "release_date", "year"].into_iter().find_map(|k| {
-        let date = text(info.get(k))?;
-        let year = date.get(..4)?;
-        (year.bytes().all(|b| b.is_ascii_digit()) && year != "0000").then(|| year.to_string())
-    });
+    let display = |key| {
+        text(info.get(key))
+            .map(|s| {
+                // Free-form metadata can contain stream links. Keep them out of the detail panel.
+                s.split_whitespace()
+                    .filter(|word| !word.contains("://"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|s| !s.is_empty())
+    };
+    let year = ["releasedate", "release_date", "year"]
+        .into_iter()
+        .find_map(|k| {
+            let date = text(info.get(k))?;
+            let year = date.get(..4)?;
+            (year.bytes().all(|b| b.is_ascii_digit()) && year != "0000").then(|| year.to_string())
+        });
     Some(VodDetail {
         rating: rating_from(info).unwrap_or_default(),
-        plot: display("plot").or_else(|| display("description")).unwrap_or_default(),
-        cast: display("cast").or_else(|| display("actors")).unwrap_or_default(),
+        plot: display("plot")
+            .or_else(|| display("description"))
+            .unwrap_or_default(),
+        cast: display("cast")
+            .or_else(|| display("actors"))
+            .unwrap_or_default(),
         director: display("director").unwrap_or_default(),
         genre: display("genre").unwrap_or_default(),
         year: year.unwrap_or_default(),
@@ -164,7 +189,13 @@ fn rating_from(info: &serde_json::Map<String, Value>) -> Option<String> {
     Some(n.to_string())
 }
 
-pub fn load_series(creds: &Creds, ua: &str, show: &str, group: &str, catalog: Option<Vec<SeriesHit>>) -> LoadOut {
+pub fn load_series(
+    creds: &Creds,
+    ua: &str,
+    show: &str,
+    group: &str,
+    catalog: Option<Vec<SeriesHit>>,
+) -> LoadOut {
     if let Some(catalog) = catalog {
         return finish(creds, ua, show, catalog, true);
     }
@@ -178,18 +209,38 @@ pub fn load_series(creds: &Creds, ua: &str, show: &str, group: &str, catalog: Op
     }
     match fetch_catalog(creds, ua, None) {
         Ok(hits) => finish(creds, ua, show, hits, true),
-        Err(e) => LoadOut { catalog: None, detail: None, missing: false, error: Some(e) },
+        Err(e) => LoadOut {
+            catalog: None,
+            detail: None,
+            missing: false,
+            error: Some(e),
+        },
     }
 }
 
 fn finish(creds: &Creds, ua: &str, show: &str, catalog: Vec<SeriesHit>, full: bool) -> LoadOut {
     let keep = full.then(|| catalog.clone());
     let Some(hit) = find_hit(&catalog, show).cloned() else {
-        return LoadOut { catalog: keep, detail: None, missing: true, error: None };
+        return LoadOut {
+            catalog: keep,
+            detail: None,
+            missing: true,
+            error: None,
+        };
     };
     match fetch_detail(creds, ua, &hit.id) {
-        Ok(d) => LoadOut { catalog: keep, detail: Some(d), missing: false, error: None },
-        Err(e) => LoadOut { catalog: keep, detail: None, missing: false, error: Some(e) },
+        Ok(d) => LoadOut {
+            catalog: keep,
+            detail: Some(d),
+            missing: false,
+            error: None,
+        },
+        Err(e) => LoadOut {
+            catalog: keep,
+            detail: None,
+            missing: false,
+            error: Some(e),
+        },
     }
 }
 
@@ -198,7 +249,10 @@ pub fn find_hit<'a>(hits: &'a [SeriesHit], show: &str) -> Option<&'a SeriesHit> 
     let b = base_name(show);
     hits.iter()
         .find(|h| h.norm == n || same_show(&h.norm, &n))
-        .or_else(|| hits.iter().find(|h| !b.is_empty() && (h.base == b || same_show(&h.base, &b))))
+        .or_else(|| {
+            hits.iter()
+                .find(|h| !b.is_empty() && (h.base == b || same_show(&h.base, &b)))
+        })
 }
 
 /// "North" and "North 2019" are the same show. A short shared prefix is not.
@@ -207,7 +261,10 @@ fn same_show(a: &str, b: &str) -> bool {
         return true;
     }
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    short.len() >= 4 && long.starts_with(short) && long[short.len()..].chars().all(|c| c.is_ascii_digit()) && (long.len() - short.len()) == 4
+    short.len() >= 4
+        && long.starts_with(short)
+        && long[short.len()..].chars().all(|c| c.is_ascii_digit())
+        && (long.len() - short.len()) == 4
 }
 
 fn category_id(creds: &Creds, ua: &str, group: &str) -> Option<String> {
@@ -219,8 +276,12 @@ fn category_id(creds: &Creds, ua: &str, group: &str) -> Option<String> {
     let mut exact = None;
     let mut loose = None;
     for row in rows_of(&v) {
-        let Some(name) = text(row.get("category_name")).or_else(|| text(row.get("name"))) else { continue };
-        let Some(id) = text(row.get("category_id")).or_else(|| text(row.get("id"))) else { continue };
+        let Some(name) = text(row.get("category_name")).or_else(|| text(row.get("name"))) else {
+            continue;
+        };
+        let Some(id) = text(row.get("category_id")).or_else(|| text(row.get("id"))) else {
+            continue;
+        };
         let n = model::norm(&name);
         if n == g {
             exact = Some(id);
@@ -233,47 +294,81 @@ fn category_id(creds: &Creds, ua: &str, group: &str) -> Option<String> {
     exact.or(loose)
 }
 
-fn fetch_catalog(creds: &Creds, ua: &str, category: Option<&str>) -> Result<Vec<SeriesHit>, String> {
+fn fetch_catalog(
+    creds: &Creds,
+    ua: &str,
+    category: Option<&str>,
+) -> Result<Vec<SeriesHit>, String> {
     let extra: Vec<(&str, &str)> = match category {
         Some(id) => vec![("category_id", id)],
         None => vec![],
     };
     let v = get_api(creds, ua, "get_series", &extra, true)?;
     let hits = hits_from(&v);
-    if hits.is_empty() { Err("The provider returned no series.".into()) } else { Ok(hits) }
+    if hits.is_empty() {
+        Err("The provider returned no series.".into())
+    } else {
+        Ok(hits)
+    }
 }
 
 fn fetch_detail(creds: &Creds, ua: &str, series_id: &str) -> Result<SeriesDetail, String> {
-    let v = get_api(creds, ua, "get_series_info", &[("series_id", series_id)], true)?;
+    let v = get_api(
+        creds,
+        ua,
+        "get_series_info",
+        &[("series_id", series_id)],
+        true,
+    )?;
     detail_from(&v)
 }
 
 pub fn detail_from(v: &Value) -> Result<SeriesDetail, String> {
     let info = v.get("info").and_then(|i| i.as_object());
-    let plot = info.and_then(|i| text(i.get("plot")).or_else(|| text(i.get("description")))).unwrap_or_default();
-    let cover = info.and_then(|i| text(i.get("cover")).or_else(|| text(i.get("cover_big")))).filter(|s| s.starts_with("http"));
+    let plot = info
+        .and_then(|i| text(i.get("plot")).or_else(|| text(i.get("description"))))
+        .unwrap_or_default();
+    let cover = info
+        .and_then(|i| text(i.get("cover")).or_else(|| text(i.get("cover_big"))))
+        .filter(|s| s.starts_with("http"));
     let rating = info.and_then(|i| text(i.get("rating"))).unwrap_or_default();
     let mut episodes = Vec::new();
     if let Some(eps) = v.get("episodes") {
-        let parsed = eps.as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let parsed = eps
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
         collect_episodes(parsed.as_ref().unwrap_or(eps), 0, &mut episodes);
     }
     if plot.is_empty() && episodes.is_empty() {
         return Err("The provider returned no episode details.".into());
     }
-    Ok(SeriesDetail { plot, cover, rating, episodes })
+    Ok(SeriesDetail {
+        plot,
+        cover,
+        rating,
+        episodes,
+    })
 }
 
 fn episode_like(v: &Value) -> bool {
-    v.get("id").is_some() || v.get("stream_id").is_some() || v.get("episode_num").is_some() || v.get("title").is_some()
+    v.get("id").is_some()
+        || v.get("stream_id").is_some()
+        || v.get("episode_num").is_some()
+        || v.get("title").is_some()
 }
 
 fn collect_episodes(v: &Value, season_hint: u32, out: &mut Vec<EpisodeInfo>) {
     match v {
         Value::Array(rows) => {
             for row in rows {
-                if row.get("episodes").is_some() && row.get("id").is_none() && row.get("stream_id").is_none() && row.get("episode_num").is_none() {
-                    let season = num_at(row, "season").or_else(|| num_at(row, "season_number")).unwrap_or(season_hint);
+                if row.get("episodes").is_some()
+                    && row.get("id").is_none()
+                    && row.get("stream_id").is_none()
+                    && row.get("episode_num").is_none()
+                {
+                    let season = num_at(row, "season")
+                        .or_else(|| num_at(row, "season_number"))
+                        .unwrap_or(season_hint);
                     if let Some(inner) = row.get("episodes") {
                         collect_episodes(inner, season, out);
                     }
@@ -283,14 +378,22 @@ fn collect_episodes(v: &Value, season_hint: u32, out: &mut Vec<EpisodeInfo>) {
             }
         }
         Value::Object(map) => {
-            if map.contains_key("id") || map.contains_key("stream_id") || map.contains_key("episode_num") || map.contains_key("title") {
+            if map.contains_key("id")
+                || map.contains_key("stream_id")
+                || map.contains_key("episode_num")
+                || map.contains_key("title")
+            {
                 if let Some(ep) = episode_from(v, season_hint) {
                     out.push(ep);
                 }
                 return;
             }
             for (key, val) in map {
-                let season = if episode_like(val) { season_hint } else { key.parse().ok().unwrap_or(season_hint) };
+                let season = if episode_like(val) {
+                    season_hint
+                } else {
+                    key.parse().ok().unwrap_or(season_hint)
+                };
                 collect_episodes(val, season, out);
             }
         }
@@ -330,14 +433,22 @@ fn hit_from(map: &serde_json::Map<String, Value>) -> Option<SeriesHit> {
     }
     let name = text(map.get("name")).or_else(|| text(map.get("title")))?;
     let id = text(map.get("series_id")).or_else(|| text(map.get("id")))?;
-    Some(SeriesHit { id, norm: model::norm(&name), base: base_name(&name), rating: rating_from(map).unwrap_or_default() })
+    Some(SeriesHit {
+        id,
+        norm: model::norm(&name),
+        base: base_name(&name),
+        rating: rating_from(map).unwrap_or_default(),
+    })
 }
 
 fn rows_of(v: &Value) -> Vec<&Value> {
     if let Some(a) = v.as_array() {
         a.iter().collect()
     } else if let Some(o) = v.as_object() {
-        o.get("data").and_then(|d| d.as_array()).map(|a| a.iter().collect()).unwrap_or_else(|| o.values().collect())
+        o.get("data")
+            .and_then(|d| d.as_array())
+            .map(|a| a.iter().collect())
+            .unwrap_or_else(|| o.values().collect())
     } else {
         Vec::new()
     }
@@ -348,10 +459,19 @@ pub fn episode_from(row: &Value, season_key: u32) -> Option<EpisodeInfo> {
     let id = text(row.get("id"))
         .or_else(|| text(row.get("stream_id")))
         .or_else(|| text(row.get("episode_id")))
-        .or_else(|| text(row.get("direct_source")).as_deref().and_then(stream_id))
+        .or_else(|| {
+            text(row.get("direct_source"))
+                .as_deref()
+                .and_then(stream_id)
+        })
         .unwrap_or_default();
-    let season = num_at(row, "season").or_else(|| info.and_then(|i| num_in(i, "season"))).filter(|s| *s > 0).unwrap_or(season_key);
-    let mut episode = num_at(row, "episode_num").or_else(|| info.and_then(|i| num_in(i, "episode_num"))).unwrap_or(0);
+    let season = num_at(row, "season")
+        .or_else(|| info.and_then(|i| num_in(i, "season")))
+        .filter(|s| *s > 0)
+        .unwrap_or(season_key);
+    let mut episode = num_at(row, "episode_num")
+        .or_else(|| info.and_then(|i| num_in(i, "episode_num")))
+        .unwrap_or(0);
     let raw_title = text(row.get("title"))
         .or_else(|| text(row.get("name")))
         .or_else(|| info.and_then(|i| text(i.get("title")).or_else(|| text(i.get("name")))))
@@ -363,14 +483,27 @@ pub fn episode_from(row: &Value, season_key: u32) -> Option<EpisodeInfo> {
         }
     }
     let title = useful_title(&raw_title, episode);
-    let plot = text(row.get("plot")).or_else(|| info.and_then(|i| text(i.get("plot")).or_else(|| text(i.get("description"))))).unwrap_or_default();
+    let plot = text(row.get("plot"))
+        .or_else(|| info.and_then(|i| text(i.get("plot")).or_else(|| text(i.get("description")))))
+        .unwrap_or_default();
     let runtime_s = info.map(runtime_of).unwrap_or(0);
-    let image = info.and_then(|i| text(i.get("movie_image")).or_else(|| text(i.get("cover_big")))).filter(|s| s.starts_with("http"));
+    let image = info
+        .and_then(|i| text(i.get("movie_image")).or_else(|| text(i.get("cover_big"))))
+        .filter(|s| s.starts_with("http"));
     let rating = info.and_then(|i| text(i.get("rating"))).unwrap_or_default();
     if id.is_empty() && title.is_empty() && episode == 0 && plot.is_empty() {
         return None;
     }
-    Some(EpisodeInfo { id, season, episode, title, plot, runtime_s, image, rating })
+    Some(EpisodeInfo {
+        id,
+        season,
+        episode,
+        title,
+        plot,
+        runtime_s,
+        image,
+        rating,
+    })
 }
 
 fn num_at(v: &Value, key: &str) -> Option<u32> {
@@ -386,7 +519,10 @@ fn as_u32(raw: &Value) -> Option<u32> {
         .map(|n| n as u32)
         .or_else(|| raw.as_f64().map(|n| n as u32))
         .or_else(|| raw.as_str().and_then(|s| s.trim().parse().ok()))
-        .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<f64>().ok().map(|n| n as u32)))
+        .or_else(|| {
+            raw.as_str()
+                .and_then(|s| s.trim().parse::<f64>().ok().map(|n| n as u32))
+        })
 }
 
 /// Drop titles that are only the episode number. A title after `S01E02` is kept.
@@ -397,7 +533,8 @@ pub fn useful_title(title: &str, episode: u32) -> String {
     }
     let (mark, rest) = episode_label(&t);
     let body = if mark.episode > 0 { rest } else { t };
-    if generic_episode(&body, episode) || (mark.episode > 0 && generic_episode(&body, mark.episode)) {
+    if generic_episode(&body, episode) || (mark.episode > 0 && generic_episode(&body, mark.episode))
+    {
         String::new()
     } else {
         body
@@ -409,7 +546,12 @@ fn generic_episode(s: &str, n: u32) -> bool {
         return false;
     }
     let x = model::norm(s);
-    x == format!("episode{n}") || x == format!("episode{n:02}") || x == format!("e{n}") || x == format!("e{n:02}") || x == format!("ep{n}") || x == format!("ep{n:02}")
+    x == format!("episode{n}")
+        || x == format!("episode{n:02}")
+        || x == format!("e{n}")
+        || x == format!("e{n:02}")
+        || x == format!("ep{n}")
+        || x == format!("ep{n:02}")
 }
 
 fn runtime_of(info: &serde_json::Map<String, Value>) -> u32 {
@@ -418,7 +560,9 @@ fn runtime_of(info: &serde_json::Map<String, Value>) -> u32 {
             return n;
         }
     }
-    text(info.get("duration")).and_then(|s| clock_secs(&s)).unwrap_or(0)
+    text(info.get("duration"))
+        .and_then(|s| clock_secs(&s))
+        .unwrap_or(0)
 }
 
 fn clock_secs(s: &str) -> Option<u32> {
@@ -440,7 +584,9 @@ fn clock_secs(s: &str) -> Option<u32> {
 }
 
 fn num_u32(v: &Value) -> Option<u32> {
-    v.as_u64().map(|n| n as u32).or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    v.as_u64()
+        .map(|n| n as u32)
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
 
 fn text(v: Option<&Value>) -> Option<String> {
@@ -449,12 +595,24 @@ fn text(v: Option<&Value>) -> Option<String> {
         Value::Number(n) => n.to_string(),
         _ => return None,
     };
-    if s.is_empty() || s == "null" || s == "0" { None } else { Some(s) }
+    if s.is_empty() || s == "null" || s == "0" {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 /// Strip the tags and line breaks providers put in plots.
 pub fn plain(s: &str) -> String {
-    let s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("<br>", " ").replace("<br/>", " ").replace("<br />", " ");
+    let s = s
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("<br>", " ")
+        .replace("<br/>", " ")
+        .replace("<br />", " ");
     let mut out = String::new();
     let mut tag = false;
     for c in s.chars() {
@@ -483,7 +641,13 @@ fn creds_from_url(url: &str) -> Option<Creds> {
     if !left.contains("get.php") && !left.contains("player_api.php") {
         return None;
     }
-    let base = left.split("/get.php").next()?.split("/player_api.php").next()?.trim_end_matches('/').to_string();
+    let base = left
+        .split("/get.php")
+        .next()?
+        .split("/player_api.php")
+        .next()?
+        .trim_end_matches('/')
+        .to_string();
     let mut user = None;
     let mut pass = None;
     for pair in q.split('&') {
@@ -495,24 +659,45 @@ fn creds_from_url(url: &str) -> Option<Creds> {
             pass = Some(v);
         }
     }
-    Some(Creds { base, user: user?, pass: pass.unwrap_or_default(), fallback: None })
+    Some(Creds {
+        base,
+        user: user?,
+        pass: pass.unwrap_or_default(),
+        fallback: None,
+    })
 }
 
 fn creds_from_stream_url(url: &str) -> Option<Creds> {
     let path = url.split('?').next().unwrap_or(url);
     let parts: Vec<&str> = path.split('/').collect();
-    let i = parts.iter().position(|p| p.eq_ignore_ascii_case("series") || p.eq_ignore_ascii_case("movie"))?;
-    if parts.len() < i + 4 || (parts[i].eq_ignore_ascii_case("movie") && (parts.len() != i + 4 || stream_id(path).is_none())) {
+    let i = parts
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case("series") || p.eq_ignore_ascii_case("movie"))?;
+    if parts.len() < i + 4
+        || (parts[i].eq_ignore_ascii_case("movie")
+            && (parts.len() != i + 4 || stream_id(path).is_none()))
+    {
         return None;
     }
     let base = parts[..i].join("/");
     if !base.starts_with("http") {
         return None;
     }
-    Some(Creds { base, user: dec(parts[i + 1]), pass: dec(parts[i + 2]), fallback: None })
+    Some(Creds {
+        base,
+        user: dec(parts[i + 1]),
+        pass: dec(parts[i + 2]),
+        fallback: None,
+    })
 }
 
-fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], follow_redirects: bool) -> Result<Value, String> {
+fn get_api(
+    creds: &Creds,
+    ua: &str,
+    action: &str,
+    extra: &[(&str, &str)],
+    follow_redirects: bool,
+) -> Result<Value, String> {
     match get_api_at(creds, ua, action, extra, follow_redirects) {
         Err(e) => match &creds.fallback {
             Some(alt) => get_api_at(alt, ua, action, extra, follow_redirects).map_err(|_| e),
@@ -522,9 +707,19 @@ fn get_api(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], follow
     }
 }
 
-fn get_api_at(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], follow_redirects: bool) -> Result<Value, String> {
+fn get_api_at(
+    creds: &Creds,
+    ua: &str,
+    action: &str,
+    extra: &[(&str, &str)],
+    follow_redirects: bool,
+) -> Result<Value, String> {
     let base = api_base(&creds.base);
-    let mut url = format!("{base}/player_api.php?username={}&password={}&action={action}", enc(&creds.user), enc(&creds.pass));
+    let mut url = format!(
+        "{base}/player_api.php?username={}&password={}&action={action}",
+        enc(&creds.user),
+        enc(&creds.pass)
+    );
     for (k, v) in extra {
         url.push('&');
         url.push_str(k);
@@ -537,15 +732,27 @@ fn get_api_at(creds: &Creds, ua: &str, action: &str, extra: &[(&str, &str)], fol
         .header("Accept", "application/json")
         .config()
         .timeout_global(Some(Duration::from_secs(90)));
-    let request = if follow_redirects { request } else { request.max_redirects(0) };
-    let resp = request.build()
+    let request = if follow_redirects {
+        request
+    } else {
+        request.max_redirects(0)
+    };
+    let resp = request
+        .build()
         .call()
         .map_err(|e| short_err(&e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(format!("The provider returned HTTP {}.", resp.status().as_u16()));
+        return Err(format!(
+            "The provider returned HTTP {}.",
+            resp.status().as_u16()
+        ));
     }
     let mut body = resp.into_body();
-    let bytes = body.with_config().limit(crate::loader::API_MAX).read_to_vec().map_err(|e| short_err(&e.to_string()))?;
+    let bytes = body
+        .with_config()
+        .limit(crate::loader::API_MAX)
+        .read_to_vec()
+        .map_err(|e| short_err(&e.to_string()))?;
     parse_json(&bytes)
 }
 
@@ -561,7 +768,9 @@ fn parse_json(body: &[u8]) -> Result<Value, String> {
     let owned;
     let bytes = if body.len() >= 2 && body[0] == 0x1f && body[1] == 0x8b {
         let mut out = Vec::new();
-        flate2::read::GzDecoder::new(body).read_to_end(&mut out).map_err(|e| short_err(&e.to_string()))?;
+        flate2::read::GzDecoder::new(body)
+            .read_to_end(&mut out)
+            .map_err(|e| short_err(&e.to_string()))?;
         owned = out;
         owned.as_slice()
     } else {
@@ -572,12 +781,17 @@ fn parse_json(body: &[u8]) -> Result<Value, String> {
     if let Ok(v) = serde_json::from_str::<Value>(text) {
         return Ok(v);
     }
-    let start = text.find(['{', '[']).ok_or_else(|| "The provider's series list could not be read.".to_string())?;
-    let end = text.rfind(['}', ']']).ok_or_else(|| "The provider's series list could not be read.".to_string())?;
+    let start = text
+        .find(['{', '['])
+        .ok_or_else(|| "The provider's series list could not be read.".to_string())?;
+    let end = text
+        .rfind(['}', ']'])
+        .ok_or_else(|| "The provider's series list could not be read.".to_string())?;
     if end < start {
         return Err("The provider's series list could not be read.".into());
     }
-    serde_json::from_str(&text[start..=end]).map_err(|_| "The provider's series list could not be read.".to_string())
+    serde_json::from_str(&text[start..=end])
+        .map_err(|_| "The provider's series list could not be read.".to_string())
 }
 
 fn short_err(e: &str) -> String {
@@ -609,14 +823,17 @@ fn dec(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
-                Ok(v) => {
-                    out.push(v);
-                    i += 3;
-                    continue;
+            b'%' if i + 2 < b.len() => {
+                match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+                {
+                    Ok(v) => {
+                        out.push(v);
+                        i += 3;
+                        continue;
+                    }
+                    Err(_) => out.push(b[i]),
                 }
-                Err(_) => out.push(b[i]),
-            },
+            }
             c => out.push(c),
         }
         i += 1;
@@ -638,11 +855,20 @@ mod tests {
                 "youtube_trailer": "example", "tmdb_id": 123
             }
         });
-        assert_eq!(vod_detail_from(&v).unwrap(), VodDetail {
-            rating: "7.4".into(), plot: "A line. Another line.".into(), cast: "Pat Lee, Jo Bell".into(),
-            director: "Kim Doe".into(), genre: "Drama".into(), year: "2021".into(),
-            runtime_s: 5400, youtube_trailer: "example".into(), tmdb_id: "123".into(),
-        });
+        assert_eq!(
+            vod_detail_from(&v).unwrap(),
+            VodDetail {
+                rating: "7.4".into(),
+                plot: "A line. Another line.".into(),
+                cast: "Pat Lee, Jo Bell".into(),
+                director: "Kim Doe".into(),
+                genre: "Drama".into(),
+                year: "2021".into(),
+                runtime_s: 5400,
+                youtube_trailer: "example".into(),
+                tmdb_id: "123".into(),
+            }
+        );
         let v = serde_json::json!({
             "info": {
                 "description": "A film. http://provider/movie/u/p/12.mp4",
@@ -651,9 +877,26 @@ mod tests {
             }
         });
         let d = vod_detail_from(&v).unwrap();
-        assert_eq!((d.rating.as_str(), d.plot.as_str(), d.cast.as_str(), d.year.as_str(), d.runtime_s), ("8.2", "A film.", "Pat Lee", "1999", 3600));
-        assert_eq!(vod_detail_from(&serde_json::json!({"info": {"year": 2000}})).unwrap().year, "2000");
-        assert_eq!(vod_detail_from(&serde_json::json!({"info": {}})), Some(VodDetail::default()));
+        assert_eq!(
+            (
+                d.rating.as_str(),
+                d.plot.as_str(),
+                d.cast.as_str(),
+                d.year.as_str(),
+                d.runtime_s
+            ),
+            ("8.2", "A film.", "Pat Lee", "1999", 3600)
+        );
+        assert_eq!(
+            vod_detail_from(&serde_json::json!({"info": {"year": 2000}}))
+                .unwrap()
+                .year,
+            "2000"
+        );
+        assert_eq!(
+            vod_detail_from(&serde_json::json!({"info": {}})),
+            Some(VodDetail::default())
+        );
         assert_eq!(vod_detail_from(&serde_json::json!({"info": []})), None);
         assert_eq!(vod_detail_from(&serde_json::json!({})), None);
     }
@@ -671,10 +914,15 @@ mod tests {
             {"rating": 9}
         ]});
         let ratings = vod_ratings_from(&v);
-        assert_eq!(ratings, HashMap::from([
-            ("1".into(), "7.4".into()), ("2".into(), "8.6".into()),
-            ("3".into(), "7".into()), ("4".into(), "8.5".into()),
-        ]));
+        assert_eq!(
+            ratings,
+            HashMap::from([
+                ("1".into(), "7.4".into()),
+                ("2".into(), "8.6".into()),
+                ("3".into(), "7".into()),
+                ("4".into(), "8.5".into()),
+            ])
+        );
         for row in v["data"].as_array().unwrap() {
             let detail = vod_detail_from(&serde_json::json!({"info": row})).unwrap();
             let mut show = row.clone();
@@ -682,13 +930,18 @@ mod tests {
             show["name"] = serde_json::json!("North");
             assert_eq!(hits_from(&show)[0].rating, detail.rating);
         }
-        let d = vod_detail_from(&serde_json::json!({"info": {"rating": "0.00", "rating_5based": "3.75"}})).unwrap();
+        let d = vod_detail_from(
+            &serde_json::json!({"info": {"rating": "0.00", "rating_5based": "3.75"}}),
+        )
+        .unwrap();
         assert_eq!(d.rating, "7.5");
     }
 
     #[test]
     fn titles_and_plots_come_from_the_provider() {
-        let catalog = hits_from(&serde_json::from_str(r#"[{"series_id":12,"name":"North (2019)"}]"#).unwrap());
+        let catalog = hits_from(
+            &serde_json::from_str(r#"[{"series_id":12,"name":"North (2019)"}]"#).unwrap(),
+        );
         let hit = find_hit(&catalog, "North").unwrap();
         assert_eq!(hit.id, "12");
         let row = serde_json::json!({
@@ -705,7 +958,8 @@ mod tests {
         assert_eq!((ep.season, ep.episode, ep.runtime_s), (1, 2, 2400));
         assert_eq!(episode_from(&named, 1).unwrap().title, "The Door");
         assert_eq!(useful_title("Pilot", 2), "Pilot");
-        let wrapped = hits_from(&serde_json::json!({"series": [{"series_id": 12, "name": "North (2019)"}]}));
+        let wrapped =
+            hits_from(&serde_json::json!({"series": [{"series_id": 12, "name": "North (2019)"}]}));
         assert_eq!(find_hit(&wrapped, "North 2019").unwrap().id, "12");
         let odd = serde_json::json!({
             "info": {"plot": ""},
@@ -722,8 +976,16 @@ mod tests {
             "episodes": [{"id": "9", "season": 1, "episode_num": 4, "title": "Pilot"}]
         });
         let detail = detail_from(&listed).unwrap();
-        assert_eq!((detail.episodes[0].season, detail.episodes[0].episode, detail.episodes[0].title.as_str()), (1, 4, "Pilot"));
-        let messy = parse_json(b"\xef\xbb\xbfwarning\n[{\"series_id\":3,\"name\":\"Quiz\"}]").unwrap();
+        assert_eq!(
+            (
+                detail.episodes[0].season,
+                detail.episodes[0].episode,
+                detail.episodes[0].title.as_str()
+            ),
+            (1, 4, "Pilot")
+        );
+        let messy =
+            parse_json(b"\xef\xbb\xbfwarning\n[{\"series_id\":3,\"name\":\"Quiz\"}]").unwrap();
         assert_eq!(hits_from(&messy)[0].id, "3");
     }
 
@@ -741,17 +1003,35 @@ mod tests {
             catchup: Default::default(),
         };
         let c = creds(&m3u, "").unwrap();
-        assert_eq!((c.base.as_str(), c.user.as_str(), c.pass.as_str()), ("http://h:8080", "u", "p&x"));
+        assert_eq!(
+            (c.base.as_str(), c.user.as_str(), c.pass.as_str()),
+            ("http://h:8080", "u", "p&x")
+        );
         assert!(c.fallback.is_none());
         // Streams served from another host: that host is the fallback for API calls.
         let c = creds(&m3u, "http://cdn.example:80/movie/u/p%26x/9.mp4").unwrap();
         assert_eq!(c.base, "http://h:8080");
-        assert_eq!(c.fallback.as_ref().map(|f| f.base.as_str()), Some("http://cdn.example:80"));
-        assert!(creds(&m3u, "http://h:8080/movie/u/p/9.mp4").unwrap().fallback.is_none(), "same host: no fallback");
-        assert_eq!(stream_id("http://h:8080/series/u/p/55.mkv"), Some("55".into()));
+        assert_eq!(
+            c.fallback.as_ref().map(|f| f.base.as_str()),
+            Some("http://cdn.example:80")
+        );
+        assert!(
+            creds(&m3u, "http://h:8080/movie/u/p/9.mp4")
+                .unwrap()
+                .fallback
+                .is_none(),
+            "same host: no fallback"
+        );
+        assert_eq!(
+            stream_id("http://h:8080/series/u/p/55.mkv"),
+            Some("55".into())
+        );
         let from_ep = creds_from_stream_url("http://h:8080/series/u/p/55.mkv").unwrap();
         assert_eq!(from_ep.base, "http://h:8080");
         let from_film = creds_from_stream_url("http://h:8080/base/movie/u/p%26x/78.mp4").unwrap();
-        assert_eq!((from_film.base.as_str(), from_film.pass.as_str()), ("http://h:8080/base", "p&x"));
+        assert_eq!(
+            (from_film.base.as_str(), from_film.pass.as_str()),
+            ("http://h:8080/base", "p&x")
+        );
     }
 }
