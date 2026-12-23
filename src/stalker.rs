@@ -160,14 +160,13 @@ fn now_s() -> u64 {
 }
 
 fn token_for(portal: &str, mac: &str, ua: &str) -> Result<String, String> {
-    if let Some(s) = SESSION.lock().ok().and_then(|g| g.clone()) {
-        if s.portal == portal
-            && s.mac == mac
-            && now_s().saturating_sub(s.at) < 20 * 60
-            && !s.token.is_empty()
-        {
-            return Ok(s.token);
-        }
+    if let Some(s) = SESSION.lock().ok().and_then(|g| g.clone())
+        && s.portal == portal
+        && s.mac == mac
+        && now_s().saturating_sub(s.at) < 20 * 60
+        && !s.token.is_empty()
+    {
+        return Ok(s.token);
     }
     let body = get(
         portal,
@@ -262,10 +261,10 @@ fn channels_json(portal: &str, mac: &str, token: &str, ua: &str) -> Result<Vec<V
     )?;
     let v: Value = serde_json::from_str(&json_slice(&body))
         .map_err(|_| "The portal's channel list could not be read.".to_string())?;
-    if let Some(rows) = array_of(&v) {
-        if !rows.is_empty() {
-            return Ok(rows.to_vec());
-        }
+    if let Some(rows) = array_of(&v)
+        && !rows.is_empty()
+    {
+        return Ok(rows.to_vec());
     }
     let mut all = vec![];
     for page in 0..40 {

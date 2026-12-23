@@ -71,10 +71,10 @@ pub struct LoadOut {
 /// Login for an Xtream playlist, or for an M3U link that is really an Xtream server.
 pub fn creds(pl: &PlaylistSource, sample_url: &str) -> Option<Creds> {
     let mut c = playlist_creds(pl, sample_url)?;
-    if let Some(stream) = creds_from_stream_url(sample_url) {
-        if api_base(&stream.base) != api_base(&c.base) {
-            c.fallback = Some(Box::new(stream));
-        }
+    if let Some(stream) = creds_from_stream_url(sample_url)
+        && api_base(&stream.base) != api_base(&c.base)
+    {
+        c.fallback = Some(Box::new(stream));
     }
     Some(c)
 }
@@ -200,12 +200,11 @@ pub fn load_series(
         return finish(creds, ua, show, catalog, true);
     }
     // One category is small enough for the TV. The full series list often is not.
-    if let Some(cat) = category_id(creds, ua, group) {
-        if let Ok(hits) = fetch_catalog(creds, ua, Some(cat.as_str())) {
-            if find_hit(&hits, show).is_some() {
-                return finish(creds, ua, show, hits, false);
-            }
-        }
+    if let Some(cat) = category_id(creds, ua, group)
+        && let Ok(hits) = fetch_catalog(creds, ua, Some(cat.as_str()))
+        && find_hit(&hits, show).is_some()
+    {
+        return finish(creds, ua, show, hits, false);
     }
     match fetch_catalog(creds, ua, None) {
         Ok(hits) => finish(creds, ua, show, hits, true),
@@ -555,10 +554,10 @@ fn generic_episode(s: &str, n: u32) -> bool {
 }
 
 fn runtime_of(info: &serde_json::Map<String, Value>) -> u32 {
-    if let Some(n) = info.get("duration_secs").and_then(num_u32) {
-        if n > 0 {
-            return n;
-        }
+    if let Some(n) = info.get("duration_secs").and_then(num_u32)
+        && n > 0
+    {
+        return n;
     }
     text(info.get("duration"))
         .and_then(|s| clock_secs(&s))

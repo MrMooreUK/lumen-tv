@@ -90,7 +90,7 @@ impl App {
     }
 
     /// Full screen → the Live TV list, with the channel still playing in the preview.
-    fn to_preview(&mut self) {
+    fn show_preview(&mut self) {
         let Some(p) = self.playing.as_mut() else {
             return;
         };
@@ -389,10 +389,10 @@ impl App {
         } else {
             crate::stream_info::Info::parse(&video::stream_info(0))
         };
-        if let Some(i) = &info {
-            if self.shot.is_none() {
-                crate::stream_info::push_sample(&mut self.stream_hist, i.kbps);
-            }
+        if let Some(i) = &info
+            && self.shot.is_none()
+        {
+            crate::stream_info::push_sample(&mut self.stream_hist, i.kbps);
         }
         self.stream_now = info;
     }
@@ -592,7 +592,7 @@ impl App {
             // Stream info stays on through Back and channel changes; only its menu entry turns it off.
             // A live channel from the Live TV list goes back to the list, still playing in the
             // preview, so a stray Back costs nothing.
-            Btn::Back if live && panes <= 1 && self.screen == Screen::Tv => self.to_preview(),
+            Btn::Back if live && panes <= 1 && self.screen == Screen::Tv => self.show_preview(),
             // Anything else: a stray Back shouldn't end the show. The first press asks, a second stops.
             Btn::Back => {
                 const ASK: &str = BACK_ASK;
@@ -722,10 +722,10 @@ impl App {
         }
         let Some(shown_at) = u.shown_at else { return };
         // A pause holds the countdown.
-        if st.state == State::Paused {
-            if let Some(d) = u.deadline.as_mut() {
-                *d += dt;
-            }
+        if st.state == State::Paused
+            && let Some(d) = u.deadline.as_mut()
+        {
+            *d += dt;
         }
         // Seeking back out of the last seconds puts the card away again.
         if !near && !ended {
@@ -888,11 +888,12 @@ impl App {
         }
         if st.state == State::Background {
             // Home sent the app away and stopped the picture. Save the place, then carry on.
-            if let Some(p) = self.playing.as_ref() {
-                if p.channel.is_none() && !p.resume_key.is_empty() {
-                    let (key, title, started) = (p.resume_key.clone(), p.title.clone(), p.started);
-                    self.store_progress(&key, &title, st.pos_ms, st.dur_ms, started);
-                }
+            if let Some(p) = self.playing.as_ref()
+                && p.channel.is_none()
+                && !p.resume_key.is_empty()
+            {
+                let (key, title, started) = (p.resume_key.clone(), p.title.clone(), p.started);
+                self.store_progress(&key, &title, st.pos_ms, st.dur_ms, started);
             }
             let start = self
                 .playing
@@ -1301,14 +1302,14 @@ impl App {
             painter.rect_filled(cell, CornerRadius::ZERO, Color32::BLACK);
             let st = video::status_slot(i);
             let show_video = video::AVAILABLE && st.needs_surface();
-            if let Some((_, _, hue, _, initials, pic)) = infos.get(i).and_then(|x| x.as_ref()) {
-                if !show_video {
-                    let poster = Rect::from_center_size(
-                        cell.center(),
-                        vec2(cell.height() * 0.42, cell.height() * 0.62).min(cell.size() * 0.7),
-                    );
-                    t.poster(&painter, poster, pic.clone(), *hue, initials, 22.0, 10);
-                }
+            if let Some((_, _, hue, _, initials, pic)) = infos.get(i).and_then(|x| x.as_ref())
+                && !show_video
+            {
+                let poster = Rect::from_center_size(
+                    cell.center(),
+                    vec2(cell.height() * 0.42, cell.height() * 0.62).min(cell.size() * 0.7),
+                );
+                t.poster(&painter, poster, pic.clone(), *hue, initials, 22.0, 10);
             }
             if show_video {
                 ui.painter().add(video::callback_slot(
@@ -1437,24 +1438,6 @@ fn paint_error_card(
     );
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn clock_text() {
-        assert_eq!(super::clock(65_000), "1:05");
-        assert_eq!(super::clock(3_725_000), "1:02:05");
-        let r = crate::video::fit(
-            eframe::egui::Rect::from_min_size(
-                eframe::egui::pos2(0.0, 0.0),
-                eframe::egui::vec2(960.0, 540.0),
-            ),
-            720,
-            576,
-        );
-        assert!((r.width() - 675.0).abs() < 1.0 && (r.height() - 540.0).abs() < 0.1);
-    }
-}
-
 /// Subtitle lines, centred near the bottom on a dark box so they read over any picture.
 /// `lift` moves them up above the info banner.
 fn paint_subtitles(painter: &egui::Painter, r: Rect, text: &str, lift: f32) {
@@ -1474,4 +1457,22 @@ fn paint_subtitles(painter: &egui::Painter, r: Rect, text: &str, lift: f32) {
     let bg = g.rect.translate(pos.to_vec2()).expand2(vec2(14.0, 6.0));
     painter.rect_filled(bg, CornerRadius::same(6), alpha(Color32::BLACK, 170));
     painter.galley(pos, g, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clock_text() {
+        assert_eq!(super::clock(65_000), "1:05");
+        assert_eq!(super::clock(3_725_000), "1:02:05");
+        let r = crate::video::fit(
+            eframe::egui::Rect::from_min_size(
+                eframe::egui::pos2(0.0, 0.0),
+                eframe::egui::vec2(960.0, 540.0),
+            ),
+            720,
+            576,
+        );
+        assert!((r.width() - 675.0).abs() < 1.0 && (r.height() - 540.0).abs() < 0.1);
+    }
 }

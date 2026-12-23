@@ -131,6 +131,7 @@ fn tile(p: &Painter, r: Rect, hue: f32, label: &str, size: f32, radius: u8) {
 }
 
 impl Ui {
+    #[allow(clippy::too_many_arguments)] // same arguments as widgets::logo
     pub fn logo(
         &self,
         p: &Painter,
@@ -147,6 +148,7 @@ impl Ui {
             widgets::logo(p, r, pic, hue, label, size, radius);
         }
     }
+    #[allow(clippy::too_many_arguments)] // same arguments as widgets::poster
     pub fn poster(
         &self,
         p: &Painter,

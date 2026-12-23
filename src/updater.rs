@@ -1051,26 +1051,32 @@ mod tests {
             notes: String::new(),
         };
 
-        let mut u = Update::default();
-        u.quiet = true;
-        u.status = Status::Checking;
+        let mut u = Update {
+            quiet: true,
+            status: Status::Checking,
+            ..Update::default()
+        };
         u.tx.send(Msg::Checked(Ok(rel("999.0")))).unwrap();
         u.poll(&ctx);
         assert!(matches!(u.status, Status::Available { .. }));
         assert_eq!(u.take_announcement().as_deref(), Some("999.0"));
         assert_eq!(u.take_announcement(), None);
 
-        let mut u = Update::default();
-        u.quiet = true;
-        u.status = Status::Checking;
+        let mut u = Update {
+            quiet: true,
+            status: Status::Checking,
+            ..Update::default()
+        };
         u.tx.send(Msg::Checked(Err("offline".into()))).unwrap();
         u.poll(&ctx);
         assert!(matches!(u.status, Status::Idle));
         assert_eq!(u.take_announcement(), None);
 
         // A check from Settings shows its error and is never announced as a pop-up.
-        let mut u = Update::default();
-        u.status = Status::Checking;
+        let mut u = Update {
+            status: Status::Checking,
+            ..Update::default()
+        };
         u.tx.send(Msg::Checked(Ok(rel("999.0")))).unwrap();
         u.poll(&ctx);
         assert_eq!(u.take_announcement(), None);

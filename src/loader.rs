@@ -403,10 +403,10 @@ pub fn spawn(job: Job, tx: Sender<Msg>, ctx: eframe::egui::Context) {
                 })
                 .or_else(|| by_name.get(&norm(&c.name)).copied());
             c.sched = s;
-            if c.logo.is_none() {
-                if let Some(ic) = s.and_then(|i| icons.get(&i)) {
-                    c.logo = Some(ic.clone());
-                }
+            if c.logo.is_none()
+                && let Some(ic) = s.and_then(|i| icons.get(&i))
+            {
+                c.logo = Some(ic.clone());
             }
         }
         lib.finish();

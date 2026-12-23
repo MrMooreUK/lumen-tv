@@ -241,7 +241,7 @@ impl App {
         } else {
             ((now - born) / 0.18).clamp(0.0, 1.0) as f32
         };
-        let rise = (1.0 - (1.0 - k).powi(3)) * -1.0 + 1.0;
+        let rise = -(1.0 - (1.0 - k).powi(3)) + 1.0;
         if k < 1.0 {
             ctx.request_repaint();
         }

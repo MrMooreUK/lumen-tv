@@ -179,6 +179,24 @@ pub struct SearchTitle {
     pub blurb: String,
 }
 
+/// Movies / shows grid cache: (version, kind, genre, search, titles).
+pub type VodCache = (
+    u64,
+    Kind,
+    Option<usize>,
+    String,
+    std::rc::Rc<Vec<(String, Vec<usize>)>>,
+);
+/// Search cache: (query, version, titles, channel hits, title hits).
+pub type SearchCache = (
+    String,
+    u64,
+    Vec<SearchTitle>,
+    Vec<usize>,
+    Vec<(usize, usize)>,
+);
+/// Wikidata results: (title, optional match).
+type WdBatch = Vec<(String, Option<String>)>;
 pub struct App {
     pub s: Saved,
     pub t: theme::Ui,
@@ -252,20 +270,8 @@ pub struct App {
     pub errors: Vec<String>,
     pub pending_offset: Option<f32>,
     /// Movies / shows grid for (version, kind, genre, search). Shared, not copied, each frame.
-    pub vod_cache: Option<(
-        u64,
-        Kind,
-        Option<usize>,
-        String,
-        std::rc::Rc<Vec<(String, Vec<usize>)>>,
-    )>,
-    pub search_cache: Option<(
-        String,
-        u64,
-        Vec<SearchTitle>,
-        Vec<usize>,
-        Vec<(usize, usize)>,
-    )>,
+    pub vod_cache: Option<VodCache>,
+    pub search_cache: Option<SearchCache>,
     pub nav: Nav,
     pub menu: Option<Menu>,
     pub osk: Option<Osk>,
@@ -291,7 +297,7 @@ pub struct App {
     wd_found: HashMap<String, Option<String>>,
     /// Titles waiting for the Wikidata worker, and the channel to it (started on first use).
     wd_tx: Option<std::sync::mpsc::Sender<Vec<(String, crate::wikidata::Want)>>>,
-    wd_rx: Option<std::sync::mpsc::Receiver<Vec<(String, Option<String>)>>>,
+    wd_rx: Option<std::sync::mpsc::Receiver<WdBatch>>,
     vod_job: Option<VodJob>,
     /// Gliding remote focus ring.
     pub ring: widgets::FocusRing,
@@ -603,10 +609,11 @@ impl App {
     // ---------- channel lists ----------
 
     pub fn cat_list(&mut self, cat: Cat) -> Vec<usize> {
-        if let Some((c, v, l)) = &self.list_cache {
-            if *c == cat && *v == self.version {
-                return l.clone();
-            }
+        if let Some((c, v, l)) = &self.list_cache
+            && *c == cat
+            && *v == self.version
+        {
+            return l.clone();
         }
         let l = self.compute_list(cat);
         self.list_cache = Some((cat, self.version, l.clone()));
@@ -614,10 +621,11 @@ impl App {
     }
 
     pub fn guide_list(&mut self, cat: Cat) -> Vec<usize> {
-        if let Some((c, v, l)) = &self.guide_cache {
-            if *c == cat && *v == self.version {
-                return l.clone();
-            }
+        if let Some((c, v, l)) = &self.guide_cache
+            && *c == cat
+            && *v == self.version
+        {
+            return l.clone();
         }
         let l = self.compute_list(cat);
         self.guide_cache = Some((cat, self.version, l.clone()));
@@ -859,12 +867,12 @@ impl App {
         self.skip_resume = true;
         self.play(i, now);
         self.skip_resume = false;
-        if self.playing.is_some() {
-            if let Some(c) = self.lib.channels.get(i) {
-                let key = c.key.clone();
-                self.s.progress.retain(|p| p.key != key);
-                self.mark();
-            }
+        if self.playing.is_some()
+            && let Some(c) = self.lib.channels.get(i)
+        {
+            let key = c.key.clone();
+            self.s.progress.retain(|p| p.key != key);
+            self.mark();
         }
     }
 
@@ -898,15 +906,13 @@ impl App {
             .find(|p| p.key == key)
             .map(|p| p.pos_ms);
         let keep = store::kept_position(pos_ms, dur_ms);
-        if keep.is_none() {
-            if let Some(old) = existing {
-                if pos_ms < store::PROGRESS_MIN_MS
-                    && old as i64 > pos_ms
-                    && self.frame_time - started < 8.0
-                {
-                    return;
-                }
-            }
+        if keep.is_none()
+            && let Some(old) = existing
+            && pos_ms < store::PROGRESS_MIN_MS
+            && old as i64 > pos_ms
+            && self.frame_time - started < 8.0
+        {
+            return;
         }
         self.s.progress.retain(|p| p.key != key);
         if let Some(pos) = keep {
@@ -945,10 +951,10 @@ impl App {
         if !self.play_url_at(url, title, ua, now, start) {
             return;
         }
-        if let Some(p) = self.playing.as_mut() {
-            if p.resume_key.is_empty() {
-                p.resume_key = p.url.clone();
-            }
+        if let Some(p) = self.playing.as_mut()
+            && p.resume_key.is_empty()
+        {
+            p.resume_key = p.url.clone();
         }
         self.apply_sync_offsets();
     }
@@ -1016,12 +1022,11 @@ impl App {
 
     /// Key this pane is remembered under: the channel, or the address for catch-up and recordings.
     fn sync_key_for(&self, ci: Option<usize>, multi: bool, resume_key: &str, url: &str) -> String {
-        if let Some(ci) = ci {
-            if let Some(k) = self.lib.channels.get(ci).map(|c| c.key.clone()) {
-                if !k.is_empty() {
-                    return k;
-                }
-            }
+        if let Some(ci) = ci
+            && let Some(k) = self.lib.channels.get(ci).map(|c| c.key.clone())
+            && !k.is_empty()
+        {
+            return k;
         }
         if multi {
             return String::new();
@@ -1195,6 +1200,7 @@ impl App {
 
     /// Ask the portal for a playable address, then open it in `slot` (0 is the main picture).
     /// `fresh` replaces the player. A pane change keeps the multi-view layout.
+    #[allow(clippy::too_many_arguments)] // slot, portal request and start options, all needed
     fn start_stalker(
         &mut self,
         slot: usize,
@@ -1636,10 +1642,10 @@ impl App {
         }
         for &i in &self.lib.movies {
             let c = &mut self.lib.channels[i];
-            if let Some(id) = crate::xtream::stream_id(&c.url) {
-                if let Some(Some(detail)) = self.vod_info.get(&(c.playlist, id)) {
-                    Self::apply_vod(c, detail);
-                }
+            if let Some(id) = crate::xtream::stream_id(&c.url)
+                && let Some(Some(detail)) = self.vod_info.get(&(c.playlist, id))
+            {
+                Self::apply_vod(c, detail);
             }
         }
     }
@@ -1702,20 +1708,20 @@ impl App {
                 self.push_audio_prefs();
                 crate::video::open_slot(job.slot, &url, job.ua.as_deref(), job.start_ms);
                 self.apply_sync_offsets();
-                if job.slot == 0 {
-                    if let Some(p) = self.playing.as_mut() {
-                        p.url = url;
-                        p.link_wait = false;
-                        p.fail = None;
-                    }
+                if job.slot == 0
+                    && let Some(p) = self.playing.as_mut()
+                {
+                    p.url = url;
+                    p.link_wait = false;
+                    p.fail = None;
                 }
             }
             Err(e) => {
-                if job.slot == 0 {
-                    if let Some(p) = self.playing.as_mut() {
-                        p.link_wait = false;
-                        p.fail = Some(e.clone());
-                    }
+                if job.slot == 0
+                    && let Some(p) = self.playing.as_mut()
+                {
+                    p.link_wait = false;
+                    p.fail = Some(e.clone());
                 }
                 self.toast(e, now);
             }
@@ -2063,10 +2069,10 @@ impl App {
         }
         let pane = p.pane;
         let ci = p.pane_ch.get(pane).copied();
-        if pane != 0 {
-            if let Some(ci) = ci {
-                self.retune_slot(0, ci, now);
-            }
+        if pane != 0
+            && let Some(ci) = ci
+        {
+            self.retune_slot(0, ci, now);
         }
         self.set_panes(1, now);
     }
@@ -2346,10 +2352,10 @@ impl App {
         self.poll_wikidata();
         self.sleep_check(t);
         self.update.poll(ctx);
-        if self.shot.is_none() {
-            if let Some(s) = self.speed.as_mut() {
-                s.poll(ctx);
-            }
+        if self.shot.is_none()
+            && let Some(s) = self.speed.as_mut()
+        {
+            s.poll(ctx);
         }
         self.launch_notices(ctx, t);
         while let Ok(m) = self.rx.try_recv() {
@@ -2439,12 +2445,13 @@ impl App {
                         self.scroll_to_sel = true;
                     }
                     // Screenshot hooks: open a series page, and seed Continue watching.
-                    if self.shot.is_some() && std::env::var("LUMEN_DETAIL").is_ok() {
-                        if let Some(&i) = self.lib.series.first() {
-                            self.screen = Screen::Shows;
-                            self.vod_sel = Some(i);
-                            self.nav.zone = crate::nav::Zone::VodDetail;
-                        }
+                    if self.shot.is_some()
+                        && std::env::var("LUMEN_DETAIL").is_ok()
+                        && let Some(&i) = self.lib.series.first()
+                    {
+                        self.screen = Screen::Shows;
+                        self.vod_sel = Some(i);
+                        self.nav.zone = crate::nav::Zone::VodDetail;
                     }
                     // Screenshot hook: the player on the first channel with stream info on
                     // (LUMEN_INFO=1 compact, 2 detailed).
@@ -2777,7 +2784,7 @@ impl App {
                         CornerRadius::same(theme::RADIUS_CARD),
                         alpha(Color32::BLACK, 90),
                     );
-                    widgets::status_card(&p, r, &t);
+                    widgets::status_card(p, r, &t);
                     p.galley(r.min + vec2(16.0, 14.0), g.clone(), t.text);
                     if let Some(key) = &toast.action {
                         let watch = egui::Button::new(
@@ -2816,20 +2823,19 @@ impl App {
             .iter()
             .map(|x| x.until)
             .fold(None, |a: Option<f64>, u| Some(a.map_or(u, |a| a.min(u))))
+            && next.is_finite()
         {
-            if next.is_finite() {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                    (next - now - 0.25).max(0.0),
-                ));
-            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                (next - now - 0.25).max(0.0),
+            ));
         }
         if let Some(k) = close {
             self.toasts.remove(k);
         }
-        if let Some(key) = act {
-            if let Some(i) = self.lib.by_key.get(&key).copied() {
-                self.play(i, now);
-            }
+        if let Some(key) = act
+            && let Some(i) = self.lib.by_key.get(&key).copied()
+        {
+            self.play(i, now);
         }
         // Connection test, PIN pad, options menu and on-screen keyboard (overlays.rs).
         self.speed_overlay(ctx);

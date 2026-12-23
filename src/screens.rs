@@ -1,6 +1,6 @@
 //! Live TV, TV guide, movies & shows, search screens.
 
-use crate::app::{App, Cat, Screen, SearchTitle, day_label, hm};
+use crate::app::{App, Cat, Screen, SearchTitle, VodCache, day_label, hm};
 use crate::m3u;
 use crate::model::{Kind, initials};
 use crate::nav::Zone;
@@ -1022,15 +1022,15 @@ impl App {
                 self.schedule_recording(ci, self.now, stop, &title, now);
             }
             Some(3) => {
-                if let Some(pg) = &prog {
-                    if let Some(u) = m3u::catchup_url(&c, pg.start, pg.stop, self.now) {
-                        self.play_url(
-                            &u,
-                            &format!("{} – {}", c.name, pg.title),
-                            c.user_agent.clone(),
-                            now,
-                        );
-                    }
+                if let Some(pg) = &prog
+                    && let Some(u) = m3u::catchup_url(&c, pg.start, pg.stop, self.now)
+                {
+                    self.play_url(
+                        &u,
+                        &format!("{} – {}", c.name, pg.title),
+                        c.user_agent.clone(),
+                        now,
+                    );
                 }
             }
             _ => {}
@@ -1264,16 +1264,16 @@ impl App {
         });
 
         // Info strip for the focused programme.
-        if self.guide_sel.is_none() {
-            if let Some(&first) = list.first() {
-                self.guide_sel = Some((
-                    first,
-                    self.lib
-                        .program_at(first, self.now)
-                        .map(|p| p.start)
-                        .unwrap_or(self.now),
-                ));
-            }
+        if self.guide_sel.is_none()
+            && let Some(&first) = list.first()
+        {
+            self.guide_sel = Some((
+                first,
+                self.lib
+                    .program_at(first, self.now)
+                    .map(|p| p.start)
+                    .unwrap_or(self.now),
+            ));
         }
         // TV-sized screens: narrower channel column and info strip so more of the grid shows.
         let compact = body.width() < 1000.0 || body.height() < 520.0;
@@ -1375,15 +1375,15 @@ impl App {
                 .auto_shrink([false, false]);
             if self.nav.guide_scroll {
                 self.nav.guide_scroll = false;
-                if let Some(pos) = sel.and_then(|(c, _)| list.iter().position(|x| *x == c)) {
-                    if let Some(o) = crate::nav::follow_offset(
+                if let Some(pos) = sel.and_then(|(c, _)| list.iter().position(|x| *x == c))
+                    && let Some(o) = crate::nav::follow_offset(
                         pos,
                         t.look.channel_row_h,
                         &self.nav.guide_vis,
                         rows.height(),
-                    ) {
-                        sa = sa.vertical_scroll_offset(o);
-                    }
+                    )
+                {
+                    sa = sa.vertical_scroll_offset(o);
                 }
             }
             let out = sa.show_rows(ui, t.look.channel_row_h, list.len(), |ui, range| {
@@ -1578,7 +1578,7 @@ impl App {
                             pos2(tl_x + 1.0, r.top() + 2.0),
                             pos2(r.right() - 1.0, r.bottom() - 2.0),
                         );
-                        let empty_sel = sel.map_or(false, |(c, s)| {
+                        let empty_sel = sel.is_some_and(|(c, s)| {
                             c == ci && (s == i64::MIN || !sched.iter().any(|pg| pg.start == s))
                         });
                         cp.rect_filled(
@@ -1861,15 +1861,16 @@ impl App {
                     if soft_button(ui, &t, "Record").clicked() {
                         self.schedule_recording(ci, self.now, pg.stop, &pg.title, now);
                     }
-                    if c.catchup.is_some() && soft_button(ui, &t, "From start").clicked() {
-                        if let Some(u) = m3u::catchup_url(&c, pg.start, pg.stop, self.now) {
-                            self.play_url(
-                                &u,
-                                &format!("{} – {}", c.name, pg.title),
-                                c.user_agent.clone(),
-                                now,
-                            );
-                        }
+                    if c.catchup.is_some()
+                        && soft_button(ui, &t, "From start").clicked()
+                        && let Some(u) = m3u::catchup_url(&c, pg.start, pg.stop, self.now)
+                    {
+                        self.play_url(
+                            &u,
+                            &format!("{} – {}", c.name, pg.title),
+                            c.user_agent.clone(),
+                            now,
+                        );
                     }
                 }
             },
@@ -1881,14 +1882,8 @@ impl App {
     /// Titles in the Movies / TV Shows grid. Built once per library, genre and search, then
     /// shared: the grid draws every frame, and a large VOD list is tens of thousands of titles.
     fn vod_items(&mut self, kind: Kind) -> Rc<Vec<(String, Vec<usize>)>> {
-        let key_ok = |c: &Option<(
-            u64,
-            Kind,
-            Option<usize>,
-            String,
-            Rc<Vec<(String, Vec<usize>)>>,
-        )>| {
-            c.as_ref().map_or(false, |(v, k, cat, q, _)| {
+        let key_ok = |c: &Option<VodCache>| {
+            c.as_ref().is_some_and(|(v, k, cat, q, _)| {
                 *v == self.version && *k == kind && *cat == self.vod_cat && *q == self.vod_query
             })
         };
@@ -1946,9 +1941,9 @@ impl App {
             self.nav.zone = Zone::VodCats;
         }
         let z = self.nav.zone;
-        let has_sel = self.vod_sel.map_or(false, |s| {
-            s < self.lib.channels.len() && self.lib.channels[s].kind == kind
-        });
+        let has_sel = self
+            .vod_sel
+            .is_some_and(|s| s < self.lib.channels.len() && self.lib.channels[s].kind == kind);
         if kind == Kind::Series && has_sel {
             let sel = self.vod_sel.unwrap();
             let eps = items
@@ -2178,15 +2173,15 @@ impl App {
                 .id_salt(("vodgrid", title))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false]);
-            if follow {
-                if let Some(o) = crate::nav::follow_offset(
+            if follow
+                && let Some(o) = crate::nav::follow_offset(
                     focus / cols,
                     ph + 44.0 + gap,
                     &self.nav.vod_vis,
                     lr.height(),
-                ) {
-                    sa = sa.vertical_scroll_offset(o);
-                }
+                )
+            {
+                sa = sa.vertical_scroll_offset(o);
             }
             let out = sa.show_rows(ui, ph + 44.0, rows, |ui, range| {
                 widgets::rail_gutter(ui);
@@ -2471,11 +2466,11 @@ impl App {
                 (s, v.into_iter().map(|(_, _, i)| i).collect())
             })
             .collect();
-        if seasons.len() > 1 {
-            if let Some(i) = seasons.iter().position(|(s, _)| *s == 0) {
-                let extra = seasons.remove(i);
-                seasons.push(extra);
-            }
+        if seasons.len() > 1
+            && let Some(i) = seasons.iter().position(|(s, _)| *s == 0)
+        {
+            let extra = seasons.remove(i);
+            seasons.push(extra);
         }
         if seasons.is_empty() {
             seasons.push((0, eps.to_vec()));
@@ -2721,51 +2716,47 @@ impl App {
             );
             y += 22.0;
         }
-        if let Some(i) = resume {
-            if let Some(pr) = self
+        if let Some(i) = resume
+            && let Some(pr) = self
                 .s
                 .progress
                 .iter()
                 .find(|pr| self.lib.channels.get(i).is_some_and(|c| c.key == pr.key))
                 .cloned()
-            {
-                let c = &self.lib.channels[i];
-                let (mark, _) = crate::model::episode_label(&c.name);
-                let lab = crate::model::best_episode_title(&c.name, &c.tvg_name, &c.ep_title);
-                let line = if mark.season > 0 {
-                    format!("S{} E{}   {}", mark.season, mark.episode, lab)
-                } else {
-                    lab
-                };
-                let gl = widgets::fit(
-                    &p,
-                    &line,
-                    t.font(13.0),
-                    t.text,
-                    (body.right() - x - 140.0).max(40.0),
-                );
-                let lh = gl.size().y;
-                p.galley(pos2(x, y), gl, t.text);
-                y += lh + 6.0;
-                widgets::progress(
-                    &p,
-                    Rect::from_min_size(
-                        pos2(x, y),
-                        vec2((body.right() - x - 24.0).min(420.0), 5.0),
-                    ),
-                    pr.pos_ms as f32 / pr.dur_ms.max(1) as f32,
-                    &t,
-                );
-                y += 14.0;
-                p.text(
-                    pos2(x, y),
-                    Align2::LEFT_TOP,
-                    remain(pr.pos_ms, pr.dur_ms),
-                    t.font(12.0),
-                    t.faint,
-                );
-                y += 18.0;
-            }
+        {
+            let c = &self.lib.channels[i];
+            let (mark, _) = crate::model::episode_label(&c.name);
+            let lab = crate::model::best_episode_title(&c.name, &c.tvg_name, &c.ep_title);
+            let line = if mark.season > 0 {
+                format!("S{} E{}   {}", mark.season, mark.episode, lab)
+            } else {
+                lab
+            };
+            let gl = widgets::fit(
+                &p,
+                &line,
+                t.font(13.0),
+                t.text,
+                (body.right() - x - 140.0).max(40.0),
+            );
+            let lh = gl.size().y;
+            p.galley(pos2(x, y), gl, t.text);
+            y += lh + 6.0;
+            widgets::progress(
+                &p,
+                Rect::from_min_size(pos2(x, y), vec2((body.right() - x - 24.0).min(420.0), 5.0)),
+                pr.pos_ms as f32 / pr.dur_ms.max(1) as f32,
+                &t,
+            );
+            y += 14.0;
+            p.text(
+                pos2(x, y),
+                Align2::LEFT_TOP,
+                remain(pr.pos_ms, pr.dur_ms),
+                t.font(12.0),
+                t.faint,
+            );
+            y += 18.0;
         }
         y += 10.0;
         let mut act: Option<usize> = fire.filter(|k| *k < buttons);
@@ -2844,10 +2835,11 @@ impl App {
                 .id_salt(("seasons", &show))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false]);
-            if ring && idx >= buttons {
-                if let Some(&x) = xs.get(season_i) {
-                    sa = sa.horizontal_scroll_offset((x - theme::SPACE_LG).max(0.0));
-                }
+            if ring
+                && idx >= buttons
+                && let Some(&x) = xs.get(season_i)
+            {
+                sa = sa.horizontal_scroll_offset((x - theme::SPACE_LG).max(0.0));
             }
             sa.show(ui, |ui| {
                 let (band, _) = ui.allocate_exact_size(
@@ -2930,15 +2922,15 @@ impl App {
                 .id_salt(("serieseps", &show, season_i))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .auto_shrink([false, false]);
-            if follow {
-                if let Some(o) = crate::nav::follow_offset(
+            if follow
+                && let Some(o) = crate::nav::follow_offset(
                     idx - buttons,
                     row_h + gap,
                     &list_vis,
                     ui.available_height(),
-                ) {
-                    sa = sa.vertical_scroll_offset(o);
-                }
+                )
+            {
+                sa = sa.vertical_scroll_offset(o);
             }
             let place = here.then(|| format!("{} of {}", idx - buttons + 1, season_eps.len()));
             let out = sa.show_rows(ui, row_h, season_eps.len(), |ui, range| {
@@ -3382,7 +3374,7 @@ impl App {
         let fresh = self
             .search_cache
             .as_ref()
-            .map_or(true, |(qq, v, _, _, _)| *qq != q || *v != self.version);
+            .is_none_or(|(qq, v, _, _, _)| *qq != q || *v != self.version);
         if fresh {
             let mut titles: Vec<SearchTitle> = vec![];
             let mut seen: std::collections::HashMap<(Kind, String), usize> =
@@ -3536,12 +3528,12 @@ impl App {
                     .id_salt("sti")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false]);
-                if follow && here {
-                    if let Some(o) =
+                if follow
+                    && here
+                    && let Some(o) =
                         crate::nav::follow_offset(idx, 58.0, &list_vis, ui.available_height())
-                    {
-                        sa = sa.vertical_scroll_offset(o);
-                    }
+                {
+                    sa = sa.vertical_scroll_offset(o);
                 }
                 let out = sa.show_rows(ui, 56.0, titles.len(), |ui, range| {
                     widgets::rail_gutter(ui);
@@ -3617,12 +3609,12 @@ impl App {
                     .id_salt("sch")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false]);
-                if follow && here {
-                    if let Some(o) =
+                if follow
+                    && here
+                    && let Some(o) =
                         crate::nav::follow_offset(idx, 54.0, &list_vis, ui.available_height())
-                    {
-                        sa = sa.vertical_scroll_offset(o);
-                    }
+                {
+                    sa = sa.vertical_scroll_offset(o);
                 }
                 let out = sa.show_rows(ui, 52.0, chans.len(), |ui, range| {
                     widgets::rail_gutter(ui);
@@ -3688,12 +3680,12 @@ impl App {
                     .id_salt("spr")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false]);
-                if follow && here {
-                    if let Some(o) =
+                if follow
+                    && here
+                    && let Some(o) =
                         crate::nav::follow_offset(idx, 54.0, &list_vis, ui.available_height())
-                    {
-                        sa = sa.vertical_scroll_offset(o);
-                    }
+                {
+                    sa = sa.vertical_scroll_offset(o);
                 }
                 let out = sa.show_rows(ui, 52.0, progs.len(), |ui, range| {
                     widgets::rail_gutter(ui);
@@ -3770,12 +3762,13 @@ impl App {
         if let Some(k) = open_title {
             let hit = titles[k].clone();
             let mut ci = hit.ids[0];
-            if hit.kind == Kind::Series && !hit.blurb.is_empty() {
-                if let Some(i) = hit.ids.iter().copied().find(|&i| {
+            if hit.kind == Kind::Series
+                && !hit.blurb.is_empty()
+                && let Some(i) = hit.ids.iter().copied().find(|&i| {
                     crate::model::episode_label(&self.lib.channels[i].name).1 == hit.blurb
-                }) {
-                    ci = i;
-                }
+                })
+            {
+                ci = i;
             }
             self.vod_cat = None;
             self.vod_query.clear();
@@ -3893,8 +3886,10 @@ mod vod_tests {
 #EXTINF:-1 group-title=\"Drama\",North S01E02\nhttp://s/series/u/p/2.mkv\n\
 #EXTINF:-1 group-title=\"Drama\",South S01E01\nhttp://s/series/u/p/3.mkv\n\
 #EXTINF:-1 group-title=\"Films\",Quiet Fields\nhttp://s/movie/u/p/9.mp4\n";
-        let mut lib = crate::model::Library::default();
-        lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        let mut lib = crate::model::Library {
+            channels: crate::m3u::parse(text, 1, 0).channels,
+            ..Default::default()
+        };
         lib.finish();
         let shows = vod_titles(&lib, Kind::Series, None, "");
         let names: Vec<_> = shows.iter().map(|(n, e)| (n.as_str(), e.len())).collect();

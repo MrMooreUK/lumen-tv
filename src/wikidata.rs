@@ -48,13 +48,13 @@ pub fn title_year(name: &str) -> Want {
     let mut keep = words.len();
     if let Some(last) = words.last() {
         let y = last.trim_matches(|c| c == '(' || c == ')');
-        if y.len() == 4 {
-            if let Ok(n) = y.parse::<u16>() {
-                if (1900..=2100).contains(&n) && words.len() > 1 {
-                    year = Some(n);
-                    keep -= 1;
-                }
-            }
+        if y.len() == 4
+            && let Ok(n) = y.parse::<u16>()
+            && (1900..=2100).contains(&n)
+            && words.len() > 1
+        {
+            year = Some(n);
+            keep -= 1;
         }
     }
     let title = words[..keep]

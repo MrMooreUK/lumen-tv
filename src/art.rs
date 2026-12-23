@@ -145,10 +145,10 @@ impl Art {
         s.slots.insert(url.to_string(), Slot::Pending);
         // Newest first: what is on screen now wins over what scrolled away.
         s.queue.push_front(url.to_string());
-        if s.queue.len() > MAX_QUEUE {
-            if let Some(old) = s.queue.pop_back() {
-                s.slots.remove(&old);
-            }
+        if s.queue.len() > MAX_QUEUE
+            && let Some(old) = s.queue.pop_back()
+        {
+            s.slots.remove(&old);
         }
         None
     }

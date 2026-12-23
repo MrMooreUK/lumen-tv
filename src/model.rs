@@ -83,7 +83,7 @@ pub fn show_name(name: &str) -> String {
     match find_ep(name) {
         Some((_, start, _)) if start > 0 => {
             let t = name[..start]
-                .trim_end_matches(|c: char| matches!(c, ' ' | '-' | '.' | '|' | '_' | ':' | '/'))
+                .trim_end_matches([' ', '-', '.', '|', '_', ':', '/'])
                 .trim();
             if !t.is_empty() {
                 return t.to_string();
@@ -234,16 +234,17 @@ fn episode_ok(season: u32, episode: u32) -> bool {
 fn find_sxe(b: &[u8]) -> Option<(EpMark, usize, usize)> {
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b's' && boundary(b, i) {
-            if let Some((season, j)) = read_num(b, i + 1) {
-                let k = skip_seps(b, j);
-                if k < b.len() && b[k] == b'e' {
-                    if let Some((episode, end)) = read_num(b, k + 1) {
-                        if episode_ok(season, episode) {
-                            return Some((EpMark { season, episode }, i, end));
-                        }
-                    }
-                }
+        if b[i] == b's'
+            && boundary(b, i)
+            && let Some((season, j)) = read_num(b, i + 1)
+        {
+            let k = skip_seps(b, j);
+            if k < b.len()
+                && b[k] == b'e'
+                && let Some((episode, end)) = read_num(b, k + 1)
+                && episode_ok(season, episode)
+            {
+                return Some((EpMark { season, episode }, i, end));
             }
         }
         i += 1;
@@ -254,16 +255,14 @@ fn find_sxe(b: &[u8]) -> Option<(EpMark, usize, usize)> {
 fn find_nxn(b: &[u8]) -> Option<(EpMark, usize, usize)> {
     let mut i = 0;
     while i < b.len() {
-        if boundary(b, i) {
-            if let Some((season, j)) = read_num(b, i) {
-                if j < b.len() && (b[j] == b'x') {
-                    if let Some((episode, end)) = read_num(b, j + 1) {
-                        if episode_ok(season, episode) {
-                            return Some((EpMark { season, episode }, i, end));
-                        }
-                    }
-                }
-            }
+        if boundary(b, i)
+            && let Some((season, j)) = read_num(b, i)
+            && j < b.len()
+            && (b[j] == b'x')
+            && let Some((episode, end)) = read_num(b, j + 1)
+            && episode_ok(season, episode)
+        {
+            return Some((EpMark { season, episode }, i, end));
         }
         i += 1;
     }
@@ -286,17 +285,17 @@ fn find_season_phrase(b: &[u8]) -> Option<(EpMark, usize, usize)> {
                     } else {
                         None
                     };
-                    if let Some(wlen) = word {
-                        if boundary(b, p) {
-                            let mut q = skip_seps(b, p + wlen);
-                            if q < b.len() && b[q] == b'.' {
-                                q = skip_seps(b, q + 1);
-                            }
-                            if let Some((episode, end)) = read_num(b, q) {
-                                if episode_ok(season, episode) {
-                                    return Some((EpMark { season, episode }, i, end));
-                                }
-                            }
+                    if let Some(wlen) = word
+                        && boundary(b, p)
+                    {
+                        let mut q = skip_seps(b, p + wlen);
+                        if q < b.len() && b[q] == b'.' {
+                            q = skip_seps(b, q + 1);
+                        }
+                        if let Some((episode, end)) = read_num(b, q)
+                            && episode_ok(season, episode)
+                        {
+                            return Some((EpMark { season, episode }, i, end));
                         }
                     }
                     p += 1;
@@ -333,15 +332,14 @@ pub fn genres(kind: Kind, group: &str) -> Vec<String> {
         if name.is_empty() {
             continue;
         }
-        if kind == Kind::Series {
-            if let Some(rest) = name
+        if kind == Kind::Series
+            && let Some(rest) = name
                 .strip_prefix("TV ")
                 .or_else(|| name.strip_prefix("tv "))
-            {
-                let rest = rest.trim();
-                if !rest.is_empty() {
-                    name = rest;
-                }
+        {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                name = rest;
             }
         }
         if seen.insert(name.to_lowercase()) {
@@ -522,6 +520,26 @@ pub fn hue_of(s: &str) -> f32 {
         h = h.wrapping_mul(16777619);
     }
     (h % 360) as f32 / 360.0
+}
+
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .filter(|w| w.chars().next().is_some_and(|c| c.is_alphanumeric()))
+        .collect();
+    let mut s: String = words
+        .iter()
+        .take(2)
+        .filter_map(|w| w.chars().next())
+        .collect();
+    if s.chars().count() < 2 {
+        s = name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(2)
+            .collect();
+    }
+    s.to_uppercase()
 }
 
 #[cfg(test)]
@@ -712,24 +730,4 @@ mod tests {
         assert!(new.channels[3].sched.is_none());
         assert_eq!(new.schedules.len(), 2);
     }
-}
-
-pub fn initials(name: &str) -> String {
-    let words: Vec<&str> = name
-        .split_whitespace()
-        .filter(|w| w.chars().next().map_or(false, |c| c.is_alphanumeric()))
-        .collect();
-    let mut s: String = words
-        .iter()
-        .take(2)
-        .filter_map(|w| w.chars().next())
-        .collect();
-    if s.chars().count() < 2 {
-        s = name
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .take(2)
-            .collect();
-    }
-    s.to_uppercase()
 }

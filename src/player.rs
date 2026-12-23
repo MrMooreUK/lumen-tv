@@ -367,6 +367,7 @@ fn fetch_text(url: &str, ua: &str) -> Result<(String, String), String> {
 
 /// Record an HLS stream: pick the best quality, then keep fetching the playlist and appending
 /// each new piece until `stop_at`, the stop button, or the end of the stream.
+#[allow(clippy::too_many_arguments)] // one recording job, split further would only add a struct
 fn record_hls(
     mut text: String,
     mut base: String,
@@ -388,10 +389,9 @@ fn record_hls(
                     .find_map(|kv| kv.trim().strip_prefix("BANDWIDTH="))
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0);
-            } else if !l.is_empty() && !l.starts_with('#') {
-                if best.as_ref().is_none_or(|b| bw > b.0) {
-                    best = Some((bw, l.to_string()));
-                }
+            } else if !l.is_empty() && !l.starts_with('#') && best.as_ref().is_none_or(|b| bw > b.0)
+            {
+                best = Some((bw, l.to_string()));
             }
         }
         let (_, v) = best.ok_or("Empty stream playlist")?;

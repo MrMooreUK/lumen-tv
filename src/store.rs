@@ -77,10 +77,10 @@ impl PlaylistSource {
     }
     pub fn epg_urls(&self) -> Vec<String> {
         let mut v = self.epg.clone();
-        if let Some(u) = xtream_epg_from_playlist(&self.playlist_url()) {
-            if !v.contains(&u) {
-                v.push(u);
-            }
+        if let Some(u) = xtream_epg_from_playlist(&self.playlist_url())
+            && !v.contains(&u)
+        {
+            v.push(u);
         }
         v
     }
@@ -449,7 +449,7 @@ pub fn load() -> (Saved, Option<String>) {
 static SAVE_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 enum Read {
-    Ok(Saved),
+    Ok(Box<Saved>),
     Missing,
     Damaged,
     Unreadable(String),
@@ -460,7 +460,9 @@ fn read(path: &std::path::Path) -> Read {
     // A storage error at boot can be brief: try three times.
     for attempt in 0..3 {
         match std::fs::read(path) {
-            Ok(b) => return serde_json::from_slice(&b).map_or(Read::Damaged, Read::Ok),
+            Ok(b) => {
+                return serde_json::from_slice(&b).map_or(Read::Damaged, |s| Read::Ok(Box::new(s)));
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
             Err(e) => last = e.to_string(),
         }
@@ -521,7 +523,7 @@ fn load_raw(d: &std::path::Path) -> (Saved, Option<String>) {
     let main = d.join("state.json");
     let prev = d.join("state.json.prev");
     let damaged = match read(&main) {
-        Read::Ok(s) => return (s, None),
+        Read::Ok(s) => return (*s, None),
         Read::Unreadable(e) => {
             SAVE_BLOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
             return (
@@ -545,7 +547,7 @@ fn load_raw(d: &std::path::Path) -> (Saved, Option<String>) {
     match read(&prev) {
         Read::Ok(s) => {
             let msg = damaged.then(|| "Saved settings were damaged. The previous saved copy was restored; recent changes may be missing.".to_string());
-            (s, msg)
+            (*s, msg)
         }
         _ if !damaged => (Saved::default(), None),
         _ => {
@@ -576,8 +578,9 @@ static SAVE_WRITE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 /// a large fraction of a second on a TV) run on a background thread, so playback and scrolling
 /// don't hitch. If saves pile up, only the newest is written.
 pub fn save_in_background(s: &Saved) {
+    type SaveJob = (u64, Vec<u8>);
     use std::sync::mpsc::{Sender, channel};
-    static TX: std::sync::Mutex<Option<Sender<(u64, Vec<u8>)>>> = std::sync::Mutex::new(None);
+    static TX: std::sync::Mutex<Option<Sender<SaveJob>>> = std::sync::Mutex::new(None);
     if SAVE_BLOCKED.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -585,7 +588,7 @@ pub fn save_in_background(s: &Saved) {
     let seq = SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let mut tx = TX.lock().unwrap();
     let tx = tx.get_or_insert_with(|| {
-        let (tx, rx) = channel::<(u64, Vec<u8>)>();
+        let (tx, rx) = channel::<SaveJob>();
         std::thread::spawn(move || {
             while let Ok(mut job) = rx.recv() {
                 while let Ok(newer) = rx.try_recv() {
@@ -752,8 +755,10 @@ mod tests {
         let (_, msg) = super::load_from(&d);
         assert!(msg.is_none());
         // Two saves: the first becomes state.json.prev.
-        let mut s = super::Saved::default();
-        s.favorites = vec!["one".into()];
+        let mut s = super::Saved {
+            favorites: vec!["one".into()],
+            ..Default::default()
+        };
         super::save_to(&d, &s);
         s.favorites = vec!["two".into()];
         super::save_to(&d, &s);

@@ -498,10 +498,8 @@ impl Nav {
                                 self.back_long = true;
                                 self.pending.push(Btn::LongBack);
                             }
-                        } else if !*pressed {
-                            if self.back_down.take().is_some() && !self.back_long {
-                                self.pending.push(Btn::Back);
-                            }
+                        } else if !*pressed && self.back_down.take().is_some() && !self.back_long {
+                            self.pending.push(Btn::Back);
                         }
                         continue;
                     }
@@ -588,10 +586,8 @@ impl Nav {
                                     self.ok_long = true;
                                     self.pending.push(Btn::LongOk);
                                 }
-                            } else if !*pressed {
-                                if self.ok_down.take().is_some() && !self.ok_long {
-                                    self.pending.push(Btn::Ok);
-                                }
+                            } else if !*pressed && self.ok_down.take().is_some() && !self.ok_long {
+                                self.pending.push(Btn::Ok);
                             }
                         }
                         Key::MediaPlayPause => {
@@ -714,7 +710,7 @@ impl App {
         self.nav.idx = 0;
         if s == Screen::Tv {
             let list = self.cat_list(self.cat);
-            if self.sel.map_or(true, |x| !list.contains(&x)) {
+            if self.sel.is_none_or(|x| !list.contains(&x)) {
                 self.sel = list.first().copied();
             }
             if list.is_empty() {
@@ -724,7 +720,7 @@ impl App {
         }
     }
 
-    fn to_rail(&mut self) {
+    fn focus_rail(&mut self) {
         self.nav.rail = NAV.iter().position(|n| n.0 == self.screen).unwrap_or(0);
         self.nav.zone = Zone::Rail;
     }
@@ -1052,7 +1048,7 @@ impl App {
     pub fn nav_step(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         self.nav.poll(now, ctx);
-        let btns: Vec<Btn> = self.nav.pending.drain(..).collect();
+        let btns: Vec<Btn> = std::mem::take(&mut self.nav.pending);
         for b in btns {
             // A keyboard, menu or PIN pad in front drops a half-typed number.
             self.num_drop_behind_overlay();
@@ -1230,7 +1226,7 @@ impl App {
         {
             match b {
                 Ok => self.open_add_playlist(),
-                Left => self.to_rail(),
+                Left => self.focus_rail(),
                 _ => {}
             }
             return;
@@ -1244,7 +1240,7 @@ impl App {
                 // Any other section: Back returns to Live TV and counts as the first press.
                 Back => {
                     self.go_screen(Screen::Tv);
-                    self.to_rail();
+                    self.focus_rail();
                     self.arm_exit(now);
                 }
                 _ => {}
@@ -1271,7 +1267,7 @@ impl App {
                     Ok | Right => {
                         let list = self.cat_list(self.cat);
                         if !list.is_empty() {
-                            if self.sel.map_or(true, |s| !list.contains(&s)) {
+                            if self.sel.is_none_or(|s| !list.contains(&s)) {
                                 self.sel = Some(list[0]);
                             }
                             self.scroll_to_sel = true;
@@ -1279,7 +1275,7 @@ impl App {
                         }
                     }
                     LongOk => self.cat_menu(),
-                    Left | Back => self.to_rail(),
+                    Left | Back => self.focus_rail(),
                     _ => {}
                 }
             }
@@ -1315,11 +1311,9 @@ impl App {
                         }
                     }
                     Left | Back => self.nav.zone = Zone::Groups,
-                    Right => {
-                        if self.sel.is_some() {
-                            self.nav.zone = Zone::Actions;
-                            self.nav.idx = 0;
-                        }
+                    Right if self.sel.is_some() => {
+                        self.nav.zone = Zone::Actions;
+                        self.nav.idx = 0;
                     }
                     _ => {}
                 }
@@ -1395,7 +1389,7 @@ impl App {
                         self.nav.zone = Zone::GuideGrid;
                         self.guide_focus_first();
                     }
-                    Back | Up => self.to_rail(),
+                    Back | Up => self.focus_rail(),
                     _ => {}
                 }
             }
@@ -1404,7 +1398,7 @@ impl App {
                     let list = self.guide_list(self.guide_cat);
                     let at_top = self
                         .guide_sel
-                        .map_or(true, |(ci, _)| list.first() == Some(&ci));
+                        .is_none_or(|(ci, _)| list.first() == Some(&ci));
                     if at_top {
                         self.nav.zone = Zone::GuideCats;
                         self.nav.idx = 0;
@@ -1425,7 +1419,7 @@ impl App {
                         self.programme_menu(ci, st);
                     }
                 }
-                Back => self.to_rail(),
+                Back => self.focus_rail(),
                 _ => {}
             },
             // ---------------- Movies & shows
@@ -1451,7 +1445,7 @@ impl App {
                         self.nav.zone = Zone::VodGrid;
                         self.nav.vod_focus = 0;
                     }
-                    Left | Back => self.to_rail(),
+                    Left | Back => self.focus_rail(),
                     _ => {}
                 }
             }
@@ -1460,7 +1454,7 @@ impl App {
                 let cols = self.nav.vod_cols.max(1);
                 let f = self.nav.vod_focus.min(n.saturating_sub(1));
                 match b {
-                    Left if f % cols == 0 => self.nav.zone = Zone::VodCats,
+                    Left if f.is_multiple_of(cols) => self.nav.zone = Zone::VodCats,
                     Left => self.nav.vod_focus = f - 1,
                     Right => self.nav.vod_focus = step(f, n, 1),
                     Up if f < cols => {
@@ -1567,7 +1561,7 @@ impl App {
                         self.nav.zone = Zone::SearchPrograms;
                     }
                 }
-                Left | Back => self.to_rail(),
+                Left | Back => self.focus_rail(),
                 _ => {}
             },
             Zone::SearchTitles | Zone::SearchChannels | Zone::SearchPrograms => {
@@ -1605,7 +1599,7 @@ impl App {
                             self.nav.zone = nz;
                             self.nav.idx = 0;
                         }
-                        None => self.to_rail(),
+                        None => self.focus_rail(),
                     },
                     Ok => self.nav.fire = Some((z, self.nav.idx)),
                     LongOk => self.nav.fire = Some((z, usize::MAX - self.nav.idx)),
@@ -1639,7 +1633,7 @@ impl App {
                     self.nav.page_last = None;
                     ctx.memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
                 } else if b == Back || (vertical && b == Left) || (!vertical && b == Up) {
-                    self.to_rail();
+                    self.focus_rail();
                 }
             }
             Zone::Page => {
@@ -1787,16 +1781,16 @@ impl App {
                 MenuAct::RecordNow(ci),
             ),
         ];
-        if c.catchup.is_some() {
-            if let Some(pg) = self.lib.program_at(ci, self.now) {
-                items.insert(
-                    1,
-                    (
-                        "Watch from start".to_string(),
-                        MenuAct::FromStart(ci, pg.start, pg.stop),
-                    ),
-                );
-            }
+        if c.catchup.is_some()
+            && let Some(pg) = self.lib.program_at(ci, self.now)
+        {
+            items.insert(
+                1,
+                (
+                    "Watch from start".to_string(),
+                    MenuAct::FromStart(ci, pg.start, pg.stop),
+                ),
+            );
         }
         // In Favorites or a list on Live TV, channels can be put in order.
         if self.screen == Screen::Tv
@@ -1929,34 +1923,33 @@ impl App {
         if self.playing.as_ref().and_then(|p| p.channel).is_some() {
             items.push(("Multi-view".into(), MenuAct::MultiList));
         }
-        if let Some(ci) = self.playing.as_ref().and_then(|p| p.item) {
-            if self
+        if let Some(ci) = self.playing.as_ref().and_then(|p| p.item)
+            && self
                 .lib
                 .channels
                 .get(ci)
                 .is_some_and(|c| c.kind != Kind::Live)
-            {
-                let on = self.s.watch_later.contains(&self.lib.channels[ci].key);
-                items.push((
-                    if on {
-                        "Remove from Watch later"
-                    } else {
-                        "Watch later"
-                    }
-                    .into(),
-                    MenuAct::WatchLater(ci),
-                ));
-                let seen = self.s.watched.contains(&self.lib.channels[ci].key);
-                items.push((
-                    if seen {
-                        "Mark as unwatched"
-                    } else {
-                        "Mark as watched"
-                    }
-                    .into(),
-                    MenuAct::Watched(ci),
-                ));
-            }
+        {
+            let on = self.s.watch_later.contains(&self.lib.channels[ci].key);
+            items.push((
+                if on {
+                    "Remove from Watch later"
+                } else {
+                    "Watch later"
+                }
+                .into(),
+                MenuAct::WatchLater(ci),
+            ));
+            let seen = self.s.watched.contains(&self.lib.channels[ci].key);
+            items.push((
+                if seen {
+                    "Mark as unwatched"
+                } else {
+                    "Mark as watched"
+                }
+                .into(),
+                MenuAct::Watched(ci),
+            ));
         }
         self.open_menu("Player", items);
     }
@@ -2414,7 +2407,7 @@ impl App {
     fn pin_btn(&mut self, b: Btn, now: f64) {
         let k = self.nav.pin_key;
         match b {
-            Btn::Left if k % 3 > 0 => self.nav.pin_key -= 1,
+            Btn::Left if !k.is_multiple_of(3) => self.nav.pin_key -= 1,
             Btn::Right if k % 3 < 2 => self.nav.pin_key += 1,
             Btn::Up if k >= 3 => self.nav.pin_key -= 3,
             Btn::Down if k < 9 => self.nav.pin_key += 3,
@@ -2433,16 +2426,16 @@ impl App {
                 }
             }
             d => {
-                if let Some((_, code)) = self.pin.as_mut() {
-                    if code.len() < crate::store::PIN_DIGITS {
-                        code.push_str(d);
-                    }
+                if let Some((_, code)) = self.pin.as_mut()
+                    && code.len() < crate::store::PIN_DIGITS
+                {
+                    code.push_str(d);
                 }
                 // The original checks the PIN as soon as 4 digits are in (C2345.m5231).
                 if self
                     .pin
                     .as_ref()
-                    .map_or(false, |(_, c)| c.len() == crate::store::PIN_DIGITS)
+                    .is_some_and(|(_, c)| c.len() == crate::store::PIN_DIGITS)
                 {
                     self.pin_submit(now);
                 }
@@ -2757,7 +2750,7 @@ impl App {
 /// the target to open).
 pub fn field(
     ui: &mut egui::Ui,
-    value: &mut String,
+    value: &str,
     hint: &str,
     width: f32,
     password: bool,
@@ -2788,7 +2781,7 @@ pub fn field(
     } else if password {
         ("•".repeat(value.chars().count()), t.text)
     } else {
-        (value.clone(), t.text)
+        (value.to_string(), t.text)
     };
     let g = crate::widgets::fit(p, &text, t.font(14.0), col, r.width() - 20.0);
     p.galley(
@@ -2938,8 +2931,10 @@ mod tests {
         let ctx = egui::Context::default();
         let (_, pal) = frame(&ctx, vec![], 0.0);
         let mut kept = input(vec![press(Key::ArrowLeft), press(Key::ArrowRight)], 0.1);
-        let mut nav = Nav::default();
-        nav.theme_focus = Some(pal);
+        let mut nav = Nav {
+            theme_focus: Some(pal),
+            ..Nav::default()
+        };
         nav.capture(&mut kept, Capture::BackOnly, false, false, Some(pal));
         assert!(kept.events.is_empty());
         assert_eq!(nav.theme_nudge, 1);
@@ -2982,8 +2977,10 @@ mod tests {
 
     #[test]
     fn left_elsewhere_on_a_page_still_moves_focus() {
-        let mut nav = Nav::default();
-        nav.theme_focus = Some(egui::Id::NULL.with("palette"));
+        let mut nav = Nav {
+            theme_focus: Some(egui::Id::NULL.with("palette")),
+            ..Nav::default()
+        };
         let mut raw = raw_press(Key::ArrowLeft);
         nav.capture(
             &mut raw,
@@ -3068,8 +3065,10 @@ mod tests {
     #[test]
     fn number_finds_the_visible_channel() {
         let text = "#EXTM3U\n#EXTINF:-1,One\nhttp://a/1.ts\n#EXTINF:-1 tvg-chno=\"7\",Seven\nhttp://a/7.ts\n#EXTINF:-1 tvg-chno=\"7\",Other seven\nhttp://b/7.ts\n";
-        let mut lib = crate::model::Library::default();
-        lib.channels = crate::m3u::parse(text, 1, 0).channels;
+        let mut lib = crate::model::Library {
+            channels: crate::m3u::parse(text, 1, 0).channels,
+            ..Default::default()
+        };
         lib.finish();
         let mut hidden = std::collections::HashSet::new();
         assert_eq!(

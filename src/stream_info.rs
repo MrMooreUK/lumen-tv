@@ -211,6 +211,7 @@ pub fn sample() -> Info {
 
 /// Draw the panel in the top-right title-safe corner. `compact` forces one line (also used
 /// while an error card is up, so the two never overlap).
+#[allow(clippy::too_many_arguments)] // one paint call, each argument is a distinct input
 pub fn paint(
     p: &Painter,
     screen: Rect,

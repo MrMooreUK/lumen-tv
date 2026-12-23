@@ -456,10 +456,10 @@ impl App {
             self.dirty = true;
             self.toast("Reminder is deleted", now);
         }
-        if let Some(key) = watch {
-            if let Some(i) = self.lib.by_key.get(&key).copied() {
-                self.play(i, now);
-            }
+        if let Some(key) = watch
+            && let Some(i) = self.lib.by_key.get(&key).copied()
+        {
+            self.play(i, now);
         }
     }
 
@@ -947,7 +947,7 @@ impl App {
                         ui.label("Playlist name");
                         ask = ask.or(field(
                             ui,
-                            &mut f.pl_name,
+                            &f.pl_name,
                             "My provider",
                             420.0,
                             false,
@@ -959,7 +959,7 @@ impl App {
                             ui.label("Playlist URL or file");
                             ask = ask.or(field(
                                 ui,
-                                &mut f.pl_loc,
+                                &f.pl_loc,
                                 "https://…/playlist.m3u",
                                 420.0,
                                 false,
@@ -971,7 +971,7 @@ impl App {
                             ui.label("Portal address");
                             ask = ask.or(field(
                                 ui,
-                                &mut f.pl_loc,
+                                &f.pl_loc,
                                 "http://server/stalker_portal/c/",
                                 420.0,
                                 false,
@@ -982,7 +982,7 @@ impl App {
                             ui.label("MAC address");
                             ask = ask.or(field(
                                 ui,
-                                &mut f.xt_user,
+                                &f.xt_user,
                                 "00:1A:79:00:00:00",
                                 420.0,
                                 false,
@@ -994,7 +994,7 @@ impl App {
                             ui.label("Server address");
                             ask = ask.or(field(
                                 ui,
-                                &mut f.pl_loc,
+                                &f.pl_loc,
                                 "http://server:port",
                                 420.0,
                                 false,
@@ -1005,7 +1005,7 @@ impl App {
                             ui.label("Username");
                             ask = ask.or(field(
                                 ui,
-                                &mut f.xt_user,
+                                &f.xt_user,
                                 "",
                                 420.0,
                                 false,
@@ -1016,7 +1016,7 @@ impl App {
                             ui.label("Password");
                             ask = ask.or(field(
                                 ui,
-                                &mut f.xt_pass,
+                                &f.xt_pass,
                                 "",
                                 420.0,
                                 true,
@@ -1028,7 +1028,7 @@ impl App {
                         ui.label("EPG URL (optional)");
                         ask = ask.or(field(
                             ui,
-                            &mut f.pl_epg,
+                            &f.pl_epg,
                             "XMLTV, .xml or .xml.gz",
                             420.0,
                             false,
@@ -1158,7 +1158,7 @@ impl App {
             ui.horizontal(|ui| {
                 ask = ask.or(field(
                     ui,
-                    &mut self.forms.epg_add,
+                    &self.forms.epg_add,
                     "Add EPG URL to first enabled playlist",
                     420.0,
                     false,
@@ -1167,10 +1167,10 @@ impl App {
                 ));
                 if ui.button("Add source").clicked() && !self.forms.epg_add.trim().is_empty() {
                     let u = self.forms.epg_add.trim().to_string();
-                    if let Some(pl) = self.s.playlists.iter_mut().find(|p| p.enabled) {
-                        if !pl.epg.contains(&u) {
-                            pl.epg.push(u);
-                        }
+                    if let Some(pl) = self.s.playlists.iter_mut().find(|p| p.enabled)
+                        && !pl.epg.contains(&u)
+                    {
+                        pl.epg.push(u);
                     }
                     self.forms.epg_add.clear();
                     reload = true;
@@ -1291,12 +1291,11 @@ impl App {
                 )
             });
         }
-        if resp.clicked() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if let Some(i) = theme::theme_at(pos, n, grid.min, cols, sw, sh, gap) {
-                    pick = Some(i);
-                }
-            }
+        if resp.clicked()
+            && let Some(pos) = resp.interact_pointer_pos()
+            && let Some(i) = theme::theme_at(pos, n, grid.min, cols, sw, sh, gap)
+        {
+            pick = Some(i);
         }
         let shown = pick.unwrap_or(cur);
         let p = ui.painter();
@@ -1453,7 +1452,7 @@ impl App {
                 ui.label("User-Agent");
                 ask = ask.or(field(
                     ui,
-                    &mut st.user_agent,
+                    &st.user_agent,
                     "Default",
                     380.0,
                     false,
@@ -1587,7 +1586,7 @@ impl App {
                 ui.label("Recordings folder");
                 ask = ask.or(field(
                     ui,
-                    &mut st.recordings_dir,
+                    &st.recordings_dir,
                     "",
                     380.0,
                     false,
@@ -1667,7 +1666,7 @@ impl App {
         ui.horizontal(|ui| {
             ask = ask.or(field(
                 ui,
-                &mut self.forms.pin_new,
+                &self.forms.pin_new,
                 "New PIN (4 digits)",
                 180.0,
                 true,

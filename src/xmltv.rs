@@ -97,11 +97,7 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
     let mut cur_ch: Option<String> = None;
     let mut field = Field::None;
     let mut text = String::new();
-    loop {
-        let ev = match r.read_event_into(&mut buf) {
-            Ok(e) => e,
-            Err(_) => break,
-        };
+    while let Ok(ev) = r.read_event_into(&mut buf) {
         match ev {
             Event::Start(ref e) | Event::Empty(ref e)
                 if field != Field::None
@@ -216,24 +212,24 @@ pub fn parse<R: BufRead>(src: R, keep_from: i64, keep_to: i64, shift: i64) -> Gu
                     let v = text.trim().to_string();
                     match field {
                         Field::Title => {
-                            if let Some((_, p)) = cur.as_mut() {
-                                if p.title.is_empty() {
-                                    p.title = v;
-                                }
+                            if let Some((_, p)) = cur.as_mut()
+                                && p.title.is_empty()
+                            {
+                                p.title = v;
                             }
                         }
                         Field::Desc => {
-                            if let Some((_, p)) = cur.as_mut() {
-                                if p.desc.is_empty() {
-                                    p.desc = v.split_whitespace().collect::<Vec<_>>().join(" ");
-                                }
+                            if let Some((_, p)) = cur.as_mut()
+                                && p.desc.is_empty()
+                            {
+                                p.desc = v.split_whitespace().collect::<Vec<_>>().join(" ");
                             }
                         }
                         Field::Category => {
-                            if let Some((_, p)) = cur.as_mut() {
-                                if p.category.is_empty() {
-                                    p.category = v;
-                                }
+                            if let Some((_, p)) = cur.as_mut()
+                                && p.category.is_empty()
+                            {
+                                p.category = v;
                             }
                         }
                         Field::DisplayName => {

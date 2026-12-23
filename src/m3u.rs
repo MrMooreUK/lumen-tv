@@ -166,10 +166,10 @@ pub fn parse(text: &str, playlist: u64, start_number: u32) -> Parsed {
             continue;
         } else if let Some(mut c) = pending.take() {
             c.url = line.to_string();
-            if c.group.is_empty() {
-                if let Some(g) = grp.take() {
-                    c.group = g;
-                }
+            if c.group.is_empty()
+                && let Some(g) = grp.take()
+            {
+                c.group = g;
             }
             if c.user_agent.is_none() {
                 c.user_agent = ua.take();
