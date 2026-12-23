@@ -26,6 +26,7 @@ Coverage notes:
 | TV shows, seasons and episodes | Screen `Shows` ("TV Shows"), `series_page` in `src/screens.rs` | `src/screens.rs`, `src/model.rs` (episode titles), `src/xtream.rs`, `src/app.rs` (`next_episode_follows_season_order`, smoke) |
 | Film and show details, ratings, artwork | `vod_detail` in `src/screens.rs`; `src/xtream.rs`, `src/wikidata.rs`, `src/art.rs` | `src/app.rs` (`film_details_and_poster_rating_fit_above_the_buttons`), `src/screens.rs`, `src/xtream.rs`, `src/wikidata.rs`, `src/art.rs` |
 | Search | Screen `Search`, `App::search` in `src/screens.rs`; matching and results in `src/search.rs` | `src/search.rs` (case, accents, punctuation, word order, hidden channels and groups, ended programmes), `src/app.rs` (guide update, smoke) |
+| Voice search (Mic key on the search keyboard; text cleaning is unit-tested, not yet verified on an Android TV) | `osk_rows_for`, `voice_*` in `src/nav.rs`, `src/overlays.rs`; `src/platform.rs`; `android/java/tv/lumen/player/MainActivity.java` | `src/search.rs` (`sanitise_voice_query`, voice result into search, stale results), `src/nav.rs` (Mic key layout) |
 | Favourites, custom lists, moving and hiding groups and channels | Groups column on `Tv` and `Guide`, `Cat` in `src/app.rs`; Hold OK menu in `src/overlays.rs` | `src/nav.rs` (`moving_a_group_reorders_and_hiding_drops_it_and_its_channels`, `lists_keep_their_order_and_channels_move_inside_them`), `src/app.rs` (hidden channels skipped when zapping) |
 
 ## Library

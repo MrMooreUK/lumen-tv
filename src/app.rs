@@ -269,6 +269,10 @@ pub struct App {
     pub nav: Nav,
     pub menu: Option<Menu>,
     pub osk: Option<Osk>,
+    /// The speech screen is open and its answer has not come back yet.
+    pub voice_pending: bool,
+    /// The Mic key could not open the speech screen (a toast says so next frame).
+    pub voice_failed: bool,
     /// Phone link (QR code → small web form on the home network), started on first use.
     pub phone: Option<crate::phone::PhoneLink>,
     pub phone_failed: bool,
@@ -455,6 +459,8 @@ impl App {
             nav: Nav::default(),
             menu: None,
             osk: None,
+            voice_pending: false,
+            voice_failed: false,
             phone: None,
             phone_failed: false,
             ui_ctx: None,
@@ -2839,6 +2845,7 @@ impl App {
         self.speed_overlay(ctx);
         self.pin_overlay(ctx, now);
         self.menu_overlay(ctx, now);
+        self.voice_poll(ctx);
         self.osk_overlay(ctx);
     }
 

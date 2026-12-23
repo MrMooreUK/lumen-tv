@@ -5,7 +5,7 @@
 - Latest version: 2.3.2
 - Package: tv.lumen.player
 - Runs on: Android TV and Google TV, Android 7.0 or newer
-- Privacy: no ads, no analytics or tracking code. The app contacts your playlist provider, GitHub (update checks) and Wikidata (film and show ratings, can be turned off in Settings).
+- Privacy: no ads, no analytics or tracking code. The app contacts your playlist provider, GitHub (update checks) and Wikidata (film and show ratings, can be turned off in Settings). Voice search is optional: the app records and sends no audio itself, but the TV's built-in speech service it hands the request to may send what you say to Google or the TV maker.
 
 ## Links
 

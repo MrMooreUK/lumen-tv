@@ -353,7 +353,7 @@ impl App {
         let Some(o) = self.osk.as_ref() else { return };
         let t = self.t;
         let ring = self.nav.show_focus();
-        let rows = crate::nav::osk_rows(o.upper);
+        let rows = crate::nav::osk_rows_for(o.upper, crate::nav::osk_mic(o.target));
         let shown = if o.password {
             "•".repeat(o.text.chars().count())
         } else {
@@ -421,6 +421,53 @@ impl App {
             self.osk_press(l);
         } else if resp.should_close() {
             self.osk = None;
+        }
+    }
+
+    /// The Mic key: hand the search to the TV's speech screen. The answer is picked up by
+    /// `voice_poll`.
+    pub fn voice_start(&mut self) {
+        if self.voice_pending {
+            return;
+        }
+        if crate::platform::start_voice() {
+            self.voice_pending = true;
+        } else {
+            self.voice_failed = true;
+        }
+    }
+
+    /// Each frame while the speech screen is open: take its answer when it arrives.
+    pub fn voice_poll(&mut self, ctx: &egui::Context) {
+        if self.voice_failed {
+            self.voice_failed = false;
+            let now = ctx.input(|i| i.time);
+            self.toast("Voice search is not available.", now);
+        }
+        if !self.voice_pending {
+            return;
+        }
+        match crate::platform::poll_voice_result() {
+            Some(raw) => {
+                self.voice_pending = false;
+                self.voice_result(&raw);
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(250)),
+        }
+    }
+
+    /// What the speech screen heard. It goes into the search box and runs like Done. Nothing
+    /// usable, or a keyboard that is no longer the search box, leaves everything as it was.
+    pub fn voice_result(&mut self, raw: &str) {
+        let Some(text) = crate::search::sanitise_voice_query(raw) else {
+            return;
+        };
+        match self.osk.as_mut() {
+            Some(o) if o.target == crate::nav::OskTarget::Query => {
+                o.text = text;
+                self.osk_press("Done");
+            }
+            _ => {}
         }
     }
 
