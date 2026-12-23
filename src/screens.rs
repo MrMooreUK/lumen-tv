@@ -1,9 +1,10 @@
 //! Live TV, TV guide, movies & shows, search screens.
 
-use crate::app::{App, Cat, Screen, SearchTitle, VodCache, day_label, hm};
+use crate::app::{App, Cat, Screen, VodCache, day_label, hm};
 use crate::m3u;
 use crate::model::{Kind, initials};
 use crate::nav::Zone;
+use crate::search::Needle;
 use crate::theme::{self, INFO_CHANNEL_TEXT, INFO_DESC_TEXT, INFO_TITLE_TEXT, alpha};
 use crate::widgets::{self, Icon};
 use eframe::egui::{
@@ -3371,89 +3372,21 @@ impl App {
             });
             return;
         }
+        // Programmes that have ended drop out of the results, so the key follows the minute.
+        let stamp = (self.version, self.now / 60);
         let fresh = self
             .search_cache
             .as_ref()
-            .is_none_or(|(qq, v, _, _, _)| *qq != q || *v != self.version);
+            .is_none_or(|(qq, st, _)| *qq != q || *st != stamp);
         if fresh {
-            let mut titles: Vec<SearchTitle> = vec![];
-            let mut seen: std::collections::HashMap<(Kind, String), usize> =
-                std::collections::HashMap::new();
-            for kind in [Kind::Movie, Kind::Series] {
-                let list = if kind == Kind::Movie {
-                    &self.lib.movies
-                } else {
-                    &self.lib.series
-                };
-                for &i in list {
-                    let name = &self.lib.channels[i].name;
-                    let show = if kind == Kind::Series {
-                        show_name(name)
-                    } else {
-                        name.clone()
-                    };
-                    let (_, episode) = crate::model::episode_label(name);
-                    let show_l = show.to_lowercase();
-                    let episode_l = episode.to_lowercase();
-                    if !show_l.contains(&q)
-                        && !name.to_lowercase().contains(&q)
-                        && !episode_l.contains(&q)
-                    {
-                        continue;
-                    }
-                    let matched_episode =
-                        kind == Kind::Series && !show_l.contains(&q) && episode_l.contains(&q);
-                    match seen.get(&(kind, show.clone())) {
-                        Some(&k) => {
-                            titles[k].ids.push(i);
-                            if titles[k].blurb.is_empty() && matched_episode {
-                                titles[k].blurb = episode.clone();
-                            }
-                        }
-                        None => {
-                            if titles.len() >= 80 {
-                                continue;
-                            }
-                            seen.insert((kind, show.clone()), titles.len());
-                            titles.push(SearchTitle {
-                                kind,
-                                title: show,
-                                ids: vec![i],
-                                blurb: if matched_episode {
-                                    episode
-                                } else {
-                                    String::new()
-                                },
-                            });
-                        }
-                    }
-                }
-            }
-            let chans: Vec<usize> = self
-                .lib
-                .live
-                .iter()
-                .copied()
-                .filter(|i| self.lib.channels[*i].name.to_lowercase().contains(&q))
-                .take(200)
-                .collect();
-            let mut progs = vec![];
-            'outer: for &ci in &self.lib.live {
-                let s = self.lib.schedule(ci);
-                let from = s.partition_point(|p| p.stop <= self.now);
-                for (k, pg) in s.iter().enumerate().skip(from) {
-                    if pg.title.to_lowercase().contains(&q) {
-                        progs.push((ci, k));
-                        if progs.len() >= 200 {
-                            break 'outer;
-                        }
-                    }
-                }
-            }
-            progs.sort_by_key(|(ci, k)| self.lib.schedule(*ci)[*k].start);
-            self.search_cache = Some((q.clone(), self.version, titles, chans, progs));
+            let hits = self.search_hits(&Needle::new(&q));
+            self.search_cache = Some((q.clone(), stamp, Rc::new(hits)));
         }
-        let (_, _, titles, chans, progs) = self.search_cache.clone().unwrap();
+        let Some((_, _, hits)) = &self.search_cache else {
+            return;
+        };
+        let hits = Rc::clone(hits);
+        let (titles, chans, progs) = (&hits.titles, &hits.chans, &hits.progs);
         self.nav.search_n = [titles.len(), chans.len(), progs.len()];
         if std::mem::take(&mut self.nav.search_focus) {
             self.nav.idx = 0;
