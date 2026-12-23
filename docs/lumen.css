@@ -25,3 +25,6 @@
 .qr-card{display:flex;align-items:center;gap:18px;flex-wrap:wrap}.qr-card>div{flex:1 1 180px}.qr-link{display:inline-flex;padding:5px;border-radius:8px;background:#fff}.qr-link img{display:block}.install-end{margin-top:20px;padding-top:4px}
 @media(max-width:745px){.setup-grid{grid-template-columns:1fr}.guide-time,.guide-row{grid-template-columns:37px repeat(3,minmax(0,1fr))}}
 @media(forced-colors:active){.hero h1 em,h2 em{background:none;-webkit-text-fill-color:CanvasText}}
+
+/* Latest APK download count (shields.io image, no script). */
+.dl-count{margin:12px 0 0;line-height:0}.dl-count a{display:inline-block;max-width:100%;border-radius:3px}.dl-count img{display:block;max-width:100%;height:20px;width:auto}

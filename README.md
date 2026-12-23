@@ -1,16 +1,50 @@
-# Lumen TV
+<p align="center">
+  <img src="assets/brand/banner.png" alt="Lumen TV: IPTV player for Google TV and Android TV" width="760"/>
+</p>
 
-**[Visit the official Lumen TV website](https://mrmooreuk.github.io/lumen-tv/) · [Install on your TV](https://mrmooreuk.github.io/lumen-tv/#install) · [Download the latest APK](https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk)**
+<p align="center">
+  <a href="https://github.com/MrMooreUK/lumen-tv/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/MrMooreUK/lumen-tv/ci.yml?branch=main&style=for-the-badge&label=CI"></a>
+  <a href="https://github.com/MrMooreUK/lumen-tv/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/MrMooreUK/lumen-tv?style=for-the-badge&label=release"></a>
+  <a href="https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk"><img alt="Latest APK downloads" src="https://img.shields.io/github/downloads/MrMooreUK/lumen-tv/latest/LumenTV.apk?style=for-the-badge&label=latest%20APK%20downloads"></a>
+</p>
+
+<p align="center">
+  <img alt="Platform: Android TV and Google TV" src="https://img.shields.io/badge/platform-Android%20TV%20%7C%20Google%20TV-3ddc84?style=for-the-badge&logo=androidtv&logoColor=white">
+  <img alt="Rust edition 2024" src="https://img.shields.io/badge/rust-edition%202024-dea584?style=for-the-badge&logo=rust&logoColor=white">
+  <a href="https://mrmooreuk.github.io/lumen-tv/"><img alt="Launch site" src="https://img.shields.io/badge/launch%20site-mrmooreuk.github.io%2Flumen--tv-805bff?style=for-the-badge"></a>
+</p>
+
+<p align="center">
+  <strong>An IPTV player for Google TV and Android TV, built for the remote.</strong><br/>
+  Bring your own M3U or Xtream Codes playlist. No channels are included.
+</p>
+
+**[Website](https://mrmooreuk.github.io/lumen-tv/) · [Install on your TV](https://mrmooreuk.github.io/lumen-tv/#install) · [Download the latest APK](https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk)**
 
 TV shortcut: **[is.gd/lumentvapk](https://is.gd/lumentvapk)** downloads the official APK from GitHub Releases.
 
-IPTV player for Google TV and Android TV. It plays your own M3U or Xtream Codes playlist. No channels are included.
+---
 
-Live TV, a programme guide, movies, shows, search, recordings, reminders, and a parental PIN. The remote drives every screen. Video plays in the app's own full-screen player. It runs Media3 ExoPlayer on the TV's hardware decoders, with channel zapping, an info banner, and pause and seek. Just Player, MX Player, or VLC can be chosen instead in Settings → Player. Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
+## Highlights
 
-Aurora is the default theme on new installs. Open **Settings → Appearance → Theme** to choose a different theme. The app saves your selection automatically.
+- **Live TV and guide:** channel zapping, an info banner, pause and seek, and a programme guide.
+- **Movies and shows:** browse and search them from the same remote-first screens.
+- **Recordings, reminders and a parental PIN.**
+- **Own player:** Media3 ExoPlayer on the TV's hardware decoders, in a full-screen player. Just Player, MX Player, or VLC can be chosen instead in Settings → Player.
+- **Phone setup:** Settings → Playlists shows a QR code so a phone on the same network can add a playlist.
+- **Themes:** Aurora is the default on new installs. Choose another in Settings → Appearance → Theme. The app saves your selection automatically.
+- **Signed in-app updates:** checked against GitHub Releases, with a checksum, package, versionCode and signing certificate check before Android installs anything. See [Updates](#updates).
+
+The full feature list with the tests behind each feature is in [docs/FEATURES.md](docs/FEATURES.md). How the app behaves in detail is in [MECHANICS.md](MECHANICS.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 `cargo run` opens a 960×540 preview window of the same screens for build checks. Video plays on the TV.
+
+## Contents
+
+- [Build the TV app](#build-the-tv-app)
+- [Check playback on Android TV](#check-playback-on-android-tv)
+- [Updates](#updates)
+- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Branding](BRANDING.md)
 
 ## Build the TV app
 
