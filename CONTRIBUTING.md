@@ -17,12 +17,10 @@ You need a recent stable Rust toolchain. The host build needs no Android SDK.
 ```sh
 cargo test --locked
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-`cargo test --locked` must pass. Every test is an inline `#[cfg(test)]` module in the `src/*.rs` file it covers.
-
-`cargo fmt` and `cargo clippy` currently report existing findings. CI shows them as advisory checks until that backlog is cleared. Do not make a large unrelated formatting change inside a feature PR. Keep new code free of new warnings.
+All three checks must pass in CI. Every test is an inline `#[cfg(test)]` module in the `src/*.rs` file it covers.
 
 ### Android compile check
 
