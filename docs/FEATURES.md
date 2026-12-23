@@ -25,7 +25,7 @@ Coverage notes:
 | Movies | Screen `Movies`, `App::vod` in `src/screens.rs` | `src/screens.rs` (`vod_titles_group_episodes_and_filter`), `src/xtream.rs`, `src/app.rs` (smoke) |
 | TV shows, seasons and episodes | Screen `Shows` ("TV Shows"), `series_page` in `src/screens.rs` | `src/screens.rs`, `src/model.rs` (episode titles), `src/xtream.rs`, `src/app.rs` (`next_episode_follows_season_order`, smoke) |
 | Film and show details, ratings, artwork | `vod_detail` in `src/screens.rs`; `src/xtream.rs`, `src/wikidata.rs`, `src/art.rs` | `src/app.rs` (`film_details_and_poster_rating_fit_above_the_buttons`), `src/screens.rs`, `src/xtream.rs`, `src/wikidata.rs`, `src/art.rs` |
-| Search | Screen `Search`, `App::search` in `src/screens.rs` | `src/app.rs` (smoke only) |
+| Search | Screen `Search`, `App::search` in `src/screens.rs`; matching and results in `src/search.rs` | `src/search.rs` (case, accents, punctuation, word order, hidden channels and groups, ended programmes), `src/app.rs` (guide update, smoke) |
 | Favourites, custom lists, moving and hiding groups and channels | Groups column on `Tv` and `Guide`, `Cat` in `src/app.rs`; Hold OK menu in `src/overlays.rs` | `src/nav.rs` (`moving_a_group_reorders_and_hiding_drops_it_and_its_channels`, `lists_keep_their_order_and_channels_move_inside_them`), `src/app.rs` (hidden channels skipped when zapping) |
 
 ## Library
@@ -69,7 +69,7 @@ Built-in player: `src/player_ui.rs` (screen and remote keys), `src/video.rs` (en
 | Channel number keys | `NumEntry` in `src/nav.rs` | `src/nav.rs` |
 | Leaving the app (double Back, double tap) | `exit_step` in `src/nav.rs` | `src/nav.rs` |
 | Hold OK options menu | `menu_overlay` in `src/overlays.rs` | None |
-| On-screen keyboard | `osk_overlay` in `src/overlays.rs` | None |
+| On-screen keyboard | `osk_overlay` in `src/overlays.rs`, keys in `osk_rows` in `src/nav.rs` | `src/nav.rs` (Clear key, row widths) |
 | PIN pad | `pin_overlay` in `src/overlays.rs` | `src/nav.rs`, `src/app.rs` (PIN prompt) |
 
 ## Settings

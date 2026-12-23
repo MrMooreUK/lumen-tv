@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Search ignores case, accents and punctuation, and finds words in any order, so "greys anatomy", "amelie" and "spiderman" now find Grey's Anatomy, Amélie and Spider-Man.
+- Search no longer lists channels you hid, or channels in a group you hid, and programmes that have ended drop out of the results.
+- The on-screen keyboard has a Clear key that empties the text.
 - An HLS playlist used for a recording now fails clearly if it is over 10 MB, instead of being silently cut short.
 - Recordings stop at 8 GB so a long high-bitrate stream cannot fill the TV's storage. Reaching that size ends the recording instead of reconnecting. The partial file is closed and can still be played, and the recordings list says why it stopped.
 - Logins in a TV-refused error shown on the update screen are hidden, same as in the log.

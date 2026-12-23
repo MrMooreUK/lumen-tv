@@ -18,6 +18,7 @@ pub mod player;
 pub mod player_ui;
 pub mod redact;
 pub mod screens;
+pub mod search;
 pub mod speedtest;
 pub mod stalker;
 pub mod store;

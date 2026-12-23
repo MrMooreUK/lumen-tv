@@ -205,7 +205,13 @@ pub fn osk_rows(upper: bool) -> Vec<Vec<(&'static str, u8)>> {
             ("&", 1),
             ("_", 1),
         ],
-        vec![("ABC", 2), ("Space", 3), ("Delete", 2), ("Done", 3)],
+        vec![
+            ("ABC", 2),
+            ("Space", 2),
+            ("Delete", 2),
+            ("Clear", 2),
+            ("Done", 2),
+        ],
     ]
 }
 
@@ -2537,7 +2543,7 @@ impl App {
         // PINs: digits only, at most 4.
         let pin = o.target == OskTarget::PinNew;
         if pin
-            && !matches!(label, "Delete" | "Done")
+            && !matches!(label, "Delete" | "Clear" | "Done")
             && !(label.len() == 1
                 && label.chars().all(|c| c.is_ascii_digit())
                 && o.text.chars().count() < 4)
@@ -2550,6 +2556,7 @@ impl App {
             "Delete" => {
                 o.text.pop();
             }
+            "Clear" => o.text.clear(),
             "Done" => {
                 let (t, text) = (o.target, o.text.clone());
                 self.osk = None;
@@ -2795,8 +2802,8 @@ pub fn field(
 #[cfg(test)]
 mod tests {
     use super::{
-        BACK_TWICE_S, Btn, Capture, DOUBLE_TAP_S, ExitStep, NUM_WAIT_S, Nav, NumEntry,
-        channel_by_number, exit_step,
+        BACK_TWICE_S, Btn, Capture, DOUBLE_TAP_S, ExitStep, NUM_WAIT_S, Nav, NumEntry, OskTarget,
+        channel_by_number, exit_step, osk_rows,
     };
     use crate::app::{App, PinAction};
     use eframe::egui::{self, Event, Key};
@@ -3256,5 +3263,43 @@ mod tests {
                 .iter()
                 .any(|t| t.text.starts_with("Go to channel "))
         );
+    }
+
+    #[test]
+    fn the_keyboard_clear_key_empties_the_text_and_fits_the_last_row() {
+        let (mut app, _) = app_with_numbers();
+        app.query = "old".into();
+        app.open_osk(OskTarget::Query);
+        app.osk_press("a");
+        assert_eq!(app.osk.as_ref().unwrap().text, "olda");
+        app.osk_press("Clear");
+        assert_eq!(app.osk.as_ref().unwrap().text, "");
+        app.osk_press("Done");
+        assert!(app.query.is_empty());
+
+        // Every row is the same width (ten units), so nothing runs off the keyboard.
+        for upper in [false, true] {
+            for row in osk_rows(upper) {
+                let units: u32 = row.iter().map(|k| k.1 as u32).sum();
+                assert_eq!(units, 10, "{row:?}");
+            }
+        }
+        assert!(
+            osk_rows(false)
+                .last()
+                .unwrap()
+                .iter()
+                .any(|k| k.0 == "Clear")
+        );
+    }
+
+    #[test]
+    fn clear_works_on_the_pin_pad_keyboard_too() {
+        let (mut app, _) = app_with_numbers();
+        app.open_osk(OskTarget::PinNew);
+        app.osk_press("1");
+        app.osk_press("2");
+        app.osk_press("Clear");
+        assert_eq!(app.osk.as_ref().unwrap().text, "");
     }
 }

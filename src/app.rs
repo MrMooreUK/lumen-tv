@@ -187,14 +187,8 @@ pub type VodCache = (
     String,
     std::rc::Rc<Vec<(String, Vec<usize>)>>,
 );
-/// Search cache: (query, version, titles, channel hits, title hits).
-pub type SearchCache = (
-    String,
-    u64,
-    Vec<SearchTitle>,
-    Vec<usize>,
-    Vec<(usize, usize)>,
-);
+/// Search cache: (query, (version, minute), hits).
+pub type SearchCache = (String, (u64, i64), std::rc::Rc<crate::search::SearchHits>);
 /// Wikidata results: (title, optional match).
 type WdBatch = Vec<(String, Option<String>)>;
 pub struct App {
@@ -1831,6 +1825,11 @@ impl App {
         self.mark();
     }
 
+    /// A channel the user hid, or one in a group they hid.
+    pub(crate) fn hidden_channel(&self, c: &crate::model::Channel) -> bool {
+        self.hidden.contains(&c.key) || self.s.hidden_groups.contains(&c.group)
+    }
+
     /// Up / Down, the channel overlay, and multi-view use the same visible live channels.
     pub(crate) fn zap_list(&self, cur: usize) -> Vec<usize> {
         let list = if self.zap.contains(&cur) {
@@ -1841,11 +1840,10 @@ impl App {
         list.iter()
             .copied()
             .filter(|&i| {
-                self.lib.channels.get(i).is_some_and(|c| {
-                    c.kind == Kind::Live
-                        && !self.hidden.contains(&c.key)
-                        && !self.s.hidden_groups.contains(&c.group)
-                })
+                self.lib
+                    .channels
+                    .get(i)
+                    .is_some_and(|c| c.kind == Kind::Live && !self.hidden_channel(c))
             })
             .collect()
     }
@@ -3461,6 +3459,37 @@ mod playback_tests {
         assert_eq!(app.zap_list(0), [0]);
         app.zap = vec![0, 1, 200];
         assert_eq!(app.zap_list(0), [0]);
+    }
+
+    #[test]
+    fn a_guide_update_bumps_the_version_the_search_cache_keys_on() {
+        let (mut app, ctx) = live_app();
+        let mut lib = super::Library {
+            channels: app.lib.channels.clone(),
+            ..Default::default()
+        };
+        let start = chrono::Utc::now().timestamp() + 3600;
+        lib.schedules.push(vec![crate::model::Program {
+            start,
+            stop: start + 1800,
+            title: "Late News".into(),
+            desc: String::new(),
+            category: String::new(),
+            icon: None,
+        }]);
+        lib.channels[0].sched = Some(0);
+        lib.finish();
+
+        let needle = crate::search::Needle::new("late news");
+        assert!(app.search_hits(&needle).progs.is_empty());
+        let before = app.version;
+        let gen_ = app.load_gen;
+        app.tx
+            .send(crate::loader::Msg::Done(gen_, Box::new(lib), vec![], false))
+            .unwrap();
+        app.tick(&ctx);
+        assert!(app.version > before);
+        assert_eq!(app.search_hits(&needle).progs, [(0, 0)]);
     }
 
     #[test]
