@@ -1,0 +1,48 @@
+# Lumen TV
+
+> Lumen TV is a free, open source (Apache-2.0) IPTV player for Android TV and Google TV, built for the remote. You bring your own M3U or Xtream Codes playlist. No channels are included.
+
+- Latest version: 2.3.2
+- Package: tv.lumen.player
+- Runs on: Android TV and Google TV, Android 7.0 or newer
+- Privacy: no ads, no analytics or tracking code. The app contacts your playlist provider, GitHub (update checks) and Wikidata (film and show ratings, can be turned off in Settings).
+
+## Links
+
+- [Website](https://mrmooreuk.github.io/lumen-tv/)
+- [Install on your TV](https://mrmooreuk.github.io/lumen-tv/#install)
+- [Download the latest APK](https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk)
+- [SHA-256 checksum](https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk.sha256)
+- [TV download shortcut](https://is.gd/lumentvapk)
+- [Source code and issues](https://github.com/MrMooreUK/lumen-tv)
+- [Changelog](https://github.com/MrMooreUK/lumen-tv/blob/main/CHANGELOG.md)
+- [Feature to test map](https://github.com/MrMooreUK/lumen-tv/blob/main/docs/FEATURES.md)
+- [Security policy](https://github.com/MrMooreUK/lumen-tv/security/policy)
+- [Licence](https://github.com/MrMooreUK/lumen-tv/blob/main/LICENSE)
+
+## Features
+
+- Live TV with channel zapping, an info banner, pause and seek.
+- Programme guide from XMLTV, including gzip files.
+- Movies and shows, with search.
+- Recordings, reminders, favourites and custom lists, and a parental PIN.
+- Built-in Media3 ExoPlayer on the TV's hardware decoders. Just Player, MX Player or VLC can be used instead.
+- Add a playlist from a phone on the same network by scanning a QR code.
+- 18 themes. Aurora is the default.
+- In-app updates from GitHub Releases, checked against a SHA-256 checksum, the package name, the versionCode and the signing certificate before Android installs anything.
+
+## Playlists
+
+- M3U playlists and Xtream Codes logins.
+- The guide uses XMLTV. For an Xtream Codes style M3U link, the guide address is derived from it.
+
+## Tech stack
+
+- Rust (edition 2024) and egui (eframe), packaged as a native Android activity.
+- Video playback uses Media3 ExoPlayer through a small Java bridge.
+- Built for 64-bit and 32-bit ARM. CI runs the tests and compiles the TV library for both.
+
+## Notes
+
+- Lumen TV supplies no content. Use playlists you are authorised to access.
+- Releases are public GitHub releases that include `LumenTV.apk` and `LumenTV.apk.sha256`.

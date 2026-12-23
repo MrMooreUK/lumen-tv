@@ -23,8 +23,10 @@ A play symbol built from three folds: a vertical cyan-to-blue stem, a long blue-
 | `assets/brand/lumen.svg` | Master logo: mark, wordmark and TV badge. The wordmark is white, so use it on dark backgrounds. |
 | `assets/brand/lumen.png` | Render of the logo, 1440 px wide, transparent background, white wordmark. |
 | `assets/brand/banner.png` | README header, 1280 × 320. The logo on the Aurora surface with light streaks, so it reads on both light and dark GitHub themes. |
+| `docs/og-image.png` | Link preview image for the launch site, 1200 × 630. The logo and a short tagline on the Aurora surface. |
 | `assets/brand/render.cjs` | Renders `lumen.png` and the Android launcher icons and TV banners in `android/res/`. |
 | `assets/brand/render-banner.cjs` | Renders `banner.png` from `lumen.svg`. |
+| `assets/brand/render-og.cjs` | Renders `docs/og-image.png`. Needs the Roboto font installed for the tagline. |
 | `assets/brand/phone.css` | Styles for the phone page that adds playlists. |
 | `assets/fonts/` | Roboto, used by the app. Licence in `LICENSE-Roboto.txt`. |
 | `docs/mark.svg` | Square mark used as the launch site logo and favicon. |
@@ -39,6 +41,7 @@ The render scripts need Node and [sharp](https://sharp.pixelplumbing.com/) 0.34.
 npm install sharp@0.34
 node assets/brand/render.cjs          # lumen.png and android/res icons and banners
 node assets/brand/render-banner.cjs   # banner.png
+node assets/brand/render-og.cjs       # docs/og-image.png
 ```
 
 `render.cjs` reads `lumen.svg`, splits it into the mark and the wordmark, and draws the launcher icon (mark on the Aurora surface) and the TV banner (mark on the surface with light streaks). `render-banner.cjs` reuses the same surface and streaks around the full logo. Both write next to the scripts or into `android/res/`, so check `git status` after running them.

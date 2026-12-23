@@ -4,7 +4,7 @@ Please report suspected vulnerabilities privately. Do not post credentials, play
 
 ## Reporting
 
-Use **Security → Report a vulnerability** on this repository. If that option is not available, contact the repository owner through a private contact method on their GitHub profile and ask for a secure channel before sending details.
+Use **Security → Report a vulnerability** on this repository. This opens a private report that only the maintainer can see.
 
 Include the Lumen TV version (Settings → General), the Android TV or Google TV device and OS version, steps to reproduce, and the likely impact. Remove playlist URLs, usernames, passwords and tokens from anything you attach.
 

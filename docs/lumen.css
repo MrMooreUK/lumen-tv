@@ -28,3 +28,7 @@
 
 /* Latest APK download count (shields.io image, no script). */
 .dl-count{margin:12px 0 0;line-height:0}.dl-count a{display:inline-block;max-width:100%;border-radius:3px}.dl-count img{display:block;max-width:100%;height:20px;width:auto}
+
+/* At a glance table. */
+.facts table{width:100%;max-width:760px;margin-top:24px;border-collapse:collapse;font-size:.94rem}.facts th,.facts td{padding:13px 4px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}.facts th{width:9.5rem;color:var(--mint);font:700 .74rem ui-monospace,monospace;letter-spacing:.11em;text-transform:uppercase;padding-top:16px}.facts td{color:#c4cede}.facts td a{color:var(--fg);text-decoration:underline;text-underline-offset:3px}.facts td a:hover{color:var(--mint)}
+@media(max-width:455px){.facts th{width:6.5rem}}

@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/MrMooreUK/lumen-tv/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/MrMooreUK/lumen-tv/ci.yml?branch=main&style=for-the-badge&label=CI"></a>
   <a href="https://github.com/MrMooreUK/lumen-tv/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/MrMooreUK/lumen-tv?style=for-the-badge&label=release"></a>
+  <a href="https://github.com/MrMooreUK/lumen-tv/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache%202.0-blue?style=for-the-badge"></a>
   <a href="https://github.com/MrMooreUK/lumen-tv/releases/latest/download/LumenTV.apk"><img alt="Latest APK downloads" src="https://img.shields.io/github/downloads/MrMooreUK/lumen-tv/latest/LumenTV.apk?style=for-the-badge&label=latest%20APK%20downloads"></a>
 </p>
 
@@ -15,7 +16,7 @@
 </p>
 
 <p align="center">
-  <strong>An IPTV player for Google TV and Android TV, built for the remote.</strong><br/>
+  <strong>A free, open source IPTV player for Google TV and Android TV, built for the remote.</strong><br/>
   Bring your own M3U or Xtream Codes playlist. No channels are included.
 </p>
 
@@ -45,6 +46,7 @@ The full feature list with the tests behind each feature is in [docs/FEATURES.md
 - [Check playback on Android TV](#check-playback-on-android-tv)
 - [Updates](#updates)
 - [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Branding](BRANDING.md)
+- [License](#license)
 
 ## Build the TV app
 
@@ -93,3 +95,7 @@ sh android/publish.sh "$(git rev-parse HEAD)"   # tests, builds from HEAD, check
 The app accepts the file only from `https://github.com/MrMooreUK/lumen-tv/releases/download/…`, follows redirects only to `objects.githubusercontent.com` or `release-assets.githubusercontent.com` over HTTPS, and checks the checksum. Before handing the APK to Android's installer it checks the package is `tv.lumen.player`, the versionCode is higher than the installed one and equal to the release's `versionCode` line, and the APK is signed only by the Lumen TV certificate (SHA-256 `F3:28:17:C4:…:E2:EB`, in `src/updater.rs`). Any mismatch deletes the file.
 
 The copy already on a TV does not grow an update button by itself. Install 1.1 once. Later versions can be installed from the app.
+
+## License
+
+Lumen TV is licensed under the [Apache License 2.0](LICENSE). The bundled Roboto fonts keep their own licence, in `assets/fonts/LICENSE-Roboto.txt`.

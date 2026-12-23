@@ -48,6 +48,10 @@ This does not sign or package an APK.
 - `docs/` is the live GitHub Pages site. It publishes when a change reaches `main`, so keep changes there small and check them in a browser at phone and desktop widths.
 - Brand files are described in [BRANDING.md](BRANDING.md). Do not change them in an unrelated PR.
 
+## License
+
+By contributing you agree that your contribution is licensed under the [Apache License 2.0](LICENSE), the same as the project.
+
 ## Pull request checklist
 
 - `cargo test --locked` output from your branch is in the PR description.
