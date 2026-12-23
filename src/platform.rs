@@ -775,6 +775,103 @@ fn install_session(
     Ok(())
 }
 
+/// Runs `f` on the app's own class (`MainActivity`) with the on-screen Activity. None when the
+/// Activity is not known yet or Java threw.
+#[cfg(target_os = "android")]
+fn main_activity<T>(
+    f: impl FnOnce(
+        &mut jni::JNIEnv,
+        &jni::objects::JObject,
+        &jni::objects::JClass,
+    ) -> jni::errors::Result<T>,
+) -> Option<T> {
+    let (activity, is_screen) = screen();
+    if !is_screen {
+        return None;
+    }
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let r = env.with_local_frame(16, |env| {
+        // The Activity's own class, so no class-loader lookup is needed from this thread.
+        let cls = env.get_object_class(&activity)?;
+        f(env, &activity, &cls)
+    });
+    if exception_pending(&mut env) {
+        return None;
+    }
+    r.ok()
+}
+
+/// Does this TV have a speech screen for voice search? Asked once, then remembered.
+pub fn voice_available() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        if let Some(a) = AVAILABLE.get() {
+            return *a;
+        }
+        // Not known until the Activity is: ask again next time rather than remember a false no.
+        let Some(a) = main_activity(|env, activity, cls| {
+            env.call_static_method(
+                cls,
+                "voiceSearchAvailable",
+                "(Landroid/app/Activity;)Z",
+                &[jni::objects::JValue::Object(activity)],
+            )?
+            .z()
+        }) else {
+            return false;
+        };
+        *AVAILABLE.get_or_init(|| a)
+    }
+    #[cfg(not(target_os = "android"))]
+    false
+}
+
+/// Open the TV's speech screen. False if it could not be opened (or one is already open).
+pub fn start_voice() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        main_activity(|env, activity, cls| {
+            env.call_static_method(
+                cls,
+                "startVoiceSearch",
+                "(Landroid/app/Activity;)Z",
+                &[jni::objects::JValue::Object(activity)],
+            )?
+            .z()
+        })
+        .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    false
+}
+
+/// The speech screen's answer, once. None while it is still open. Some("") means cancelled or
+/// nothing heard. Clean it with `search::sanitise_voice_query` before use.
+pub fn poll_voice_result() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        main_activity(|env, _, cls| {
+            let s = env
+                .call_static_method(cls, "takeVoiceResult", "()Ljava/lang/String;", &[])?
+                .l()?;
+            if s.is_null() {
+                return Ok(None);
+            }
+            let text = env
+                .get_string(&jni::objects::JString::from(s))?
+                .to_string_lossy()
+                .into_owned();
+            Ok(Some(text))
+        })
+        .flatten()
+    }
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
 /// Leave the app the way the Home button does (it keeps running, so it comes back instantly).
 pub fn leave_app() {
     #[cfg(target_os = "android")]

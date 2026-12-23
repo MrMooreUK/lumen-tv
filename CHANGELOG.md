@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Voice search: a Mic key on the search keyboard hands the request to the TV's built-in speech screen and searches for what it hears. It shows only on TVs that have one, and the app asks for no microphone permission.
+
 ### Fixed
 
 - Search ignores case, accents and punctuation, and finds words in any order, so "greys anatomy", "amelie" and "spiderman" now find Grey's Anatomy, Amélie and Spider-Man.

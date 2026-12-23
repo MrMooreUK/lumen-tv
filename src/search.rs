@@ -7,6 +7,33 @@ use crate::model::{Kind, episode_label};
 use crate::screens::show_name;
 use std::collections::HashMap;
 
+/// Longest voice query kept, in characters.
+const VOICE_QUERY_MAX: usize = 100;
+
+/// Cleans what the TV's speech service heard before it reaches the search box: control and
+/// invisible direction characters go, runs of white space become one space, and the text is cut
+/// to 100 characters. None when nothing is left.
+pub fn sanitise_voice_query(raw: &str) -> Option<String> {
+    let spaced: String = raw
+        .chars()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if c.is_control()
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+            {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let capped: String = joined.chars().take(VOICE_QUERY_MAX).collect();
+    let capped = capped.trim_end();
+    (!capped.is_empty()).then(|| capped.to_string())
+}
+
 /// Most films and shows, channels and programmes shown in each column.
 const MAX_TITLES: usize = 80;
 const MAX_ROWS: usize = 200;
@@ -189,9 +216,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{Needle, search_norm};
+    use super::{Needle, sanitise_voice_query, search_norm};
     use crate::app::App;
     use crate::model::Program;
+    use crate::nav::OskTarget;
     use eframe::egui;
 
     fn hit(query: &str, text: &str) -> bool {
@@ -330,5 +358,96 @@ mod tests {
         let h = app.search_hits(&Needle::new("spiderman"));
         assert_eq!(h.chans, [0]);
         assert!(app.is_blocked(0, 1.0));
+    }
+
+    #[test]
+    fn voice_text_is_cleaned_before_it_reaches_the_search_box() {
+        let clean = |s: &str| sanitise_voice_query(s);
+        assert_eq!(clean("greys anatomy").as_deref(), Some("greys anatomy"));
+        assert_eq!(
+            clean("  Grey's   Anatomy \n").as_deref(),
+            Some("Grey's Anatomy")
+        );
+        // New lines and tabs are word breaks. Other control characters are dropped.
+        assert_eq!(
+            clean("game\r\nof\tthrones").as_deref(),
+            Some("game of thrones")
+        );
+        assert_eq!(clean("ame\0lie\x1b[31m").as_deref(), Some("amelie[31m"));
+        assert_eq!(clean("a \u{7f}\u{85} b").as_deref(), Some("a b"));
+        assert_eq!(clean("\u{202E}evil\u{200B}").as_deref(), Some("evil"));
+        assert_eq!(clean("Amélie").as_deref(), Some("Amélie"));
+        for empty in ["", "   ", "\n\t\r", "\0\x1b", "\u{200B}"] {
+            assert_eq!(clean(empty), None, "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn voice_text_is_cut_to_100_characters_on_a_character_boundary() {
+        let long = "a".repeat(250);
+        assert_eq!(sanitise_voice_query(&long).unwrap().chars().count(), 100);
+        let accents = "é".repeat(150);
+        let cut = sanitise_voice_query(&accents).unwrap();
+        assert_eq!(cut.chars().count(), 100);
+        assert_eq!(cut.len(), 200);
+        let emoji = "😀".repeat(120);
+        assert_eq!(sanitise_voice_query(&emoji).unwrap().chars().count(), 100);
+        // A cut that lands on a space leaves no trailing space.
+        let spaced = format!("{} {}", "b".repeat(99), "c".repeat(10));
+        assert_eq!(sanitise_voice_query(&spaced).unwrap(), "b".repeat(99));
+    }
+
+    #[test]
+    fn a_voice_result_fills_the_search_box_and_runs_the_search() {
+        for (said, found) in [
+            ("greys anatomy", "Grey's Anatomy"),
+            ("Grey's Anatomy\n", "Grey's Anatomy"),
+            ("amelie", "Amélie"),
+        ] {
+            let mut app = lists();
+            app.query = "old".into();
+            app.open_osk(OskTarget::Query);
+            app.voice_result(said);
+            assert!(app.osk.is_none(), "the keyboard closes, as with Done");
+            assert_eq!(app.query, said.trim());
+            assert!(app.nav.search_focus, "focus lands on the first result");
+            let h = app.search_hits(&Needle::new(&app.query));
+            assert_eq!(h.titles.len(), 1, "{said:?}");
+            assert_eq!(h.titles[0].title, found);
+        }
+    }
+
+    #[test]
+    fn a_voice_result_replaces_what_was_typed_and_is_cleaned() {
+        let mut app = lists();
+        app.open_osk(OskTarget::Query);
+        app.osk_press("x");
+        app.voice_result("  spider\u{0}man\n");
+        assert_eq!(app.query, "spiderman");
+    }
+
+    #[test]
+    fn a_stale_or_empty_voice_result_changes_nothing() {
+        // The keyboard was closed before the answer came back.
+        let mut app = lists();
+        app.query = "kept".into();
+        app.voice_result("amelie");
+        assert!(app.osk.is_none());
+        assert_eq!(app.query, "kept");
+
+        // The keyboard is open for something else, such as a playlist address.
+        app.open_osk(OskTarget::PlLoc);
+        app.voice_result("amelie");
+        assert_eq!(app.osk.as_ref().unwrap().text, "");
+        assert_eq!(app.query, "kept");
+
+        // Cancelled, or nothing usable heard: the search keyboard stays open as it was.
+        app.osk = None;
+        app.open_osk(OskTarget::Query);
+        for nothing in ["", "  \n", "\0"] {
+            app.voice_result(nothing);
+            assert!(app.osk.is_some());
+            assert_eq!(app.query, "kept");
+        }
     }
 }

@@ -166,8 +166,19 @@ pub struct Osk {
 
 /// On-screen keyboard rows: (label, width in tenths of a row).
 pub fn osk_rows(upper: bool) -> Vec<Vec<(&'static str, u8)>> {
+    osk_rows_for(upper, false)
+}
+
+/// Does the keyboard for this target get a Mic key? Only the search box, and only on a TV
+/// that has a speech screen.
+pub fn osk_mic(target: OskTarget) -> bool {
+    target == OskTarget::Query && crate::platform::voice_available()
+}
+
+/// The rows, with a Mic key on the last row when `mic` is set (ABC and Mic take one unit each).
+pub fn osk_rows_for(upper: bool, mic: bool) -> Vec<Vec<(&'static str, u8)>> {
     let one = |s: &'static str| (s, 1u8);
-    vec![
+    let mut rows = vec![
         if upper {
             ["!", "@", "#", "$", "%", "^", "*", "(", ")", "+"]
         } else {
@@ -212,7 +223,18 @@ pub fn osk_rows(upper: bool) -> Vec<Vec<(&'static str, u8)>> {
             ("Clear", 2),
             ("Done", 2),
         ],
-    ]
+    ];
+    if mic && let Some(last) = rows.last_mut() {
+        *last = vec![
+            ("ABC", 1),
+            ("Mic", 1),
+            ("Space", 2),
+            ("Delete", 2),
+            ("Clear", 2),
+            ("Done", 2),
+        ];
+    }
+    rows
 }
 
 #[derive(Clone, Debug)]
@@ -2501,7 +2523,7 @@ impl App {
 
     fn osk_btn(&mut self, b: Btn) {
         let Some(o) = self.osk.as_mut() else { return };
-        let rows = osk_rows(o.upper);
+        let rows = osk_rows_for(o.upper, osk_mic(o.target));
         let centre = |row: &[(&str, u8)], k: usize| -> u32 {
             row[..k].iter().map(|x| x.1 as u32).sum::<u32>() * 2 + row[k].1 as u32
         };
@@ -2557,6 +2579,12 @@ impl App {
                 o.text.pop();
             }
             "Clear" => o.text.clear(),
+            "Mic" => {
+                // Only the search box has this key. Anywhere else it never types its name.
+                if o.target == OskTarget::Query {
+                    self.voice_start();
+                }
+            }
             "Done" => {
                 let (t, text) = (o.target, o.text.clone());
                 self.osk = None;
@@ -2803,7 +2831,7 @@ pub fn field(
 mod tests {
     use super::{
         BACK_TWICE_S, Btn, Capture, DOUBLE_TAP_S, ExitStep, NUM_WAIT_S, Nav, NumEntry, OskTarget,
-        channel_by_number, exit_step, osk_rows,
+        channel_by_number, exit_step, osk_rows, osk_rows_for,
     };
     use crate::app::{App, PinAction};
     use eframe::egui::{self, Event, Key};
@@ -3291,6 +3319,43 @@ mod tests {
                 .iter()
                 .any(|k| k.0 == "Clear")
         );
+    }
+
+    #[test]
+    fn the_mic_key_fits_the_last_row_and_leaves_the_other_keys_alone() {
+        for upper in [false, true] {
+            // Without Mic the keyboard is exactly as before.
+            assert_eq!(osk_rows_for(upper, false), osk_rows(upper));
+            let with = osk_rows_for(upper, true);
+            let without = osk_rows(upper);
+            assert_eq!(with.len(), without.len());
+            assert_eq!(with[..with.len() - 1], without[..without.len() - 1]);
+            for row in &with {
+                assert_eq!(row.iter().map(|k| k.1 as u32).sum::<u32>(), 10, "{row:?}");
+            }
+            let labels: Vec<&str> = with.last().unwrap().iter().map(|k| k.0).collect();
+            assert_eq!(labels, ["ABC", "Mic", "Space", "Delete", "Clear", "Done"]);
+        }
+        // This test host has no speech screen, so no keyboard shows the key.
+        assert!(!super::osk_mic(OskTarget::Query));
+        assert!(!super::osk_mic(OskTarget::PlLoc));
+        assert!(osk_rows(false).iter().flatten().all(|k| k.0 != "Mic"));
+    }
+
+    #[test]
+    fn the_mic_key_never_types_its_name_and_needs_a_speech_screen() {
+        let (mut app, _) = app_with_numbers();
+        app.open_osk(OskTarget::PlLoc);
+        app.osk_press("Mic");
+        assert_eq!(app.osk.as_ref().unwrap().text, "");
+        assert!(!app.voice_pending);
+        app.osk = None;
+        app.open_osk(OskTarget::Query);
+        app.osk_press("Mic");
+        assert_eq!(app.osk.as_ref().unwrap().text, "");
+        // Nothing to open here, so the search box stays as it was and the app says so.
+        assert!(!app.voice_pending);
+        assert!(app.voice_failed);
     }
 
     #[test]
